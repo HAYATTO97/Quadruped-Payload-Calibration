@@ -1,0 +1,12 @@
+{
+  "session_ts": "20260612_211148",
+  "eval_ckpt_path": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/checkpoints/latest.pt",
+  "eval_kind": "sac",
+  "training_stats_csv": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/20260612/stats/training_stats_20260612_211148.csv",
+  "marker_frames_csv": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/20260612/log/marker_frames_20260612_211148.csv",
+  "sac_event_csv": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/20260612/log/sac_20260612_211148.csv",
+  "payload_mass": 9.0,
+  "ss_n_trials": 10,
+  "mode": "stationary",
+  "started_at": "2026-06-12T21:11:49"
+}

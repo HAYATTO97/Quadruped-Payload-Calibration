@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+marker_monitor.py — marker_accuracy_eval 와 짝을 이루는 실시간 모니터링 노드
+
+`/marker_accuracy/state` (std_msgs/String, JSON) 토픽을 subscribe 해서
+rich.live 로 실시간 표시. 메인 노드와는 별도 터미널에서 실행.
+
+Usage:
+    # 터미널 1: 메인 (입력 인터페이스)
+    ros2 launch payload_rl marker_accuracy.launch.py
+
+    # 터미널 2: 이 노드
+    ros2 run payload_rl marker_monitor
+"""
+
+import json
+import math
+import sys
+import threading
+import time
+from typing import Optional
+
+import rclpy
+from rclpy.executors import MultiThreadedExecutor
+from rclpy.node import Node
+from std_msgs.msg import String
+
+try:
+    from rich.console import Console
+    from rich.live import Live
+    from rich.panel import Panel
+    from rich.table import Table
+    _HAS_RICH = True
+except ImportError:
+    _HAS_RICH = False
+
+
+class MarkerMonitorNode(Node):
+    """state JSON 구독 + 최근 값 보유."""
+
+    def __init__(self):
+        super().__init__("marker_monitor")
+        self._lock = threading.Lock()
+        self._latest: Optional[dict] = None
+        self._latest_recv_t = 0.0
+        # 기본: marker_accuracy_eval. SAC 실행 모니터링은
+        #   -p state_topic:=/payload_rl/marker_state
+        self.state_topic = self.declare_parameter(
+            "state_topic", "/marker_accuracy/state").value
+        self.create_subscription(
+            String, self.state_topic, self._state_cb, 10)
+        self.get_logger().info(
+            f"구독: {self.state_topic} — 발행하는 메인 노드가 "
+            "실행 중인지 확인")
+
+    def _state_cb(self, msg: String):
+        try:
+            payload = json.loads(msg.data)
+        except Exception as e:
+            self.get_logger().warn(f"json decode 실패: {e}")
+            return
+        with self._lock:
+            self._latest = payload
+            self._latest_recv_t = time.time()
+
+    def get_state(self) -> Optional[dict]:
+        with self._lock:
+            return dict(self._latest) if self._latest else None
+
+    def recv_age(self) -> float:
+        with self._lock:
+            if self._latest_recv_t == 0.0:
+                return float("inf")
+            return time.time() - self._latest_recv_t
+
+
+def render(state: Optional[dict], recv_age: float,
+           topic: str = "/marker_accuracy/state") -> Panel:
+    """state dict → rich.Panel."""
+    if state is None:
+        return Panel(
+            f"[red]state 토픽 ({topic}) 수신 안 됨.[/]\n"
+            "발행 노드가 실행 중인지 확인:\n"
+            "  /marker_accuracy/state  ← marker_accuracy_eval\n"
+            "  /payload_rl/marker_state ← sac_calibrator (sac_stationary)",
+            title="[red]NO DATA[/]", border_style="red")
+
+    ui_state = state.get("ui_state", "UNKNOWN")
+    label = state.get("ui_label", "")
+
+    table = Table(show_header=False, box=None, expand=False)
+
+    # ── 이동 목표: 지금 로봇을 어디로 가져가야 하는지 ──
+    target_d = state.get("target_d")
+    target_y = state.get("target_y")
+    if target_d is not None and target_y is not None:
+        idx = state.get("target_idx", 0)
+        tot = state.get("target_total", 0)
+        done = state.get("done_count", 0)
+        rem = state.get("remaining")
+        side = "정면" if abs(target_y) < 1e-6 else (
+            f"오른쪽 {abs(target_y):.2f}m" if target_y > 0
+            else f"왼쪽 {abs(target_y):.2f}m")
+        table.add_row(
+            "[bold]이동 목표[/]",
+            f"[bold green]진행 {idx}/{tot}[/]   "
+            f"완료 {done} · 남은 {rem if rem is not None else '?'}")
+        table.add_row(
+            "  목표 위치",
+            f"거리 d = [bold]{target_d:.2f}[/] m   "
+            f"횡 y = [bold]{target_y:+.2f}[/] m  ({side})")
+
+        # 현재값과의 차이 → 어느 방향으로 움직이면 되는지 안내
+        if state.get("detected"):
+            cur_y = state.get("last_y")
+            cur_d = state.get("last_z")
+            if cur_y is not None and cur_d is not None:
+                dd = target_d - cur_d        # +면 더 멀리, -면 더 가까이
+                dy = target_y - cur_y        # +면 오른쪽, -면 왼쪽
+                d_hint = ("도착" if abs(dd) < 0.05 else
+                          (f"뒤로 {abs(dd):.2f}m" if dd > 0
+                           else f"앞으로 {abs(dd):.2f}m"))
+                y_hint = ("정렬" if abs(dy) < 0.03 else
+                          (f"오른쪽 {abs(dy):.2f}m" if dy > 0
+                           else f"왼쪽 {abs(dy):.2f}m"))
+                cur_yaw = state.get("last_yaw")
+                if cur_yaw is not None and not math.isnan(cur_yaw):
+                    yaw_hint = ("[green]정면 OK[/]" if abs(cur_yaw) < 3.0
+                                else f"[yellow]정면 정렬 ({cur_yaw:+.1f}°)[/]")
+                else:
+                    yaw_hint = "[dim]?[/]"
+                table.add_row(
+                    "  이동 안내",
+                    f"d: [yellow]{d_hint}[/]    y: [yellow]{y_hint}[/]    "
+                    f"yaw: {yaw_hint}")
+        else:
+            table.add_row(
+                "  이동 안내", "[red]마커 미검출 — 위치 안내 불가[/]")
+        table.add_row("", "")
+
+    if ui_state == "CAPTURING":
+        elapsed = state.get("capture_elapsed") or 0.0
+        duration = state.get("capture_duration") or 10.0
+        fill = int(20 * min(elapsed / duration, 1.0))
+        bar = "█" * fill + "░" * (20 - fill)
+        table.add_row("STATE",
+                      f"[bold cyan]CAPTURING[/]  ({label})")
+        table.add_row("진행",
+                      f"{bar}  {elapsed:.1f} / {duration:.1f} s")
+        table.add_row("Frames", f"{state.get('n_frames', 0)}")
+    else:
+        table.add_row("STATE",
+                      f"[bold yellow]{ui_state}[/]  ({label})")
+        table.add_row("", "")
+
+    # detection 정보 — 검출 중이면 색칠
+    if state.get("detected"):
+        age = state.get("age") or 0.0
+        last_y = state.get("last_y")
+        last_z = state.get("last_z")
+        last_yaw = state.get("last_yaw")
+        table.add_row(
+            "현재값",
+            f"y = [bold]{last_y:+.4f}[/] m   "
+            f"d = [bold]{last_z:.4f}[/] m   "
+            f"yaw = [bold]{last_yaw:+6.2f}[/]°")
+        table.add_row(
+            "detection age",
+            f"{age:.2f} s  [green][OK][/]")
+    else:
+        table.add_row(
+            "현재값",
+            "[red][마커 검출 안됨][/] — 카메라 시야 확인")
+        table.add_row("detection age",
+                      f"{state.get('age', '?')} s  [red][LOST][/]")
+
+    # 캡쳐 중이면 누적 통계도 표시
+    if state.get("capturing") and "y_mean" in state:
+        table.add_row("", "")
+        table.add_row(
+            "누적 평균 (y)",
+            f"μ = {state['y_mean']:+.4f}   "
+            f"σ = {state['y_std']:.4f}")
+        table.add_row(
+            "누적 평균 (d)",
+            f"μ = {state['z_mean']:.4f}    "
+            f"σ = {state['z_std']:.4f}")
+        table.add_row(
+            "누적 평균 (yaw)",
+            f"μ = {state['yaw_mean']:+.2f}°   "
+            f"σ = {state['yaw_std']:.3f}°")
+
+    # state 수신 age
+    if recv_age > 1.0:
+        table.add_row("", "")
+        table.add_row(
+            "[yellow]state 수신 지연[/]",
+            f"{recv_age:.1f}s  ← 메인 노드 응답 없음")
+
+    border = "cyan" if ui_state == "CAPTURING" else "yellow"
+    if ui_state == "CAPTURING":
+        title = "[bold cyan]MARKER MONITOR — CAPTURING[/]"
+    else:
+        title = "[bold yellow]MARKER MONITOR[/]"
+    return Panel(table, title=title, border_style=border)
+
+
+def main(args=None):
+    if not _HAS_RICH:
+        print("rich 미설치. pip install rich")
+        sys.exit(1)
+
+    rclpy.init(args=args)
+    node = MarkerMonitorNode()
+    executor = MultiThreadedExecutor()
+    executor.add_node(node)
+    spin_thread = threading.Thread(target=executor.spin, daemon=True)
+    spin_thread.start()
+
+    console = Console()
+    try:
+        with Live(console=console, refresh_per_second=5,
+                  screen=False) as live:
+            while rclpy.ok():
+                state = node.get_state()
+                age = node.recv_age()
+                live.update(render(state, age, node.state_topic))
+                time.sleep(0.2)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        executor.shutdown()
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,139 @@
+sac_calibrator:
+  ros__parameters:
+
+    # ═══════════════════════════════════════════
+    # Stationary bandit 모드 — 정지 상태에서 one-shot 보정 학습
+    # ═══════════════════════════════════════════
+    mode: "stationary"
+
+    # ── Training mode ──
+    resume: false
+    eval_mode: false
+
+    # ── Stationary session ──
+    ss_n_trials: 100                     # 세션당 trial 수. 2026-06-12: 20→100 (2h 연속 운용 ≈ 100~120 trial, 20 단위 분절 불필요 — 휴식은 WAIT_RETURN 대기로)
+    ss_standstill_duration_sec: 4.0      # 정지 obs 평균 + 마커 기준선 동시 수집
+    ss_standstill_sample_hz: 4.0         # standstill obs 샘플링 주파수
+    ss_post_action_settle_sec: 0.8       # action 적용 후 전진 시작 전 대기 (V60 param propagation)
+    ss_forward_lin_x: 0.3                # 전진 속도 (m/s)
+    ss_forward_distance_m: 3.0           # 전진 거리 백업 캡 (m). 2026-06-09: 5.0→4.0→3.0 (4m 출발 1.5m 도착 = 2.5m 이동). 정상 정지는 ss_min_marker_dist_m=1.5(마커 실거리)이 주도. odom 기반 부정확 캡 → 마커 lost 시에만 발동, 2.5m(정상)보다 넉넉히 3m (4m 출발 시 1m 지점 fallback)
+    ss_max_forward_sec: 30.0             # 전진 안전 타임아웃
+    ss_post_forward_settle_sec: 0.5      # 전진 종료 후 측정 안정화 대기
+    ss_min_frames_forward: 20            # 전진 중 최소 검출 프레임 (미달 시 trial 폐기)
+    # ★ 2026-04-21: payload ~9kg/10kg 상태 → 작은 offset 으로도 큰 moment 변화.
+    #    ±0.15m × 9kg = 1.35 kg·m → support polygon 경계 위험.
+    #    0.15 → 0.08 로 절반 축소 (moment 변화 0.72 kg·m). SNR 손실은 감수.
+    #    payload 가벼워지면 0.12~0.15 로 단계 확대 가능 (Issue 1 학습 신호 확보용).
+    ss_delta_xy_range: 0.08              # high payload: 0.15 → 0.08 (2026-04-21)
+    ss_delta_mass_range: 1.0             # high payload: 2.0 → 1.0
+    ss_checkpoint_every_trials: 5        # N trials 마다 checkpoint
+    ss_min_marker_dist_m: 1.5            # 마커 근접 시 전진 중지 (= 정지 지점, 권위 조건). 2026-06-09: →2.0→1.5 (4m 출발 1.5m 도착). 4m baseline 으로 heading 오차 증폭 줄이고, 2.5m 이동으로 신호 ~0.83배 유지. 1.5m 는 근거리 lost 경계(2026-04-27 기준)이므로 검출 신뢰성 검증 필요
+    ss_fall_reward: -50.0                # fall 감지 시 buffer 에 push 할 penalty reward
+    ss_marker_forward_max_age: 0.5       # 전진 중 마커 검출 허용 지연 (s, 이 이상이면 lost 로 카운트)
+    ss_marker_grace_frames: 10           # 전진 중 연속 lost 허용 poll 수 (10Hz × 10 = 1s)
+    ss_dlat_limit_consec_frames: 3       # d_lat 한계 연속 초과 poll 수 — 단발 pose-flip outlier 로 false abort 방지 (2026-06-11)
+    # ★ 2026-04-22: Issue 1 (학습 가능성) 우선 검증 단계 — true one-shot bandit.
+    #   각 trial 시작 시 offset 을 init 값으로 복귀 (sample efficiency↑, clipping 제거).
+    #   Issue 1 통과 후 contextual bandit 확장 실험 시 false 로 전환.
+    ss_reset_offset_each_trial: true
+    # ★ 2026-04-23: standstill 종료 후 walk_mode 진입 사이 ~2s 동안 로봇 자세
+    #   변화 (offset apply + stand→walk) 로 ref `p0`/`h0` 가 실제 위치 와 어긋나
+    #   forward 첫 poll 에서 d_lat>0.5m 로 false 종료되는 사례 ~40% 발생 (20260423 데이터).
+    #   _begin_forward 에서 walk_mode 진입 후 추가로 0.5s 마커 수집 → ref 재고정.
+    # ★ 2026-04-24: 0.5→1.0 (옵션 C). Session 4 (17:23) 에서 7/41 false d_lat_limit 재발.
+    #   α 낮아지며 policy 결정적화 → 정렬 시간 부족 가설. 안전 마진 2배.
+    ss_ref_refresh_sec: 1.0
+
+    # ── Reward ──
+    reward_alpha: 14.0                   # 2026-06-09: 10.0→14.0 (×1.4). 이동 3m→2.5m 로 d_lateral RMS ~0.83배 → d²항 ~0.69배 축소 보상. beta 고정으로 α/β 비율↑ → no-op 편향 완화
+    reward_beta: 0.5                     # action 페널티 (bandit 이라 gradient 만 잡을 정도)
+    soft_d_lateral_m: 0.25
+    reward_boundary: 100.0
+
+    # ── Robot ──
+    # ★ 보정값 박스 중심: 수집 데이터 GP/BO 추정 θ̂ 로 재중심.
+    init_offset_x: 0.0
+    init_offset_y: -0.02                 # eval A/B/C 드리프트율 회귀로 y*=-0.019 정밀 식별
+                                         # (GP success-only y*=-0.030±0.014 보다 정밀; B=-0.03 은 과보정 실측)
+    payload_mass: 9.0                    # base, 박스 [8,10]. 1차 mass 경계포화(mass*≥9.0) + 실물 적재 ~9kg 실측
+
+    # ── SAC Hyperparameters ──
+    hidden_dim: 128                      # bandit 이라 작게 (state_dim=35, 과파라미터 방지)
+    lr: 0.0003                           # SAC 표준 (Haarnoja 2018). 이전 0.003 은 ~300 transition buffer 에서 critic over-fit → train-eval gap
+    tau: 0.005
+    init_alpha: 0.3                      # bandit: exploration 좀 더 오래
+    # ★ 2026-06-12 고UTD 전환: bandit(γ=0, 전 transition terminal)이라 critic 학습 = 순수 reward
+    #   회귀 → bootstrap 자기참조 폭주가 구조적으로 없음 → UTD(trial당 update 수)를 공격적으로
+    #   올려 표본효율 확보 (REDQ/DroQ/RLPD 의 UTD=20 관행 준용). 학습 시작 = max(warmup, batch)
+    #   = 32 → trial 33 부터 policy action + 매 trial 30 update. 부작용은 발산이 아니라 초기
+    #   소버퍼 과적합(primacy bias) → critic_loss·action 분포 모니터.
+    batch_size: 16                       # 64 → 16 (buffer 16개부터 update 가능)
+    warmup_steps: 32                     # 16 → 32 (2026-06-12 재중심 후 random 탐색 가치↑ — θ̂ 주변 균일 커버가 GP 씨앗 최상급. 학습 시작 = trial 33)
+    warmup_episodes: 0
+    updates_per_step: 30                 # 3 → 30 (고UTD)
+
+    # ── Safety ──
+    # ★ 2026-04-21: V60 base payload 가 이미 ~9kg (로봇암 7kg + 그리퍼 1kg+ + 하네스)
+    #    으로 10kg 한계에 근접. CoM 여유 작아 작은 offset 변화도 급격한 tilt 유발.
+    #    실측: trial 10 종료 직전 roll 5.80°에서 "오른쪽 뒤 넘어지기 직전" 관측.
+    #    threshold 를 30° → 8° 로 축소 (관측 5.8° × 1.4 안전 마진).
+    #    payload 가 가벼워지면 12~15°까지 완화 가능.
+    max_roll_deg: 8.0                    # high payload: 30 → 8 (2026-04-21 관측 기반)
+    max_pitch_deg: 8.0                   # pitch 관측은 2.3°지만 대칭 유지
+    max_d_lateral_m: 0.5                 # 전진 중 이 이상 벗어나면 terminal (penalty)
+    d_lateral_terminal_reward: -10.0
+    min_obstacle_dist_m: 1.0
+    obstacle_clear_dist_m: 2.0
+    depth_roi_width: 0.6
+    depth_roi_height: 0.5
+
+    # ── Auto-training (stationary 에선 사용 안 함, 세션 수동 호출) ──
+    auto_continue: false
+    inter_episode_pause_sec: 0.0
+    rotation_speed: 0.3
+
+    # ── Checkpoint ──
+    save_interval_episodes: 5            # (legacy, stationary 는 ss_checkpoint_every_trials 사용)
+    enable_rosbag: false
+    results_dir: "~/chamdog_ws/results/payload_rl_stationary"
+
+    # ── Marker (동일 설정 재사용) ──
+    enable_marker: true
+    marker_topic: "/zed/zed_node/rgb/image_rect_color"   # 2026-06-11: compressed→raw (JPEG ringing 제거, 원거리 코너 정밀도↑). 같은 Orin 이라 1080p raw intra-host 전송 OK
+    marker_size: 0.50
+    marker_family: "tag36h11"
+    marker_detect_hz: 10.0               # forward 중 빠른 샘플링으로 d_lat RMS 품질↑
+    marker_init_standstill_sec: 4.0
+    marker_init_min_frames: 10
+    marker_grace_lost_frames: 10
+    marker_min_frames_per_step: 5
+    marker_success_distance_m: 0.5       # stationary 에선 안 쓰임 (bandit 종료 조건 아님)
+
+    # ── AprilTag 검출 프로파일 ──
+    detector_profile: "auto"
+    marker_quad_decimate: 1.0
+    marker_quad_sigma_night: 0.8
+    marker_decode_sharpening_night: 0.5
+    marker_quad_sigma_day: 0.0
+    marker_decode_sharpening_day: 0.5
+
+    # ── UI ──
+    rich_display: true
+    live_marker_log_hz: 2.0
+
+    # ── Legacy walking 모드 파라미터 (미사용이나 declare 필요) ──
+    history_k: 3
+    step_interval_sec: 2.0
+    max_steps: 20
+    gamma: 0.99
+    lateral_source: "marker"
+    lin_x: 0.3
+    reset_offset_each_episode: true
+    randomize_init_offset: false
+    init_offset_range_x: 0.2
+    init_offset_range_y: 0.2
+    init_mass_range: 0.5
+    marker_camera_height_m: 0.50
+    marker_debug_image: true
+    enable_viz: true
+    viz_ema_alpha: 0.3

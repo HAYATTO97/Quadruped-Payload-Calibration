@@ -1,0 +1,17 @@
+# --- 내부 작업일지 (공유 제외, 로컬 보관용) ---
+# 필요한 일지만 공유하려면 아래 줄을 주석 처리하고 개별 파일을 `git add -f` 하세요.
+worklog/
+
+# --- Python / ROS2 빌드 산출물 ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+build/
+install/
+log/
+
+# --- 에디터/OS ---
+.vscode/
+.idea/
+.DS_Store

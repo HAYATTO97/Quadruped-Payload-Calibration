@@ -1,0 +1,570 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+payload_rl/agent.py — SAC (Soft Actor-Critic) for V60 payload calibration
+
+Online + offline 학습 지원:
+  - select_action(): policy forward (GPU/CPU)
+  - update(): replay buffer batch → 1 gradient step
+  - save/load checkpoint
+
+Network: 작은 MLP (Orin GPU에서 inference < 1ms, update < 5ms)
+"""
+
+import os
+from typing import Tuple
+
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.distributions import Normal
+
+from payload_rl.mdp import STATE_DIM, ACTION_DIM
+
+# ── Defaults ──
+# lr 3e-4: SAC 원논문 (Haarnoja 2018) 표준값. 작은 buffer (~300 transitions)
+# 에서 3e-3 은 critic over-fit 가속 → train-eval gap 의 직접 원인이었음.
+HIDDEN_DIM = 256
+LR_ACTOR = 3e-4
+LR_CRITIC = 3e-4
+LR_ALPHA = 3e-4
+TAU = 0.005
+GAMMA = 0.99
+INIT_ALPHA = 0.2
+LOG_STD_MIN = -20.0
+LOG_STD_MAX = 2.0
+
+
+def _mlp(in_dim: int, out_dim: int, hidden: int = HIDDEN_DIM) -> nn.Sequential:
+    return nn.Sequential(
+        nn.Linear(in_dim, hidden), nn.ReLU(),
+        nn.Linear(hidden, hidden), nn.ReLU(),
+        nn.Linear(hidden, out_dim),
+    )
+
+
+class GaussianPolicy(nn.Module):
+    """Tanh-squashed Gaussian policy."""
+
+    def __init__(self, state_dim: int = STATE_DIM, action_dim: int = ACTION_DIM,
+                 hidden: int = HIDDEN_DIM):
+        super().__init__()
+        self.net = nn.Sequential(
+            nn.Linear(state_dim, hidden), nn.ReLU(),
+            nn.Linear(hidden, hidden), nn.ReLU(),
+        )
+        self.mean_head = nn.Linear(hidden, action_dim)
+        self.log_std_head = nn.Linear(hidden, action_dim)
+
+    def forward(self, state: torch.Tensor
+                ) -> Tuple[torch.Tensor, torch.Tensor]:
+        h = self.net(state)
+        mean = self.mean_head(h)
+        log_std = self.log_std_head(h).clamp(LOG_STD_MIN, LOG_STD_MAX)
+        return mean, log_std
+
+    def sample(self, state: torch.Tensor,
+               action_scale: torch.Tensor = None
+               ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """Return (tanh-squashed action, log_prob).
+
+        action_scale: 주어지면 real-scale action y = action_scale * tanh(x) + bias
+            에 대한 log_prob 으로 보정. |dy/dx| = action_scale * (1 - tanh²(x))
+            이므로 log p(y) = log p(x) - log(1-tanh²) - sum(log(action_scale)).
+            없으면 tanh-squashed action ∈ [-1, 1] 기준 log_prob (backward compat).
+        """
+        mean, log_std = self.forward(state)
+        std = log_std.exp()
+        dist = Normal(mean, std)
+        x_t = dist.rsample()  # reparameterization trick
+        action = torch.tanh(x_t)
+
+        # log_prob with tanh correction
+        log_prob = dist.log_prob(x_t) - torch.log(1.0 - action.pow(2) + 1e-6)
+        log_prob = log_prob.sum(dim=-1, keepdim=True)
+        # action rescaling Jacobian: real-scale 기준 log_prob 보정
+        if action_scale is not None:
+            log_prob = log_prob - torch.log(action_scale + 1e-6).sum()
+        return action, log_prob
+
+    def deterministic(self, state: torch.Tensor) -> torch.Tensor:
+        mean, _ = self.forward(state)
+        return torch.tanh(mean)
+
+
+class TwinQCritic(nn.Module):
+    """Twin Q-networks for clipped double-Q."""
+
+    def __init__(self, state_dim: int = STATE_DIM, action_dim: int = ACTION_DIM,
+                 hidden: int = HIDDEN_DIM):
+        super().__init__()
+        self.q1 = _mlp(state_dim + action_dim, 1, hidden)
+        self.q2 = _mlp(state_dim + action_dim, 1, hidden)
+
+    def forward(self, state: torch.Tensor, action: torch.Tensor
+                ) -> Tuple[torch.Tensor, torch.Tensor]:
+        sa = torch.cat([state, action], dim=-1)
+        return self.q1(sa), self.q2(sa)
+
+    def q1_forward(self, state: torch.Tensor, action: torch.Tensor
+                   ) -> torch.Tensor:
+        sa = torch.cat([state, action], dim=-1)
+        return self.q1(sa)
+
+
+class SACAgent:
+    """Online/offline SAC agent.
+
+    Args:
+        action_low/high: numpy arrays for action rescaling.
+            policy outputs tanh ∈ [-1,1] → rescaled to [low, high].
+    """
+
+    def __init__(self,
+                 state_dim: int = STATE_DIM,
+                 action_dim: int = ACTION_DIM,
+                 hidden: int = HIDDEN_DIM,
+                 lr_actor: float = LR_ACTOR,
+                 lr_critic: float = LR_CRITIC,
+                 lr_alpha: float = LR_ALPHA,
+                 gamma: float = GAMMA,
+                 tau: float = TAU,
+                 init_alpha: float = INIT_ALPHA,
+                 action_low: np.ndarray = None,
+                 action_high: np.ndarray = None,
+                 device: str = "auto"):
+
+        if device == "auto":
+            self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+        else:
+            self.device = torch.device(device)
+
+        # Action scaling: tanh [-1,1] → [low, high]
+        if action_low is None:
+            action_low = np.array([-0.03, -0.03, -0.5], dtype=np.float32)
+        if action_high is None:
+            action_high = np.array([0.03, 0.03, 0.5], dtype=np.float32)
+        self.action_scale = torch.FloatTensor(
+            (action_high - action_low) / 2.0).to(self.device)
+        self.action_bias = torch.FloatTensor(
+            (action_high + action_low) / 2.0).to(self.device)
+
+        self.gamma = gamma
+        self.tau = tau
+
+        # Networks
+        self.actor = GaussianPolicy(state_dim, action_dim, hidden).to(self.device)
+        self.critic = TwinQCritic(state_dim, action_dim, hidden).to(self.device)
+        self.critic_target = TwinQCritic(state_dim, action_dim, hidden).to(self.device)
+        self.critic_target.load_state_dict(self.critic.state_dict())
+
+        # Optimizers
+        self.actor_optim = torch.optim.Adam(self.actor.parameters(), lr=lr_actor)
+        self.critic_optim = torch.optim.Adam(self.critic.parameters(), lr=lr_critic)
+
+        # Auto-tuned temperature α
+        self.target_entropy = -float(action_dim)
+        self.log_alpha = torch.tensor(
+            np.log(init_alpha), dtype=torch.float32,
+            device=self.device, requires_grad=True)
+        self.alpha_optim = torch.optim.Adam([self.log_alpha], lr=lr_alpha)
+
+        self.update_count = 0
+
+    @property
+    def alpha(self) -> torch.Tensor:
+        return self.log_alpha.exp()
+
+    # ── Action selection ──
+
+    def select_action(self, state: np.ndarray, deterministic: bool = False
+                      ) -> np.ndarray:
+        with torch.no_grad():
+            s = torch.FloatTensor(state).unsqueeze(0).to(self.device)
+            if deterministic:
+                a = self.actor.deterministic(s)
+            else:
+                a, _ = self.actor.sample(s)
+            # rescale tanh → real action range
+            a = a * self.action_scale + self.action_bias
+            return a.cpu().numpy().flatten()
+
+    # ── Update (1 gradient step) ──
+
+    def update(self, batch: dict, batch_size: int = 256) -> dict:
+        """Single gradient step on a batch from replay buffer.
+
+        Args:
+            batch: dict with keys states, actions, rewards, next_states, dones
+                   (numpy arrays from ReplayBuffer.sample())
+
+        Returns:
+            dict with loss values for logging.
+        """
+        s = torch.FloatTensor(batch["states"]).to(self.device)
+        # actions in buffer are in real scale → normalize to [-1,1] for critic
+        a = torch.FloatTensor(batch["actions"]).to(self.device)
+        r = torch.FloatTensor(batch["rewards"]).unsqueeze(-1).to(self.device)
+        s2 = torch.FloatTensor(batch["next_states"]).to(self.device)
+        d = torch.FloatTensor(batch["dones"].astype(np.float32)).unsqueeze(-1).to(self.device)
+
+        # ── Critic update ──
+        with torch.no_grad():
+            a2, log_pi2 = self.actor.sample(s2, action_scale=self.action_scale)
+            a2_scaled = a2 * self.action_scale + self.action_bias
+            q1_tgt, q2_tgt = self.critic_target(s2, a2_scaled)
+            q_tgt = torch.min(q1_tgt, q2_tgt) - self.alpha * log_pi2
+            y = r + (1.0 - d) * self.gamma * q_tgt
+
+        q1, q2 = self.critic(s, a)
+        critic_loss = F.mse_loss(q1, y) + F.mse_loss(q2, y)
+
+        self.critic_optim.zero_grad()
+        critic_loss.backward()
+        self.critic_optim.step()
+
+        # ── Actor update ──
+        a_new, log_pi = self.actor.sample(s, action_scale=self.action_scale)
+        a_new_scaled = a_new * self.action_scale + self.action_bias
+        q1_new, q2_new = self.critic(s, a_new_scaled)
+        q_new = torch.min(q1_new, q2_new)
+        actor_loss = (self.alpha.detach() * log_pi - q_new).mean()
+
+        self.actor_optim.zero_grad()
+        actor_loss.backward()
+        self.actor_optim.step()
+
+        # ── Alpha update ──
+        alpha_loss = -(self.log_alpha * (log_pi.detach() + self.target_entropy)).mean()
+
+        self.alpha_optim.zero_grad()
+        alpha_loss.backward()
+        self.alpha_optim.step()
+
+        # ── Target soft update ──
+        for p, p_tgt in zip(self.critic.parameters(), self.critic_target.parameters()):
+            p_tgt.data.mul_(1.0 - self.tau).add_(self.tau * p.data)
+
+        self.update_count += 1
+
+        return {
+            "critic_loss": critic_loss.item(),
+            "actor_loss": actor_loss.item(),
+            "alpha_loss": alpha_loss.item(),
+            "alpha": self.alpha.item(),
+            "q_mean": q_new.mean().item(),
+        }
+
+    # ── Save / Load ──
+
+    def save(self, path: str):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        torch.save({
+            "actor": self.actor.state_dict(),
+            "critic": self.critic.state_dict(),
+            "critic_target": self.critic_target.state_dict(),
+            "actor_optim": self.actor_optim.state_dict(),
+            "critic_optim": self.critic_optim.state_dict(),
+            "log_alpha": self.log_alpha.detach().cpu(),
+            "alpha_optim": self.alpha_optim.state_dict(),
+            "update_count": self.update_count,
+        }, path)
+
+    def load(self, path: str):
+        ckpt = torch.load(path, map_location=self.device, weights_only=False)
+        self.actor.load_state_dict(ckpt["actor"])
+        self.critic.load_state_dict(ckpt["critic"])
+        self.critic_target.load_state_dict(ckpt["critic_target"])
+        self.actor_optim.load_state_dict(ckpt["actor_optim"])
+        self.critic_optim.load_state_dict(ckpt["critic_optim"])
+        self.log_alpha = ckpt["log_alpha"].to(self.device).requires_grad_(True)
+        self.alpha_optim = torch.optim.Adam([self.log_alpha],
+                                            lr=self.alpha_optim.defaults["lr"])
+        self.alpha_optim.load_state_dict(ckpt["alpha_optim"])
+        self.update_count = ckpt.get("update_count", 0)
+
+
+class BCPolicyWrapper:
+    """Behavior Cloning policy 평가용 wrapper.
+
+    SACAgent.select_action 과 동일한 인터페이스를 제공해 sac_calibrator 에서
+    교체 사용 가능. update / save 는 지원 안 함 (eval_mode 전용).
+    """
+
+    def __init__(self, ckpt_path: str, hidden: int = HIDDEN_DIM,
+                 device: str = "auto"):
+        if device == "auto":
+            self.device = torch.device(
+                "cuda" if torch.cuda.is_available() else "cpu")
+        else:
+            self.device = torch.device(device)
+
+        ckpt = torch.load(ckpt_path, map_location=self.device,
+                          weights_only=False)
+        state_dim = int(ckpt.get("state_dim", STATE_DIM))
+        action_dim = int(ckpt.get("action_dim", ACTION_DIM))
+
+        self.policy = GaussianPolicy(state_dim=state_dim,
+                                     action_dim=action_dim,
+                                     hidden=hidden).to(self.device)
+        self.policy.load_state_dict(ckpt["policy"])
+        self.policy.eval()
+
+        self.action_scale = ckpt["action_scale"].to(self.device)
+        self.action_bias = ckpt["action_bias"].to(self.device)
+
+    @property
+    def alpha(self) -> torch.Tensor:
+        # BC 는 entropy temperature 없음 — training_stats CSV logging 호환용 dummy
+        return torch.tensor(0.0)
+
+    def select_action(self, state: np.ndarray,
+                      deterministic: bool = True) -> np.ndarray:
+        with torch.no_grad():
+            s = torch.FloatTensor(state).unsqueeze(0).to(self.device)
+            if deterministic:
+                a = self.policy.deterministic(s)
+            else:
+                a, _ = self.policy.sample(s)
+            a = a * self.action_scale + self.action_bias
+            return a.cpu().numpy().flatten()
+
+
+class TD3BCAgent:
+    """TD3+BC offline RL (Fujimoto+Gu 2021).
+
+    Vanilla TD3 의 actor loss 에 BC regularizer 추가:
+        actor_loss = -λ * Q(s, π(s)) + MSE(π(s), a_buffer)
+        λ = bc_alpha / mean(|Q|)  # 논문 default α=2.5
+
+    Bandit 환경 (γ=0) 에선 target policy smoothing / delayed update 효과 약하지만
+    BC regularizer 가 핵심 — OOD action 으로 정책이 끌려가는 것을 막음.
+    Deterministic policy 사용 (entropy 항 없음).
+    """
+
+    def __init__(self,
+                 state_dim: int = STATE_DIM,
+                 action_dim: int = ACTION_DIM,
+                 hidden: int = HIDDEN_DIM,
+                 lr_actor: float = LR_ACTOR,
+                 lr_critic: float = LR_CRITIC,
+                 gamma: float = 0.0,
+                 tau: float = TAU,
+                 bc_alpha: float = 2.5,
+                 action_low: np.ndarray = None,
+                 action_high: np.ndarray = None,
+                 device: str = "auto"):
+
+        if device == "auto":
+            self.device = torch.device(
+                "cuda" if torch.cuda.is_available() else "cpu")
+        else:
+            self.device = torch.device(device)
+
+        if action_low is None:
+            action_low = np.array([-0.03, -0.03, -0.5], dtype=np.float32)
+        if action_high is None:
+            action_high = np.array([0.03, 0.03, 0.5], dtype=np.float32)
+        self.action_scale = torch.FloatTensor(
+            (action_high - action_low) / 2.0).to(self.device)
+        self.action_bias = torch.FloatTensor(
+            (action_high + action_low) / 2.0).to(self.device)
+
+        self.gamma = gamma
+        self.tau = tau
+        self.bc_alpha = bc_alpha
+
+        # Deterministic actor: GaussianPolicy 의 .deterministic() 활용
+        self.actor = GaussianPolicy(state_dim, action_dim, hidden).to(self.device)
+        self.critic = TwinQCritic(state_dim, action_dim, hidden).to(self.device)
+        self.critic_target = TwinQCritic(state_dim, action_dim, hidden).to(self.device)
+        self.critic_target.load_state_dict(self.critic.state_dict())
+
+        self.actor_optim = torch.optim.Adam(self.actor.parameters(), lr=lr_actor)
+        self.critic_optim = torch.optim.Adam(self.critic.parameters(), lr=lr_critic)
+        self.update_count = 0
+
+    def select_action(self, state: np.ndarray,
+                      deterministic: bool = True) -> np.ndarray:
+        with torch.no_grad():
+            s = torch.FloatTensor(state).unsqueeze(0).to(self.device)
+            a = self.actor.deterministic(s)
+            a = a * self.action_scale + self.action_bias
+            return a.cpu().numpy().flatten()
+
+    def update(self, batch: dict, batch_size: int = 256) -> dict:
+        s = torch.FloatTensor(batch["states"]).to(self.device)
+        a = torch.FloatTensor(batch["actions"]).to(self.device)
+        r = torch.FloatTensor(batch["rewards"]).unsqueeze(-1).to(self.device)
+        s2 = torch.FloatTensor(batch["next_states"]).to(self.device)
+        d = torch.FloatTensor(batch["dones"].astype(np.float32)).unsqueeze(-1).to(self.device)
+
+        # Critic update — bandit γ=0 이라 target=r 이지만 일반화된 식 유지
+        with torch.no_grad():
+            a2 = self.actor.deterministic(s2)
+            a2_scaled = a2 * self.action_scale + self.action_bias
+            q1_tgt, q2_tgt = self.critic_target(s2, a2_scaled)
+            q_tgt = torch.min(q1_tgt, q2_tgt)
+            y = r + (1.0 - d) * self.gamma * q_tgt
+
+        q1, q2 = self.critic(s, a)
+        critic_loss = F.mse_loss(q1, y) + F.mse_loss(q2, y)
+        self.critic_optim.zero_grad()
+        critic_loss.backward()
+        self.critic_optim.step()
+
+        # Actor update — TD3+BC: -λ*Q + MSE(π, a)
+        pi = self.actor.deterministic(s)                       # tanh ∈ [-1, 1]
+        pi_scaled = pi * self.action_scale + self.action_bias  # real scale (critic 입력)
+        q_pi = self.critic.q1_forward(s, pi_scaled)
+        lmbda = self.bc_alpha / q_pi.abs().mean().detach().clamp(min=1e-3)
+        # BC loss 는 정규화된 tanh space 에서 계산 — real-scale MSE 는 dim 별
+        # action_scale² 가중치 차이로 dim2(mass, scale=2.0) 가 dim0/1(xy, scale=0.15)
+        # 의 178배 dominate → xy 학습 실패. tanh space MSE 로 dim 균등화.
+        a_norm = (a - self.action_bias) / (self.action_scale + 1e-6)
+        bc_loss = F.mse_loss(pi, a_norm)
+        actor_loss = -lmbda * q_pi.mean() + bc_loss
+
+        self.actor_optim.zero_grad()
+        actor_loss.backward()
+        self.actor_optim.step()
+
+        # Target soft update
+        for p, p_tgt in zip(self.critic.parameters(),
+                            self.critic_target.parameters()):
+            p_tgt.data.mul_(1.0 - self.tau).add_(self.tau * p.data)
+
+        self.update_count += 1
+
+        return {
+            "critic_loss": critic_loss.item(),
+            "actor_loss": actor_loss.item(),
+            "bc_loss": bc_loss.item(),
+            "lambda": float(lmbda.item()),
+            "alpha": 0.0,  # TD3+BC 는 entropy 없음 (logging 호환용)
+            "q_mean": q_pi.mean().item(),
+        }
+
+    def save(self, path: str):
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        torch.save({
+            "actor": self.actor.state_dict(),
+            "critic": self.critic.state_dict(),
+            "critic_target": self.critic_target.state_dict(),
+            "actor_optim": self.actor_optim.state_dict(),
+            "critic_optim": self.critic_optim.state_dict(),
+            "update_count": self.update_count,
+            "algo": "td3_bc",
+            "bc_alpha": self.bc_alpha,
+        }, path)
+
+    def load(self, path: str):
+        ckpt = torch.load(path, map_location=self.device, weights_only=False)
+        self.actor.load_state_dict(ckpt["actor"])
+        self.critic.load_state_dict(ckpt["critic"])
+        self.critic_target.load_state_dict(ckpt["critic_target"])
+        self.actor_optim.load_state_dict(ckpt["actor_optim"])
+        self.critic_optim.load_state_dict(ckpt["critic_optim"])
+        self.update_count = ckpt.get("update_count", 0)
+
+
+class CQLAgent(SACAgent):
+    """Conservative Q-Learning offline RL (Kumar et al. 2020).
+
+    Vanilla SAC 위에 conservative penalty 추가:
+        cql_penalty = logsumexp(Q(s, a~uniform)) - mean(Q(s, a_buffer))
+        critic_loss = SAC_critic_loss + cql_alpha * cql_penalty
+
+    Buffer action Q 는 올리고 OOD (uniform) action Q 는 낮춤. 작은 데이터 +
+    bandit 환경에서 OOD over-estimate 방지.
+    """
+
+    def __init__(self, *args, cql_alpha: float = 1.0,
+                 n_action_samples: int = 10, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.cql_alpha = cql_alpha
+        self.n_action_samples = n_action_samples
+
+    def update(self, batch: dict, batch_size: int = 256) -> dict:
+        s = torch.FloatTensor(batch["states"]).to(self.device)
+        a = torch.FloatTensor(batch["actions"]).to(self.device)
+        r = torch.FloatTensor(batch["rewards"]).unsqueeze(-1).to(self.device)
+        s2 = torch.FloatTensor(batch["next_states"]).to(self.device)
+        d = torch.FloatTensor(batch["dones"].astype(np.float32)).unsqueeze(-1).to(self.device)
+
+        # 표준 SAC critic target
+        with torch.no_grad():
+            a2, log_pi2 = self.actor.sample(s2, action_scale=self.action_scale)
+            a2_scaled = a2 * self.action_scale + self.action_bias
+            q1_tgt, q2_tgt = self.critic_target(s2, a2_scaled)
+            q_tgt = torch.min(q1_tgt, q2_tgt) - self.alpha * log_pi2
+            y = r + (1.0 - d) * self.gamma * q_tgt
+
+        q1, q2 = self.critic(s, a)
+        sac_critic_loss = F.mse_loss(q1, y) + F.mse_loss(q2, y)
+
+        # ── CQL conservative penalty ──
+        # Random uniform actions in [-1, 1] (tanh 범위) → real scale
+        bs = s.shape[0]
+        n = self.n_action_samples
+        a_rand = torch.empty(bs, n, a.shape[-1],
+                             device=self.device).uniform_(-1.0, 1.0)
+        a_rand_scaled = a_rand * self.action_scale + self.action_bias  # (bs, n, ad)
+        s_rep = s.unsqueeze(1).expand(-1, n, -1).reshape(bs * n, -1)
+        a_rand_flat = a_rand_scaled.reshape(bs * n, -1)
+        q1_rand, q2_rand = self.critic(s_rep, a_rand_flat)
+        q1_rand = q1_rand.reshape(bs, n)
+        q2_rand = q2_rand.reshape(bs, n)
+        # logsumexp over n samples - log(n) (=log mean exp)
+        logsumexp_q1 = torch.logsumexp(q1_rand, dim=1) - np.log(n)
+        logsumexp_q2 = torch.logsumexp(q2_rand, dim=1) - np.log(n)
+        # buffer Q
+        cql_penalty = ((logsumexp_q1 - q1.squeeze(-1)).mean() +
+                       (logsumexp_q2 - q2.squeeze(-1)).mean())
+        critic_loss = sac_critic_loss + self.cql_alpha * cql_penalty
+
+        self.critic_optim.zero_grad()
+        critic_loss.backward()
+        self.critic_optim.step()
+
+        # 표준 SAC actor + alpha update (super 의 update 일부 재현)
+        a_new, log_pi = self.actor.sample(s, action_scale=self.action_scale)
+        a_new_scaled = a_new * self.action_scale + self.action_bias
+        q1_new, q2_new = self.critic(s, a_new_scaled)
+        q_new = torch.min(q1_new, q2_new)
+        actor_loss = (self.alpha.detach() * log_pi - q_new).mean()
+
+        self.actor_optim.zero_grad()
+        actor_loss.backward()
+        self.actor_optim.step()
+
+        alpha_loss = -(self.log_alpha *
+                       (log_pi.detach() + self.target_entropy)).mean()
+        self.alpha_optim.zero_grad()
+        alpha_loss.backward()
+        self.alpha_optim.step()
+
+        for p, p_tgt in zip(self.critic.parameters(),
+                            self.critic_target.parameters()):
+            p_tgt.data.mul_(1.0 - self.tau).add_(self.tau * p.data)
+
+        self.update_count += 1
+
+        return {
+            "critic_loss": critic_loss.item(),
+            "sac_critic_loss": sac_critic_loss.item(),
+            "cql_penalty": cql_penalty.item(),
+            "actor_loss": actor_loss.item(),
+            "alpha_loss": alpha_loss.item(),
+            "alpha": self.alpha.item(),
+            "q_mean": q_new.mean().item(),
+        }
+
+    def save(self, path: str):
+        super().save(path)
+        # 추가 메타 (load 호환 위해 super save 후 update)
+        ckpt = torch.load(path, map_location="cpu", weights_only=False)
+        ckpt["algo"] = "cql"
+        ckpt["cql_alpha"] = self.cql_alpha
+        torch.save(ckpt, path)

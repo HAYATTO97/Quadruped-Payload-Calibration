@@ -1,0 +1,113 @@
+{
+  "configById": {},
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": { "speed": 1 },
+  "layout": {
+    "direction": "row",
+    "first": {
+      "direction": "column",
+      "first": {
+        "direction": "row",
+        "first": "3d-panel",
+        "second": "plot-d-lateral",
+        "splitPercentage": 60
+      },
+      "second": {
+        "direction": "row",
+        "first": "plot-reward",
+        "second": "plot-imu",
+        "splitPercentage": 50
+      },
+      "splitPercentage": 55
+    },
+    "second": {
+      "direction": "column",
+      "first": "raw-messages",
+      "second": "log-panel",
+      "splitPercentage": 60
+    },
+    "splitPercentage": 75
+  },
+  "configById": {
+    "3d-panel": {
+      "panelType": "3D",
+      "config": {
+        "followTf": "world",
+        "scene": {
+          "backgroundColor": "#1a1a2e"
+        },
+        "topics": {
+          "/payload_rl/heading_line": {
+            "visible": true,
+            "color": "#00ff00"
+          },
+          "/payload_rl/trajectory": {
+            "visible": true,
+            "color": "#ff6600"
+          }
+        },
+        "layers": {
+          "grid": {
+            "layerId": "foxglove.Grid",
+            "size": 20,
+            "divisions": 20,
+            "color": "#333355"
+          }
+        }
+      }
+    },
+    "plot-d-lateral": {
+      "panelType": "Plot",
+      "config": {
+        "title": "Lateral Deviation (m)",
+        "paths": [
+          {
+            "value": "/payload_rl/d_lateral.data",
+            "label": "d_lateral",
+            "color": "#ff4444",
+            "timestampMethod": "receiveTime"
+          }
+        ],
+        "yAxisMin": -0.4,
+        "yAxisMax": 0.4,
+        "xAxisDuration": 120
+      }
+    },
+    "plot-reward": {
+      "panelType": "Plot",
+      "config": {
+        "title": "IMU Attitude (deg)",
+        "paths": [
+          {
+            "value": "/mcu/state/imu.orientation",
+            "label": "orientation",
+            "enabled": false
+          }
+        ],
+        "xAxisDuration": 120
+      }
+    },
+    "plot-imu": {
+      "panelType": "Plot",
+      "config": {
+        "title": "Joint Positions",
+        "paths": [],
+        "xAxisDuration": 60
+      }
+    },
+    "raw-messages": {
+      "panelType": "RawMessages",
+      "config": {
+        "topicPath": "/payload_rl/d_lateral"
+      }
+    },
+    "log-panel": {
+      "panelType": "Log",
+      "config": {
+        "searchTerms": [],
+        "minLogLevel": 1
+      }
+    }
+  }
+}

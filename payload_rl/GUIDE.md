@@ -1,0 +1,200 @@
+# payload_rl — 정지 보정 bandit (SAC + BO) 가이드
+
+V60 4족 로봇의 페이로드 적재 시 직진 횡편차를 줄이는 **정지 보정**(stationary calibration)
+파이프라인 가이드. 로봇이 **정지한 상태에서 보정값(offset_x, offset_y, payload_mass)을
+1회 결정**하고 출발해, 마커까지 직진하며 측정한 횡편차로 그 보정값을 평가한다.
+한 trial이 한 번의 결정으로 끝나는 **horizon=1 bandit** 구조다.
+
+## 전체 파이프라인
+
+```
+┌────────────┐  buffer .npz  ┌──────────────┐  정제 buffer  ┌──────────────┐
+│  Online    │──────────────>│ marker_lost  │──────────────>│ Offline      │
+│  SAC 수집   │               │ 필터 (정제)   │               │ SAC + BO(GP) │
+│ (로봇, 정지)│               │ filter_buffer│               │  (PC)        │
+└────────────┘               └──────────────┘               └──────┬───────┘
+                                                                    │ θ̂ / policy
+                                                                    v
+                                                            ┌──────────────┐
+                                                            │ 실기 평가     │
+                                                            │ 3-way (A/B/C)│
+                                                            └──────────────┘
+```
+
+1. **Online SAC 수집** — 로봇에서 정지 보정 trial 반복, `(θ=offset/mass, |d_lateral|)` buffer 축적
+2. **marker_lost 필터** — 마커 소실로 오염된 보상 trial을 분류·정제 (`filter_buffer.py`)
+3. **Offline 학습** — 고정 buffer로 PC에서 재학습:
+   - **SAC** (`train.py --mode offline_sac`, γ=0 — [offline_sac_background.md](../../docs/offline_sac_background.md) 참조)
+   - **BO/GP** (`gp_estimate.py`) — `(θ, |d_lat|)` 에 GaussianProcess 적합 → 최적 보정값 θ̂ + 불확실성
+4. **실기 평가** — 무보정(A) / GP θ̂(B) / SAC actor(C) 3-way 비교 (`analyze_eval.py`)
+
+## Trial 상태 머신 (bandit, horizon=1)
+
+`stationary_fsm.py` 가 관리. `sac_calibrator.py` 의 공통 인프라(센서 snapshot,
+marker_tracker, agent, buffer, twist 제어)를 재사용한다.
+
+```
+   ┌──────────────┐
+   │  STANDSTILL  │ 4s 정지: obs 여러 프레임 평균 수집 + 마커 기준선(p0,h0) 고정
+   └──────┬───────┘
+          v
+   ┌──────────────┐
+   │   DECIDE     │ SAC actor → action (Δoffset_x, Δoffset_y, Δmass) → /set_param 적용
+   └──────┬───────┘  (eval/warmup: 고정값 또는 random)
+          v
+   ┌──────────────┐  마커 1.5m 근접 → 정지 (= 2.5m 이동, 4m 출발 기준)
+   │   FORWARD    │  진행 중 d_lateral 측정 (마커 frame 기준선)
+   └──────┬───────┘  d_lat>0.5m(연속 3) → abort / 마커 lost(연속) → 분류
+          v
+   ┌──────────────┐  d_lateral RMS → reward = -α·d_lat² - β·|Δ| - boundary
+   │   REWARD     │  → replay buffer push → (학습 trial이면) SAC update ×30
+   └──────┬───────┘
+          v
+   ┌──────────────┐  offset/mass init 복귀 → 다음 trial standstill 위치로 복귀
+   │ WAIT_RETURN  │
+   └──────────────┘
+```
+
+## MDP
+
+`mdp.py` 정의. (정지 bandit은 `history_k=1`, 즉 단일 프레임.)
+
+- **Observation (32D)**: attitude roll/pitch(2) + angular rate gyro xyz(3) + joint pos×12 + joint vel×12.
+  odom velocity 제외(센서 장애 위험), yaw 제외(drift), d_lateral 제외(reward 전용 — 배포 시 GPS 불가).
+- **Agent state (3D)**: offset_x, offset_y, payload_mass (자기가 설정한 값)
+- **Action (3D)**: Δoffset_x, Δoffset_y, Δpayload_mass
+- **Reward**: `-α·d_lat² - β·|Δ| - C·max(0, |d_lat| - S)²`
+  (α=14 직진 페널티, β=0.5 action 절약, S=0.25m soft boundary, hard limit 0.5m 초과 시 terminal -10)
+
+## 주요 파라미터 (정지 모드, `config/sac_stationary_config.yaml`)
+
+### Stationary session
+| 파라미터 | 값 | 설명 |
+|---|---|---|
+| `mode` | `stationary` | 정지 bandit 모드 활성화 |
+| `ss_n_trials` | 100 | 세션당 trial 수 (≈2h 연속 운용) |
+| `ss_standstill_duration_sec` | 4.0 | 정지 obs 평균 + 마커 기준선 수집 |
+| `ss_forward_lin_x` | 0.3 | 전진 속도 (m/s) |
+| `ss_min_marker_dist_m` | 1.5 | 마커 근접 정지 지점 (4m 출발 → 2.5m 이동) |
+| `ss_delta_xy_range` | 0.08 | action Δoffset 범위 (high payload라 축소) |
+| `ss_delta_mass_range` | 1.0 | action Δmass 범위 |
+| `ss_reset_offset_each_trial` | true | 매 trial offset init 복귀 (true one-shot bandit) |
+| `ss_ref_refresh_sec` | 1.0 | walk 진입 후 기준선 재고정 대기 (false abort 방지) |
+
+### Reward / Robot
+| 파라미터 | 값 | 설명 |
+|---|---|---|
+| `reward_alpha` | 14.0 | d_lateral² 가중치 |
+| `reward_beta` | 0.5 | action 크기 페널티 |
+| `init_offset_x` / `init_offset_y` | 0.0 / -0.02 | 초기 offset (y는 GP θ̂ 재중심) |
+| `payload_mass` | 9.0 | 초기 mass base (박스 [8,10]) |
+
+### SAC Hyperparameters (bandit)
+| 파라미터 | 값 | 설명 |
+|---|---|---|
+| `hidden_dim` | 128 | bandit이라 작게 (state_dim=35, 과파라미터 방지) |
+| `lr` | 0.0003 | SAC 표준. 소버퍼 critic over-fit 방지 |
+| `init_alpha` | 0.3 | bandit exploration 좀 더 오래 |
+| `batch_size` | 16 | buffer 16개부터 update |
+| `warmup_steps` | 32 | random 탐색 (GP 씨앗) → trial 33부터 policy |
+| `updates_per_step` | 30 | 고UTD (γ=0이라 bootstrap 폭주 없음, REDQ/DroQ 관행) |
+
+### Safety
+| 파라미터 | 값 | 설명 |
+|---|---|---|
+| `max_roll_deg` / `max_pitch_deg` | 8.0 | 넘어짐 감지 (~9kg payload 기준, 관측 5.8°×1.4) |
+| `max_d_lateral_m` | 0.5 | 전진 중 초과 시 terminal abort |
+| `ss_fall_reward` | -50.0 | fall 감지 penalty |
+
+> payload가 가벼워지면 `ss_delta_xy_range`(0.12~0.15), `max_roll/pitch_deg`(12~15)를 완화할 수 있다.
+
+### Marker (AprilTag)
+| 파라미터 | 값 | 설명 |
+|---|---|---|
+| `marker_topic` | `/zed/zed_node/rgb/image_rect_color` | raw (JPEG ringing 제거) |
+| `marker_size` / `marker_family` | 0.50 / tag36h11 | |
+| `marker_detect_hz` | 10.0 | forward 중 빠른 샘플링 (d_lat RMS 품질↑) |
+
+## 명령어 모음
+
+세션 실행 스크립트는 `scripts/s2_*.sh` 에 정리돼 있다 (4 터미널 구성).
+
+```bash
+# 터미널 1 — ZED 카메라 (payload_rl override)
+bash scripts/s2_zed.sh
+
+# 터미널 2 — SAC 메인 (fresh 정지 세션 시작)
+bash scripts/s2_sac.sh
+#   이어서: -p resume:=true 추가  /  야간 검출: -p detector_profile:=day
+
+# 터미널 3 — 마커 모니터 (배치 확인: 검출● / d≈4m / |y|<0.3 / |yaw|<3°)
+bash scripts/s2_monitor.sh
+```
+
+직접 실행 (스크립트 없이):
+```bash
+source ~/torch_env/bin/activate
+source <ws>/install/setup.bash
+ros2 run payload_rl sac_calibrator --ros-args \
+  --params-file $(ros2 pkg prefix payload_rl)/share/payload_rl/config/sac_stationary_config.yaml \
+  -p mode:=stationary -p lateral_source:=marker -p enable_marker:=true \
+  -p auto_continue:=false -p resume:=false
+```
+
+### 오프라인 학습 / 분석 (PC)
+```bash
+source ~/torch_env/bin/activate
+
+# marker_lost 오염 buffer 정제
+python3 -m payload_rl.filter_buffer --mode marker_lost
+
+# offline SAC 재학습 (γ=0 bandit)
+python3 -m payload_rl.train --mode offline_sac
+
+# BO/GP 보정값 θ̂ 추출
+python3 -m payload_rl.gp_estimate
+
+# dirty vs clean 정책 비교 (오염 순효과 정량화)
+python3 -m payload_rl.compare_policies
+
+# 실기 평가 결과 분석 (eval_meta ↔ stats 자동 매핑)
+python3 -m payload_rl.analyze_eval --date 20260612
+```
+
+### 실기 3-way 평가 (학습 결과 검증)
+```bash
+bash scripts/s2_eval.sh A   # 무보정 (0, 0, 8.0)
+bash scripts/s2_eval.sh B   # GP θ̂  (0, -0.03, 9.0)
+bash scripts/s2_eval.sh C   # SAC clean82 actor (deterministic)
+```
+
+## 파일 구조
+
+```
+payload_rl/                      # ROS2 패키지
+├── config/
+│   ├── sac_stationary_config.yaml   # 정지 모드 파라미터
+│   ├── zed_override.yaml            # ZED 카메라 override
+│   └── foxglove_layout.json         # 시각화 레이아웃
+├── launch/
+│   └── sac_stationary.launch.py
+└── payload_rl/
+    ├── sac_calibrator.py        # ROS 노드 (공통 인프라 + 모드 분기)
+    ├── stationary_fsm.py        # ★ 정지 bandit FSM + 세션 루프
+    ├── marker_tracker.py        # 마커 기준선 기반 d_lateral 추적
+    ├── marker_monitor.py        # 별도 터미널 마커/배치 모니터
+    ├── mdp.py                   # obs(32D)/action(3D)/reward 정의
+    ├── agent.py                 # SAC (actor/critic/auto-α, online+offline)
+    ├── replay_buffer.py         # numpy replay buffer
+    ├── common.py                # 센서 스냅샷, CSV
+    ├── train.py                 # 오프라인 학습 (offline_sac / bc)
+    ├── gp_estimate.py           # BO 1단계: GP 적합 → θ̂
+    ├── filter_buffer.py         # marker_lost 오염 buffer 정제
+    ├── compare_policies.py      # dirty vs clean 정책 비교
+    └── analyze_eval.py          # 실기 평가 분석
+
+results/                         # (핵심 결과만 동봉)
+├── eval_3way_20260612/          # 3-way 검증 stats/log/meta
+├── buffers/                     # replay + 정제 buffer (.npz)
+└── offline_ckpts/               # dirty99 / clean82 offline checkpoint
+```
