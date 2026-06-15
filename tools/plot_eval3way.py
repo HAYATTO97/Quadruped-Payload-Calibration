@@ -1,20 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Regenerate the 3-way stationary-calibration evaluation figure (English labels).
+"""3-way 평가 그래프(eval3way png)를 소스 데이터에서 다시 그린다.
 
-Reproduces ``docs/eval3way_20260612.png`` from the bundled source data so the
-figure carries no font dependency (the original one-off plot baked broken Korean
-glyphs because the rendering host lacked a CJK font).
+라벨을 영어로 둬서 CJK 폰트가 없는 환경에서도 글자가 깨지지 않게 했다.
 
-Data sources (bundled under ``results/eval_3way_20260612/``):
-  - ``stats/training_stats_*.csv``  -> authoritative per-trial metrics
-        (``d_lat_mean`` = marker-frame lateral error; matches the README table)
-  - ``log/marker_frames_*.csv``     -> per-frame trajectory used for the
-        forward-run trajectory and the drift-rate (sign) analysis
+데이터는 results/eval_3way_20260612/ 아래:
+  - stats/training_stats_*.csv : trial별 공식 지표 (d_lat_mean = 마커 좌표계
+    횡편차, README 표와 동일)
+  - log/marker_frames_*.csv    : 프레임 단위 궤적. 직진 궤적과 드리프트율
+    (부호) 분석에 쓴다
 
-Three eval sessions (10 trials launched each; only ``success`` trials logged):
-  A = no calibration   (offset_x, offset_y, mass) = (0, 0, 8.0)
-  B = GP theta-hat                                  (0, -0.03, 9.0)
+세 세션 (각각 10 trial 돌렸고 success 만 기록됨):
+  A = 무보정      (offset_x, offset_y, mass) = (0, 0, 8.0)
+  B = GP theta-hat                            (0, -0.03, 9.0)
   C = SAC clean82 actor (deterministic)
 """
 import csv
@@ -29,9 +27,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, os.pardir, "results", "eval_3way_20260612")
 OUT = os.path.join(HERE, os.pardir, "docs", "eval3way_20260612.png")
 
-START_DIST_M = 4.0  # forward run starts ~4 m from the marker
+START_DIST_M = 4.0  # 마커에서 약 4m 떨어진 지점에서 출발
 
-# (condition, session timestamp, fixed offset_y label, color)
+# (조건 라벨, 세션 timestamp, 색)
 SESSIONS = [
     ("A no-cal\n(0, 0, 8.0)", "205918", "tab:red"),
     ("B GP est.\n(0, -0.03, 9.0)", "211148", "tab:blue"),
@@ -48,7 +46,7 @@ def _frames_path(ts):
 
 
 def load_trial_metrics(ts):
-    """Per-trial d_lat_mean (m) and offset_y from the authoritative stats CSV."""
+    """stats CSV 에서 trial 별 d_lat_mean(m) 과 offset_y 를 읽는다."""
     d_lat, off_y = [], []
     with open(_stats_path(ts)) as f:
         for r in csv.DictReader(f):
@@ -58,7 +56,7 @@ def load_trial_metrics(ts):
 
 
 def load_trajectories(ts):
-    """Per-episode (forward_travel_m, lateral_cm) arrays from marker_frames."""
+    """marker_frames 에서 에피소드별 (전진거리_m, 횡편차_cm) 배열을 만든다."""
     eps = {}
     with open(_frames_path(ts)) as f:
         for r in csv.DictReader(f):
@@ -74,7 +72,7 @@ def load_trajectories(ts):
 
 
 def drift_rate_cm_per_m(traj):
-    """Linear slope of lateral(cm) vs forward-travel(m) for one episode."""
+    """한 에피소드에서 횡편차(cm) 대 전진거리(m) 의 1차 기울기."""
     x, y = traj[:, 0], traj[:, 1]
     if x.ptp() < 0.1:
         return None
@@ -91,7 +89,7 @@ def main():
     labels = [s[0] for s in SESSIONS]
     colors = [s[2] for s in SESSIONS]
 
-    # ── Panel 1: per-trial mean |lateral error| (cm) ──────────────────────
+    # 패널 1: trial 별 평균 |횡편차| (cm)
     ax = axs[0, 0]
     for i, ((d_lat, _), c) in enumerate(zip(metrics, colors)):
         cm = d_lat * 100.0
@@ -105,7 +103,7 @@ def main():
     sub = []
     for i in (1, 2):
         b_cm = metrics[i][0] * 100.0
-        # Welch t (no SciPy dependency)
+        # Welch t (scipy 안 쓰고 직접 계산)
         t = (a_cm.mean() - b_cm.mean()) / np.sqrt(
             a_cm.var(ddof=1) / len(a_cm) + b_cm.var(ddof=1) / len(b_cm))
         sub.append(f"A vs {labels[i][0]}: t≈{t:.1f}")
@@ -117,7 +115,7 @@ def main():
     ax.grid(True, alpha=0.3)
     ax.set_ylim(bottom=0)
 
-    # ── Panel 2: forward-run trajectories (lateral vs travel) ─────────────
+    # 패널 2: 직진 궤적 (횡편차 vs 전진거리)
     ax = axs[0, 1]
     for traj_list, c, lab in zip(trajs, colors, labels):
         for k, traj in enumerate(traj_list):
@@ -130,7 +128,7 @@ def main():
     ax.legend(fontsize=8)
     ax.grid(True, alpha=0.3)
 
-    # ── Panel 3: per-trial drift rate by condition ────────────────────────
+    # 패널 3: 조건별 trial 드리프트율
     ax = axs[1, 0]
     drift_by_cond = []
     for i, (traj_list, c) in enumerate(zip(trajs, colors)):
@@ -150,10 +148,10 @@ def main():
     ax.set_title("Per-trial drift rate  (sign = drift direction)", fontsize=10)
     ax.grid(True, alpha=0.3)
 
-    # ── Panel 4: offset_y vs drift rate -> optimal y* (zero crossing) ─────
+    # 패널 4: offset_y 대 드리프트율 → 0 교차점이 최적 y*
     ax = axs[1, 1]
     xs = np.array([metrics[i][1].mean() for i in range(3)])          # offset_y
-    ys = np.array([drift_by_cond[i].mean() for i in range(3)])       # drift rate
+    ys = np.array([drift_by_cond[i].mean() for i in range(3)])       # 드리프트율
     yerr = np.array([drift_by_cond[i].std(ddof=1)
                      / np.sqrt(len(drift_by_cond[i])) for i in range(3)])
     for i, c in enumerate(colors):

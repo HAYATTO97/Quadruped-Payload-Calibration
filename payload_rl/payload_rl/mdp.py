@@ -7,9 +7,9 @@ Observation 구성 (32D):
   Proprioception (29D): attitude(2) + angular_rate(3) + joint_pos(12) + joint_vel(12)
   Agent state    (3D) : offset_x, offset_y, payload_mass
 
-  odom velocity 제외 — 센서 장애 시 학습/배포 모두 위험.
-  yaw 제외 — drift 심해 노이즈만 됨.
-  d_lateral — reward 전용, state 미포함 (배포 시 GPS 불가).
+  odom velocity 제외: 센서 장애 시 학습/배포 모두 위험.
+  yaw 제외: drift 가 심해 노이즈만 늘어남.
+  d_lateral 은 reward 에만 쓰고 state 에는 안 넣음 (배포 시 GPS 불가).
 
 Action (3D): Δoffset_x, Δoffset_y, Δpayload_mass
 Reward     : -α·d_lateral² - β·(|Δx| + |Δy| + |Δm|)
@@ -17,9 +17,10 @@ Reward     : -α·d_lateral² - β·(|Δx| + |Δy| + |Δm|)
 State = 최근 K 프레임의 (obs, action) 연결 → policy input = K × (obs + action)
 
 설계 근거:
-  - History augmentation: Haarnoja+ 2019 "Learning to Walk via Deep RL"
-    하드웨어 latency + partial observation → non-Markovian → history로 보상.
-  - Obs는 배포 시에도 가용한 정보만 포함 (IMU, joints, agent 자체 변수).
+  - History augmentation: Haarnoja+ 2019 "Learning to Walk via Deep RL".
+    하드웨어 latency 와 partial observation 때문에 non-Markovian 해지는 것을
+    history 로 보완한다.
+  - Obs 에는 배포 시에도 받을 수 있는 정보만 담는다 (IMU, joints, agent 변수).
 """
 
 from dataclasses import dataclass
@@ -28,20 +29,20 @@ from typing import List, Tuple
 import numpy as np
 
 # ── Observation 키 ──
-# Proprioception (29D): 배포 환경에서도 항상 가용, 가장 신뢰 높은 센서
-# Agent state (3D): agent 가 직접 설정한 값, 노이즈 없음
+# Proprioception (29D): 배포 환경에서도 늘 들어오는, 가장 믿을 만한 센서
+# Agent state (3D): agent 가 직접 설정한 값이라 노이즈 없음
 OBS_KEYS: List[str] = [
-    # attitude (2D) — IMU, 페이로드 불균형의 직접 신호
+    # attitude (2D): IMU, 페이로드 불균형의 직접 신호
     "roll_deg", "pitch_deg",
-    # angular rate (3D) — IMU, 동적 안정성
+    # angular rate (3D): IMU, 동적 안정성
     "gyro_x", "gyro_y", "gyro_z",
-    # joint position (12D) — 보행 패턴, 페이로드 보상 자세 반영
+    # joint position (12D): 보행 패턴과 페이로드 보상 자세
     "jp_0", "jp_1", "jp_2", "jp_3", "jp_4", "jp_5",
     "jp_6", "jp_7", "jp_8", "jp_9", "jp_10", "jp_11",
-    # joint velocity (12D) — 보행 동역학
+    # joint velocity (12D): 보행 동역학
     "jv_0", "jv_1", "jv_2", "jv_3", "jv_4", "jv_5",
     "jv_6", "jv_7", "jv_8", "jv_9", "jv_10", "jv_11",
-    # agent state (3D) — 현재 보정 파라미터 (자기가 설정한 값)
+    # agent state (3D): 현재 보정 파라미터 (스스로 설정한 값)
     "offset_x", "offset_y", "payload_mass",
 ]
 
@@ -49,7 +50,7 @@ ACTION_KEYS: List[str] = ["delta_x", "delta_y", "delta_mass"]
 
 OBS_DIM = len(OBS_KEYS)       # 32
 ACTION_DIM = len(ACTION_KEYS)  # 3
-HISTORY_K = 3                  # 최근 K 프레임 (obs + action) 연결
+HISTORY_K = 3                  # 최근 K 프레임의 (obs + action) 을 이어 붙임
 
 # Policy 입력 차원: K × (obs + action)
 STATE_DIM = HISTORY_K * (OBS_DIM + ACTION_DIM)  # 3 × 35 = 105
@@ -63,7 +64,7 @@ LATERAL_MARKER = "marker"        # 실내 (권장): AprilTag 기준선 기반 d_
 
 
 class HistoryBuffer:
-    """최근 K 프레임의 (obs, action)을 관리하여 policy input 생성."""
+    """최근 K 프레임의 (obs, action) 을 모아 policy input 을 만든다."""
 
     def __init__(self, k: int = HISTORY_K, obs_dim: int = OBS_DIM,
                  action_dim: int = ACTION_DIM):
@@ -77,7 +78,7 @@ class HistoryBuffer:
         self._frames: List[np.ndarray] = []
 
     def push(self, obs: np.ndarray, action: np.ndarray = None):
-        """obs(32D) + action(3D) → frame(35D). action=None이면 zeros."""
+        """obs(32D) + action(3D) → frame(35D). action 이 None 이면 zeros."""
         if action is None:
             action = np.zeros(self.action_dim, dtype=np.float32)
         frame = np.concatenate([obs, action]).astype(np.float32)
@@ -86,8 +87,8 @@ class HistoryBuffer:
             self._frames.pop(0)
 
     def get_state(self) -> np.ndarray:
-        """K frames 연결 → (K × frame_dim,) flat vector.
-        K개 미만이면 zeros로 패딩 (에피소드 초반)."""
+        """K frames 를 이어 (K × frame_dim,) flat vector 로 반환.
+        K 개 미만이면 (에피소드 초반) 앞쪽을 zeros 로 패딩한다."""
         padded = []
         n_pad = self.k - len(self._frames)
         for _ in range(n_pad):
@@ -103,7 +104,7 @@ class HistoryBuffer:
 @dataclass
 class CalibrationMDP:
     # ── Dimensions ──
-    obs_dim: int = OBS_DIM       # 32 (단일 프레임 관측)
+    obs_dim: int = OBS_DIM       # 32 (단일 프레임 관측 차원)
     action_dim: int = ACTION_DIM  # 3
     history_k: int = HISTORY_K    # 3
     state_dim: int = STATE_DIM    # 105 (policy input = K × (obs + action))
@@ -129,7 +130,7 @@ class CalibrationMDP:
 
     # ── Episode ──
     max_steps: int = 20
-    step_interval_sec: float = 2.0  # 0.6m 전진 → d_lateral SNR 확보
+    step_interval_sec: float = 2.0  # 0.6m 전진해 d_lateral SNR 확보
 
     # ── Lateral source ──
     lateral_source: str = LATERAL_RTK  # "rtk" / "body_odom" / "zed_body_vec"
@@ -139,7 +140,7 @@ class CalibrationMDP:
                        delta_mass: float) -> float:
         r = (-self.alpha * d_lateral ** 2
              - self.beta * (abs(delta_x) + abs(delta_y) + abs(delta_mass)))
-        # Soft boundary: soft_d_lateral_m 초과분에 대해 추가 페널티 급증
+        # Soft boundary: soft_d_lateral_m 을 넘은 만큼 페널티를 급격히 키운다
         excess = max(0.0, abs(d_lateral) - self.soft_d_lateral_m)
         r -= self.boundary_coeff * excess ** 2
         return r
@@ -168,11 +169,12 @@ class CalibrationMDP:
 # ──────────────────────────────────────────────
 # Stationary MDP (bandit, horizon=1)
 # ──────────────────────────────────────────────
-# 정지 상태에서 한 번에 Δoffset 을 크게 결정 → D 전진 후 d_lateral RMS → terminal.
-# - history_k = 1 (정지는 temporal dynamics 없음, single averaged obs 만 사용)
-# - max_steps = 1 (bandit: 1 에피소드 = 1 transition)
-# - gamma = 0 (미래 reward bootstrap 안 함)
-# - delta_x/y_range 확대 (one-shot 이라 per-step 누적 안 함)
+# 정지 상태에서 Δoffset 을 한 번에 크게 정하고, D 만큼 전진한 뒤 d_lateral RMS 로
+# terminal 처리한다.
+# - history_k = 1: 정지엔 temporal dynamics 가 없어 평균낸 obs 한 장만 쓴다
+# - max_steps = 1: bandit, 1 에피소드 = 1 transition
+# - gamma = 0: 미래 reward 를 bootstrap 하지 않음
+# - delta_x/y_range 확대: one-shot 이라 per-step 누적이 없음
 STATIONARY_STATE_DIM = OBS_DIM + ACTION_DIM  # 35 (K=1)
 
 
@@ -184,9 +186,9 @@ def make_stationary_mdp(
     soft_d_lateral_m: float = 0.25,
     boundary_coeff: float = 100.0,
 ) -> CalibrationMDP:
-    """Bandit 설정으로 초기화된 CalibrationMDP.
+    """Bandit 설정으로 초기화한 CalibrationMDP.
 
-    주의: state_dim = OBS_DIM + ACTION_DIM (= 35) — policy 네트워크 input dim.
+    주의: state_dim = OBS_DIM + ACTION_DIM (= 35), 즉 policy 네트워크의 input dim.
     """
     return CalibrationMDP(
         obs_dim=OBS_DIM,

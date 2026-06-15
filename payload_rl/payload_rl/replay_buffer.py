@@ -3,8 +3,8 @@
 """
 payload_rl/replay_buffer.py — numpy 기반 replay buffer
 
-저장/로드: .npz (numpy compressed)
-SAC 학습 시 sample()로 mini-batch 추출.
+저장/로드는 .npz (numpy compressed) 로 한다.
+SAC 학습 때 sample() 로 mini-batch 를 뽑는다.
 """
 
 import os
@@ -46,10 +46,10 @@ class ReplayBuffer:
     def sample(self, batch_size: int = 256, indices: np.ndarray = None):
         """Random mini-batch sample.
 
-        indices: 주어지면 그 idx pool 에서만 sample (with replacement).
-            val/train split leakage 방지용 — calibrator 가 train_idx 만 넘기면
-            val transition 이 학습에 들어가지 않음.
-            None 이면 전체 buffer 에서 sample (default).
+        indices: 주면 그 idx pool 안에서만 복원추출한다.
+            val/train split leakage 를 막는 용도로, calibrator 가 train_idx 만
+            넘기면 val transition 은 학습에 섞이지 않는다.
+            None 이면 전체 buffer 에서 뽑는다 (default).
         """
         if indices is None:
             idx = np.random.randint(0, self.size, size=batch_size)

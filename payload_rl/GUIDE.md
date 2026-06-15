@@ -1,9 +1,9 @@
 # payload_rl — 정지 보정 bandit (SAC + BO) 가이드
 
-V60 4족 로봇의 페이로드 적재 시 직진 횡편차를 줄이는 **정지 보정**(stationary calibration)
-파이프라인 가이드. 로봇이 **정지한 상태에서 보정값(offset_x, offset_y, payload_mass)을
-1회 결정**하고 출발해, 마커까지 직진하며 측정한 횡편차로 그 보정값을 평가한다.
-한 trial이 한 번의 결정으로 끝나는 **horizon=1 bandit** 구조다.
+V60 4족 로봇에 짐을 실었을 때 생기는 직진 횡편차를 줄이는 **정지 보정**(stationary calibration)
+파이프라인 가이드다. 로봇이 **정지한 상태에서 보정값(offset_x, offset_y, payload_mass)을
+한 번 정하고** 출발한 뒤, 마커까지 직진하면서 잰 횡편차로 그 보정값이 좋았는지 평가한다.
+trial 하나가 결정 한 번으로 끝나는 **horizon=1 bandit** 구조다.
 
 ## 전체 파이프라인
 
@@ -21,17 +21,17 @@ V60 4족 로봇의 페이로드 적재 시 직진 횡편차를 줄이는 **정�
                                                             └──────────────┘
 ```
 
-1. **Online SAC 수집** — 로봇에서 정지 보정 trial 반복, `(θ=offset/mass, |d_lateral|)` buffer 축적
-2. **marker_lost 필터** — 마커 소실로 오염된 보상 trial을 분류·정제 (`filter_buffer.py`)
-3. **Offline 학습** — 고정 buffer로 PC에서 재학습:
+1. **Online SAC 수집** — 로봇에서 정지 보정 trial을 반복하며 `(θ=offset/mass, |d_lateral|)` buffer를 쌓는다
+2. **marker_lost 필터** — 마커가 끊겨 보상이 오염된 trial을 가려내 정제한다 (`filter_buffer.py`)
+3. **Offline 학습** — 고정 buffer로 PC에서 재학습한다:
    - **SAC** (`train.py --mode offline_sac`, γ=0 — [offline_sac_background.md](../../docs/offline_sac_background.md) 참조)
-   - **BO/GP** (`gp_estimate.py`) — `(θ, |d_lat|)` 에 GaussianProcess 적합 → 최적 보정값 θ̂ + 불확실성
-4. **실기 평가** — 무보정(A) / GP θ̂(B) / SAC actor(C) 3-way 비교 (`analyze_eval.py`)
+   - **BO/GP** (`gp_estimate.py`) — `(θ, |d_lat|)` 에 GaussianProcess를 적합해 최적 보정값 θ̂ 와 불확실성을 얻는다
+4. **실기 평가** — 무보정(A), GP θ̂(B), SAC actor(C)를 3-way로 비교한다 (`analyze_eval.py`)
 
 ## Trial 상태 머신 (bandit, horizon=1)
 
-`stationary_fsm.py` 가 관리. `sac_calibrator.py` 의 공통 인프라(센서 snapshot,
-marker_tracker, agent, buffer, twist 제어)를 재사용한다.
+`stationary_fsm.py` 가 관리하고, `sac_calibrator.py` 의 공통 인프라(센서 snapshot,
+marker_tracker, agent, buffer, twist 제어)를 그대로 가져다 쓴다.
 
 ```
    ┌──────────────┐
@@ -57,11 +57,11 @@ marker_tracker, agent, buffer, twist 제어)를 재사용한다.
 
 ## MDP
 
-`mdp.py` 정의. (정지 bandit은 `history_k=1`, 즉 단일 프레임.)
+`mdp.py` 에 정의돼 있다. (정지 bandit은 `history_k=1`, 즉 단일 프레임이다.)
 
 - **Observation (32D)**: attitude roll/pitch(2) + angular rate gyro xyz(3) + joint pos×12 + joint vel×12.
-  odom velocity 제외(센서 장애 위험), yaw 제외(drift), d_lateral 제외(reward 전용 — 배포 시 GPS 불가).
-- **Agent state (3D)**: offset_x, offset_y, payload_mass (자기가 설정한 값)
+  odom velocity는 뺐고(센서 장애 위험), yaw도 뺐다(drift). d_lateral도 obs에서 제외했다(reward 계산에만 쓰고, 배포 환경에선 GPS가 없다).
+- **Agent state (3D)**: offset_x, offset_y, payload_mass (에이전트가 직접 정한 값)
 - **Action (3D)**: Δoffset_x, Δoffset_y, Δpayload_mass
 - **Reward**: `-α·d_lat² - β·|Δ| - C·max(0, |d_lat| - S)²`
   (α=14 직진 페널티, β=0.5 action 절약, S=0.25m soft boundary, hard limit 0.5m 초과 시 terminal -10)
@@ -117,7 +117,7 @@ marker_tracker, agent, buffer, twist 제어)를 재사용한다.
 
 ## 명령어 모음
 
-세션 실행 스크립트는 `scripts/s2_*.sh` 에 정리돼 있다 (4 터미널 구성).
+세션 실행 스크립트는 `scripts/s2_*.sh` 에 모아 뒀다 (터미널 4개 구성).
 
 ```bash
 # 터미널 1 — ZED 카메라 (payload_rl override)
@@ -180,7 +180,7 @@ payload_rl/                      # ROS2 패키지
 │   └── sac_stationary.launch.py
 └── payload_rl/
     ├── sac_calibrator.py        # ROS 노드 (공통 인프라 + 모드 분기)
-    ├── stationary_fsm.py        # ★ 정지 bandit FSM + 세션 루프
+    ├── stationary_fsm.py        # 정지 bandit FSM + 세션 루프
     ├── marker_tracker.py        # 마커 기준선 기반 d_lateral 추적
     ├── marker_monitor.py        # 별도 터미널 마커/배치 모니터
     ├── mdp.py                   # obs(32D)/action(3D)/reward 정의

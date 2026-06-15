@@ -3,12 +3,12 @@
 """
 payload_rl/agent.py — SAC (Soft Actor-Critic) for V60 payload calibration
 
-Online + offline 학습 지원:
+Online, offline 학습 모두 지원한다.
   - select_action(): policy forward (GPU/CPU)
-  - update(): replay buffer batch → 1 gradient step
+  - update(): replay buffer batch 로 gradient step 한 번
   - save/load checkpoint
 
-Network: 작은 MLP (Orin GPU에서 inference < 1ms, update < 5ms)
+네트워크는 작은 MLP 라 Orin GPU 기준 inference 1ms 미만, update 5ms 미만.
 """
 
 import os
@@ -23,8 +23,8 @@ from torch.distributions import Normal
 from payload_rl.mdp import STATE_DIM, ACTION_DIM
 
 # ── Defaults ──
-# lr 3e-4: SAC 원논문 (Haarnoja 2018) 표준값. 작은 buffer (~300 transitions)
-# 에서 3e-3 은 critic over-fit 가속 → train-eval gap 의 직접 원인이었음.
+# lr 3e-4 는 SAC 원논문(Haarnoja 2018) 표준값. 작은 buffer(~300 transitions)
+# 에서 3e-3 을 쓰면 critic over-fit 이 빨라져 train-eval gap 의 직접 원인이 됐다.
 HIDDEN_DIM = 256
 LR_ACTOR = 3e-4
 LR_CRITIC = 3e-4
@@ -69,10 +69,10 @@ class GaussianPolicy(nn.Module):
                ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Return (tanh-squashed action, log_prob).
 
-        action_scale: 주어지면 real-scale action y = action_scale * tanh(x) + bias
-            에 대한 log_prob 으로 보정. |dy/dx| = action_scale * (1 - tanh²(x))
+        action_scale: 주면 real-scale action y = action_scale * tanh(x) + bias
+            기준 log_prob 으로 보정한다. |dy/dx| = action_scale * (1 - tanh²(x))
             이므로 log p(y) = log p(x) - log(1-tanh²) - sum(log(action_scale)).
-            없으면 tanh-squashed action ∈ [-1, 1] 기준 log_prob (backward compat).
+            없으면 tanh-squashed action ∈ [-1, 1] 기준 log_prob (이전 호환).
         """
         mean, log_std = self.forward(state)
         std = log_std.exp()
@@ -83,7 +83,7 @@ class GaussianPolicy(nn.Module):
         # log_prob with tanh correction
         log_prob = dist.log_prob(x_t) - torch.log(1.0 - action.pow(2) + 1e-6)
         log_prob = log_prob.sum(dim=-1, keepdim=True)
-        # action rescaling Jacobian: real-scale 기준 log_prob 보정
+        # action rescaling Jacobian 으로 real-scale 기준 log_prob 보정
         if action_scale is not None:
             log_prob = log_prob - torch.log(action_scale + 1e-6).sum()
         return action, log_prob
@@ -203,7 +203,7 @@ class SACAgent:
             dict with loss values for logging.
         """
         s = torch.FloatTensor(batch["states"]).to(self.device)
-        # actions in buffer are in real scale → normalize to [-1,1] for critic
+        # buffer 의 action 은 real scale 이라 critic 에는 [-1,1] 로 정규화해 넣는다
         a = torch.FloatTensor(batch["actions"]).to(self.device)
         r = torch.FloatTensor(batch["rewards"]).unsqueeze(-1).to(self.device)
         s2 = torch.FloatTensor(batch["next_states"]).to(self.device)
@@ -288,8 +288,8 @@ class SACAgent:
 class BCPolicyWrapper:
     """Behavior Cloning policy 평가용 wrapper.
 
-    SACAgent.select_action 과 동일한 인터페이스를 제공해 sac_calibrator 에서
-    교체 사용 가능. update / save 는 지원 안 함 (eval_mode 전용).
+    SACAgent.select_action 과 같은 인터페이스라 sac_calibrator 에서 그대로
+    바꿔 끼울 수 있다. update / save 는 지원하지 않는다 (eval_mode 전용).
     """
 
     def __init__(self, ckpt_path: str, hidden: int = HIDDEN_DIM,
@@ -316,7 +316,7 @@ class BCPolicyWrapper:
 
     @property
     def alpha(self) -> torch.Tensor:
-        # BC 는 entropy temperature 없음 — training_stats CSV logging 호환용 dummy
+        # BC 에는 entropy temperature 가 없다. training_stats CSV logging 호환용 dummy
         return torch.tensor(0.0)
 
     def select_action(self, state: np.ndarray,
@@ -334,13 +334,13 @@ class BCPolicyWrapper:
 class TD3BCAgent:
     """TD3+BC offline RL (Fujimoto+Gu 2021).
 
-    Vanilla TD3 의 actor loss 에 BC regularizer 추가:
+    Vanilla TD3 의 actor loss 에 BC regularizer 를 더한 것:
         actor_loss = -λ * Q(s, π(s)) + MSE(π(s), a_buffer)
         λ = bc_alpha / mean(|Q|)  # 논문 default α=2.5
 
-    Bandit 환경 (γ=0) 에선 target policy smoothing / delayed update 효과 약하지만
-    BC regularizer 가 핵심 — OOD action 으로 정책이 끌려가는 것을 막음.
-    Deterministic policy 사용 (entropy 항 없음).
+    Bandit 환경(γ=0) 에선 target policy smoothing 이나 delayed update 효과가
+    약하고, OOD action 으로 정책이 끌려가는 걸 막는 BC regularizer 가 핵심이다.
+    Deterministic policy 를 쓴다 (entropy 항 없음).
     """
 
     def __init__(self,
@@ -375,7 +375,7 @@ class TD3BCAgent:
         self.tau = tau
         self.bc_alpha = bc_alpha
 
-        # Deterministic actor: GaussianPolicy 의 .deterministic() 활용
+        # Deterministic actor 로 GaussianPolicy 의 .deterministic() 를 쓴다
         self.actor = GaussianPolicy(state_dim, action_dim, hidden).to(self.device)
         self.critic = TwinQCritic(state_dim, action_dim, hidden).to(self.device)
         self.critic_target = TwinQCritic(state_dim, action_dim, hidden).to(self.device)
@@ -400,7 +400,7 @@ class TD3BCAgent:
         s2 = torch.FloatTensor(batch["next_states"]).to(self.device)
         d = torch.FloatTensor(batch["dones"].astype(np.float32)).unsqueeze(-1).to(self.device)
 
-        # Critic update — bandit γ=0 이라 target=r 이지만 일반화된 식 유지
+        # Critic update. bandit γ=0 이라 target=r 이지만 일반화된 식은 그대로 둔다
         with torch.no_grad():
             a2 = self.actor.deterministic(s2)
             a2_scaled = a2 * self.action_scale + self.action_bias
@@ -419,9 +419,10 @@ class TD3BCAgent:
         pi_scaled = pi * self.action_scale + self.action_bias  # real scale (critic 입력)
         q_pi = self.critic.q1_forward(s, pi_scaled)
         lmbda = self.bc_alpha / q_pi.abs().mean().detach().clamp(min=1e-3)
-        # BC loss 는 정규화된 tanh space 에서 계산 — real-scale MSE 는 dim 별
-        # action_scale² 가중치 차이로 dim2(mass, scale=2.0) 가 dim0/1(xy, scale=0.15)
-        # 의 178배 dominate → xy 학습 실패. tanh space MSE 로 dim 균등화.
+        # BC loss 는 정규화된 tanh space 에서 계산한다. real-scale MSE 로 하면
+        # dim 별 action_scale² 가중치 차이 때문에 dim2(mass, scale=2.0) 가
+        # dim0/1(xy, scale=0.15) 보다 178배 dominate 해서 xy 학습이 안 된다.
+        # tanh space MSE 로 dim 을 균등하게 맞춘다.
         a_norm = (a - self.action_bias) / (self.action_scale + 1e-6)
         bc_loss = F.mse_loss(pi, a_norm)
         actor_loss = -lmbda * q_pi.mean() + bc_loss
@@ -442,7 +443,7 @@ class TD3BCAgent:
             "actor_loss": actor_loss.item(),
             "bc_loss": bc_loss.item(),
             "lambda": float(lmbda.item()),
-            "alpha": 0.0,  # TD3+BC 는 entropy 없음 (logging 호환용)
+            "alpha": 0.0,  # TD3+BC 에는 entropy 가 없다 (logging 호환용)
             "q_mean": q_pi.mean().item(),
         }
 
@@ -472,12 +473,12 @@ class TD3BCAgent:
 class CQLAgent(SACAgent):
     """Conservative Q-Learning offline RL (Kumar et al. 2020).
 
-    Vanilla SAC 위에 conservative penalty 추가:
+    Vanilla SAC 위에 conservative penalty 를 얹은 것:
         cql_penalty = logsumexp(Q(s, a~uniform)) - mean(Q(s, a_buffer))
         critic_loss = SAC_critic_loss + cql_alpha * cql_penalty
 
-    Buffer action Q 는 올리고 OOD (uniform) action Q 는 낮춤. 작은 데이터 +
-    bandit 환경에서 OOD over-estimate 방지.
+    Buffer action 의 Q 는 올리고 OOD(uniform) action 의 Q 는 낮춘다. 데이터가
+    적은 bandit 환경에서 OOD over-estimate 를 막는다.
     """
 
     def __init__(self, *args, cql_alpha: float = 1.0,
@@ -493,7 +494,7 @@ class CQLAgent(SACAgent):
         s2 = torch.FloatTensor(batch["next_states"]).to(self.device)
         d = torch.FloatTensor(batch["dones"].astype(np.float32)).unsqueeze(-1).to(self.device)
 
-        # 표준 SAC critic target
+        # 표준 SAC critic target 계산
         with torch.no_grad():
             a2, log_pi2 = self.actor.sample(s2, action_scale=self.action_scale)
             a2_scaled = a2 * self.action_scale + self.action_bias
@@ -505,7 +506,7 @@ class CQLAgent(SACAgent):
         sac_critic_loss = F.mse_loss(q1, y) + F.mse_loss(q2, y)
 
         # ── CQL conservative penalty ──
-        # Random uniform actions in [-1, 1] (tanh 범위) → real scale
+        # tanh 범위 [-1, 1] 에서 uniform action 을 뽑아 real scale 로 변환
         bs = s.shape[0]
         n = self.n_action_samples
         a_rand = torch.empty(bs, n, a.shape[-1],
@@ -528,7 +529,7 @@ class CQLAgent(SACAgent):
         critic_loss.backward()
         self.critic_optim.step()
 
-        # 표준 SAC actor + alpha update (super 의 update 일부 재현)
+        # 표준 SAC actor + alpha update (super().update 의 해당 부분 재현)
         a_new, log_pi = self.actor.sample(s, action_scale=self.action_scale)
         a_new_scaled = a_new * self.action_scale + self.action_bias
         q1_new, q2_new = self.critic(s, a_new_scaled)
@@ -563,7 +564,7 @@ class CQLAgent(SACAgent):
 
     def save(self, path: str):
         super().save(path)
-        # 추가 메타 (load 호환 위해 super save 후 update)
+        # load 호환을 위해 super().save() 후 메타데이터를 덧붙인다
         ckpt = torch.load(path, map_location="cpu", weights_only=False)
         ckpt["algo"] = "cql"
         ckpt["cql_alpha"] = self.cql_alpha

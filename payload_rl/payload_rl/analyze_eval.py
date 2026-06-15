@@ -3,8 +3,8 @@
 """
 payload_rl/analyze_eval.py — 실기 평가 결과 분석.
 
-eval_meta_*.json 으로부터 ckpt ↔ training_stats CSV 자동 매핑 후
-ckpt 별 d_lat_mean / d_lat_max / ep_reward / success_rate 비교.
+eval_meta_*.json 에서 ckpt 와 training_stats CSV 를 자동으로 매핑한 뒤
+ckpt 별로 d_lat_mean / d_lat_max / ep_reward / success_rate 를 비교한다.
 
 사용:
   python3 -m payload_rl.analyze_eval                                  # 오늘 날짜
@@ -12,7 +12,7 @@ ckpt 별 d_lat_mean / d_lat_max / ep_reward / success_rate 비교.
   python3 -m payload_rl.analyze_eval --date 20260428 20260429         # 여러 날짜 통합
   python3 -m payload_rl.analyze_eval --date 20260428 --tag eval_run_1
 
-같은 ckpt_path 의 세션은 자동 병합되어 한 행/한 박스로 표시.
+같은 ckpt_path 의 세션은 한 행/한 박스로 묶어 보여준다.
 """
 
 import argparse
@@ -54,7 +54,7 @@ def stats_summary(rows: List[dict]) -> Optional[dict]:
     if not rows:
         return None
 
-    # user_abort* 등 trial 종료 외 reason 은 통계에서 제외
+    # user_abort* 처럼 trial 종료가 아닌 reason 은 통계에서 뺀다
     rows = [r for r in rows if r.get("reason") in VALID_REASONS]
     if not rows:
         return None
@@ -74,9 +74,9 @@ def stats_summary(rows: List[dict]) -> Optional[dict]:
         "n_d_lat_limit": sum(1 for r in reasons if r == "d_lateral_limit"),
         "n_marker_lost": sum(1 for r in reasons if r == "marker_lost"),
         "n_fall": sum(1 for r in reasons if r == "fall"),
-        # n_other 는 VALID_REASONS 4종 외의 잔존 카운트 (사실상 0 이어야 함 —
-        # rows 가 이미 VALID_REASONS 로 필터됐기 때문). 이전엔 fall 을 명시적으로
-        # 빼지 않아 fall 이 "other" 로 분류되는 버그가 있었음.
+        # n_other 는 VALID_REASONS 4종에 안 드는 잔여 카운트. rows 가 이미
+        # VALID_REASONS 로 걸러진 상태라 사실상 0 이어야 한다. 예전엔 fall 을
+        # 따로 빼지 않아 fall 이 "other" 로 잡히던 버그가 있었다.
         "n_other": sum(1 for r in reasons if r not in VALID_REASONS),
         "success_rate": sum(1 for r in reasons if r == "success") / n,
         "d_lat_mean": d_mean,
@@ -101,7 +101,7 @@ def short_ckpt(p: str, n: int = 36) -> str:
 
 
 def algo_label(name: str) -> str:
-    """ckpt filename → 알고리즘 라벨."""
+    """ckpt 파일명에서 알고리즘 라벨을 뽑는다."""
     n = name.lower()
     if "cql" in n: return "CQL"
     if "td3_bc" in n: return "TD3+BC"
@@ -115,9 +115,9 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--date", nargs="+",
                    default=[datetime.now().strftime("%Y%m%d")],
-                   help="단일 또는 다중 날짜 (공백 구분)")
+                   help="날짜 하나 또는 여러 개 (공백 구분)")
     p.add_argument("--tag", default="",
-                   help="출력 PNG suffix (구분용)")
+                   help="출력 PNG 구분용 suffix")
     p.add_argument("--out-dir", default=f"{BASE}/docs")
     args = p.parse_args()
 
@@ -128,7 +128,7 @@ def main():
         print(f"[error] no eval_meta found in dates: {'+'.join(args.date)}")
         return
 
-    # ckpt_path → 누적 rows (같은 ckpt 의 세션들을 자동 병합)
+    # ckpt_path 기준으로 rows 누적 — 같은 ckpt 의 세션들을 한데 묶는다
     grouped: dict = {}
     for mp in metas:
         with open(mp) as f:
@@ -161,7 +161,7 @@ def main():
             "algo": g["algo"],
             "stats": s,
         })
-    # 정렬: algo 순서 기준 → online → CQL → off-SAC → TD3+BC → BC → ?
+    # algo 순서로 정렬: online, CQL, off-SAC, TD3+BC, BC, ?
     algo_order = {"online": 0, "CQL": 1, "off-SAC": 2, "TD3+BC": 3, "BC": 4, "?": 99}
     sessions.sort(key=lambda x: (algo_order.get(x["algo"], 50), x["ckpt_name"]))
 
@@ -169,7 +169,7 @@ def main():
         print("[error] no eval sessions with valid trial data")
         return
 
-    # ── 표 출력 ──
+    # ── 표 ──
     print(f"\n=== Eval results — {'+'.join(args.date)} ({len(sessions)} sessions) ===\n")
     header = (f"{'#':>2s}  {'algo':<8s} {'ckpt':<40s} {'n':>3s} "
               f"{'succ%':>6s} {'d_max_med':>10s} {'d_mean_med':>11s} "
@@ -233,7 +233,7 @@ def main():
     ax.grid(True, alpha=0.3)
     plt.setp(ax.get_xticklabels(), rotation=30, ha="right")
 
-    # 범례 (ckpt 풀 이름)
+    # 범례에는 ckpt 전체 이름을 적는다
     legend_lines = [
         f"  [{i+1}] {ss['algo']:<8s} {ss['ckpt_name']}"
         for i, ss in enumerate(sessions)]
@@ -252,13 +252,13 @@ def main():
     fig.savefig(out_path, dpi=130, bbox_inches="tight")
     print(f"\nplot: {out_path}")
 
-    # ── JSON summary 같이 저장 ──
+    # ── JSON summary 도 함께 저장 ──
     json_path = os.path.join(
         args.out_dir, f"eval_comparison_{'+'.join(args.date)}{suffix}.json")
     summary = []
     for ss in sessions:
         s = ss["stats"].copy()
-        # numpy array 는 list 로
+        # numpy array 는 list 로 변환
         for k in ("d_lat_mean", "d_lat_max", "ep_reward"):
             s[k] = s[k].tolist()
         summary.append({

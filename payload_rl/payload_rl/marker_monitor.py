@@ -3,8 +3,8 @@
 """
 marker_monitor.py — marker_accuracy_eval 와 짝을 이루는 실시간 모니터링 노드
 
-`/marker_accuracy/state` (std_msgs/String, JSON) 토픽을 subscribe 해서
-rich.live 로 실시간 표시. 메인 노드와는 별도 터미널에서 실행.
+`/marker_accuracy/state` (std_msgs/String, JSON) 토픽을 구독해 rich.live 로
+실시간 표시한다. 메인 노드와는 별도 터미널에서 띄운다.
 
 Usage:
     # 터미널 1: 메인 (입력 인터페이스)
@@ -37,14 +37,14 @@ except ImportError:
 
 
 class MarkerMonitorNode(Node):
-    """state JSON 구독 + 최근 값 보유."""
+    """state JSON 을 구독하고 가장 최근 값을 보관한다."""
 
     def __init__(self):
         super().__init__("marker_monitor")
         self._lock = threading.Lock()
         self._latest: Optional[dict] = None
         self._latest_recv_t = 0.0
-        # 기본: marker_accuracy_eval. SAC 실행 모니터링은
+        # 기본값은 marker_accuracy_eval 용. SAC 실행을 보려면
         #   -p state_topic:=/payload_rl/marker_state
         self.state_topic = self.declare_parameter(
             "state_topic", "/marker_accuracy/state").value
@@ -77,7 +77,7 @@ class MarkerMonitorNode(Node):
 
 def render(state: Optional[dict], recv_age: float,
            topic: str = "/marker_accuracy/state") -> Panel:
-    """state dict → rich.Panel."""
+    """state dict 를 rich.Panel 로 변환."""
     if state is None:
         return Panel(
             f"[red]state 토픽 ({topic}) 수신 안 됨.[/]\n"
@@ -91,7 +91,7 @@ def render(state: Optional[dict], recv_age: float,
 
     table = Table(show_header=False, box=None, expand=False)
 
-    # ── 이동 목표: 지금 로봇을 어디로 가져가야 하는지 ──
+    # ── 이동 목표: 지금 로봇을 어디로 옮겨야 하는지 ──
     target_d = state.get("target_d")
     target_y = state.get("target_y")
     if target_d is not None and target_y is not None:
@@ -111,13 +111,13 @@ def render(state: Optional[dict], recv_age: float,
             f"거리 d = [bold]{target_d:.2f}[/] m   "
             f"횡 y = [bold]{target_y:+.2f}[/] m  ({side})")
 
-        # 현재값과의 차이 → 어느 방향으로 움직이면 되는지 안내
+        # 현재값과의 차이로 어느 방향으로 움직이면 되는지 안내한다
         if state.get("detected"):
             cur_y = state.get("last_y")
             cur_d = state.get("last_z")
             if cur_y is not None and cur_d is not None:
-                dd = target_d - cur_d        # +면 더 멀리, -면 더 가까이
-                dy = target_y - cur_y        # +면 오른쪽, -면 왼쪽
+                dd = target_d - cur_d        # +면 더 멀리, -면 더 가깝게
+                dy = target_y - cur_y        # +면 오른쪽, -면 왼쪽으로
                 d_hint = ("도착" if abs(dd) < 0.05 else
                           (f"뒤로 {abs(dd):.2f}m" if dd > 0
                            else f"앞으로 {abs(dd):.2f}m"))
@@ -154,7 +154,7 @@ def render(state: Optional[dict], recv_age: float,
                       f"[bold yellow]{ui_state}[/]  ({label})")
         table.add_row("", "")
 
-    # detection 정보 — 검출 중이면 색칠
+    # detection 정보. 검출 중이면 색을 입힌다
     if state.get("detected"):
         age = state.get("age") or 0.0
         last_y = state.get("last_y")
@@ -175,7 +175,7 @@ def render(state: Optional[dict], recv_age: float,
         table.add_row("detection age",
                       f"{state.get('age', '?')} s  [red][LOST][/]")
 
-    # 캡쳐 중이면 누적 통계도 표시
+    # 캡쳐 중이면 누적 통계도 같이 표시
     if state.get("capturing") and "y_mean" in state:
         table.add_row("", "")
         table.add_row(
@@ -191,7 +191,7 @@ def render(state: Optional[dict], recv_age: float,
             f"μ = {state['yaw_mean']:+.2f}°   "
             f"σ = {state['yaw_std']:.3f}°")
 
-    # state 수신 age
+    # state 수신 경과 시간
     if recv_age > 1.0:
         table.add_row("", "")
         table.add_row(

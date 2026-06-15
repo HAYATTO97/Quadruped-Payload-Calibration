@@ -4,7 +4,7 @@
 payload_rl/common.py
 센서 스냅샷, GPS 유틸, CSV 헤더, 횡편차 추적기
 
-CSV_HEADER는 calibration_test와 동일 → RL replay buffer 호환.
+CSV_HEADER 는 calibration_test 와 동일해서 RL replay buffer 와 호환된다.
 """
 
 import csv
@@ -229,7 +229,7 @@ class JointStateSnapshot:
 # ──────────────────────────────────────────────
 
 class OdomLateralTracker:
-    """ENU 로컬 좌표(m) + heading 기준 횡편차."""
+    """ENU 로컬 좌표(m) 와 heading 을 기준으로 한 횡편차."""
 
     def __init__(self):
         self._ref_x = NAN; self._ref_y = NAN
@@ -265,7 +265,7 @@ class OdomLateralTracker:
 
 
 class GpsLateralTracker:
-    """WGS84 위경도(deg) + heading 기준 횡편차."""
+    """WGS84 위경도(deg) 와 heading 을 기준으로 한 횡편차."""
 
     def __init__(self):
         self._ref_lat = NAN; self._ref_lon = NAN
@@ -335,15 +335,15 @@ class CSVWriter:
 # ──────────────────────────────────────────────
 
 class StepTransitionLogger:
-    """SAC buffer 와 독립적으로 raw (obs, action, reward, next_obs) 를 저장.
+    """SAC buffer 와 별개로 raw (obs, action, reward, next_obs) 를 저장한다.
 
     용도:
-      - history_k 변경 (3→5→...) 오프라인 재구성
+      - history_k 변경(3→5→...) 시 오프라인으로 재구성
       - 다른 off-policy / offline RL (TD3, IQL, CQL, AWAC, ...) 적용
-      - reward 재설계 후 재계산 (d_lateral 원본 보존)
+      - reward 재설계 후 재계산 (d_lateral 원본을 보존하므로 가능)
 
-    동작: 에피소드 동안 메모리 누적 → `flush_episode()` 시 npz 로 누적 저장
-    (기존 파일 있으면 concatenate 해서 다시 저장).
+    에피소드 동안 메모리에 쌓아두고 `flush_episode()` 에서 npz 로 누적 저장한다
+    (기존 파일이 있으면 concatenate 해서 다시 쓴다).
     """
 
     _ARRAY_FIELDS = ("prev_obs", "action", "next_obs")
@@ -385,7 +385,7 @@ class StepTransitionLogger:
         })
 
     def flush_episode(self, end_reason: str = "") -> int:
-        """현재 buffer 를 npz 에 이어 붙여 저장. 반환: 새로 저장된 row 수."""
+        """현재 buffer 를 npz 에 이어 붙여 저장한다. 반환: 새로 저장된 row 수."""
         if not self._buf:
             return 0
         if end_reason:
@@ -416,14 +416,14 @@ class StepTransitionLogger:
                             arrays[k] = np.concatenate(
                                 [old[k], arrays[k]], axis=0)
             except Exception:
-                # 기존 파일 손상 시 백업으로 피신 (덮어쓰지 않음)
+                # 기존 파일이 손상됐으면 덮어쓰지 않고 백업으로 옮긴다
                 shutil.move(self.path, self.path + ".corrupt")
 
         np.savez_compressed(self.path, **arrays)
         return len(batch)
 
     def abort_episode(self) -> int:
-        """에피소드 무효 처리 — 현재 버퍼 폐기. 반환: 폐기된 row 수."""
+        """에피소드를 무효 처리하고 현재 버퍼를 버린다. 반환: 버린 row 수."""
         n = len(self._buf)
         self._buf = []
         return n

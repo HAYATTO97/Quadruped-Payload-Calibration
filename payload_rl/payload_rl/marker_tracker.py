@@ -6,7 +6,7 @@ payload_rl/marker_tracker.py
 Reference-line 기반 AprilTag 마커 추적기 (실내 RL 학습 전용).
 
 동작:
-  1. 에피소드 시작 시 정지 상태에서 N 프레임 수집 → 평균 → 기준선 (p0, h0) 고정
+  1. 에피소드 시작 시 정지 상태에서 N 프레임 모아 평균 내 기준선 (p0, h0) 고정
   2. 에피소드 진행 중 프레임마다 현재 위치 p_t 측정
   3. d_lateral = cross2d(h0, p_t - p0)  (signed 수직 거리, 마커 frame)
   4. forward_dist = dot(h0, p_t - p0)   (기준선 따라 전진 거리)
@@ -16,12 +16,12 @@ Reference-line 기반 AprilTag 마커 추적기 (실내 RL 학습 전용).
   - 카메라 위치 (marker frame): p = -R.T @ t
   - 카메라 forward (marker frame): h = R.T @ [0,0,1] = R[2, :]  (3번째 행)
 
-마커 배치 가정: 마커는 수직면에 부착, +x = 수평 lateral, +y = 상방, +z = 마커 앞(로봇 쪽).
-2D 계산은 x-z 평면.
+마커 배치 가정: 마커는 수직면에 부착되고 +x = 수평 lateral, +y = 상방,
++z = 마커 앞(로봇 쪽). 2D 계산은 x-z 평면에서 한다.
 
 프레임 단위 raw 로깅:
-  모든 검출 프레임의 raw R, t + 계산된 position/heading 을 버퍼에 저장.
-  에피소드 종료 시 CSV 로 flush.
+  검출된 모든 프레임의 raw R, t 와 계산된 position/heading 을 버퍼에 모아두고
+  에피소드 종료 시 CSV 로 flush 한다.
 """
 
 import math
@@ -63,9 +63,9 @@ class MarkerReferenceLineTracker:
     """
     Reference-line 기반 마커 추적기.
 
-    에피소드 lifecycle:
+    에피소드 흐름:
       reset() → start_collecting("init") → N 프레임 update() → finalize_reference_line()
-        → start_collecting("step") per step → get_step_d_lateral() → ...
+        → step 마다 start_collecting("step") → get_step_d_lateral() → ...
       end_episode() → flush CSV
 
     Thread-safe.
@@ -75,7 +75,7 @@ class MarkerReferenceLineTracker:
         self._lock = threading.Lock()
         self._detection_max_age_sec = detection_max_age_sec
 
-        # 최신 single-frame detection (idle 표시용)
+        # 최신 단일 프레임 detection (idle 표시용)
         self._last_detection_time = 0.0
         self._last_tvec = np.array([NAN, NAN, NAN])
         self._last_rvec = np.array([NAN, NAN, NAN])
@@ -112,9 +112,9 @@ class MarkerReferenceLineTracker:
 
     def update(self, pose_R, pose_t, timestamp: float):
         """
-        AprilTag 검출 결과 수신. pose_R(3x3), pose_t(3,) — pupil_apriltags 원본.
+        AprilTag 검출 결과를 받는다. pose_R(3x3), pose_t(3,) 는 pupil_apriltags 원본.
 
-        저장 + collecting 중이면 버퍼에 추가 + 로그 추가.
+        최신값으로 저장하고, collecting 중이면 버퍼에도 넣은 뒤 로그를 남긴다.
         """
         R = np.asarray(pose_R, dtype=np.float64)
         t = np.asarray(pose_t, dtype=np.float64).flatten()
@@ -141,7 +141,7 @@ class MarkerReferenceLineTracker:
             self._last_heading_marker = heading_marker.copy()
             self._last_distance = distance
 
-            # d_lateral 순간값 (기준선 있으면 계산)
+            # d_lateral 순간값 (기준선이 있으면 계산)
             d_lat_raw = NAN
             if self._ref_set:
                 d_lat_raw = self._compute_d_lateral_xz(pos_marker)
@@ -171,7 +171,7 @@ class MarkerReferenceLineTracker:
             self._frame_idx_in_phase += 1
 
     def note_missed_detection(self, timestamp: float):
-        """검출 실패 프레임도 로그에 기록 (주기적으로 호출, 선택)."""
+        """검출 실패 프레임도 로그에 남긴다 (주기적 호출, 선택사항)."""
         with self._lock:
             self._frame_log.append(MarkerFrameRecord(
                 timestamp=timestamp,
@@ -205,16 +205,16 @@ class MarkerReferenceLineTracker:
           pos_marker: (x, y, z)
           heading_marker: (x, y, z)
           yaw_marker_deg: float   (마커 frame 에서 로봇의 yaw, atan2(h_x, h_z))
-          consec_frames: int       (연속 유효 프레임 수 — 간단히 frame_log 끝쪽 카운트)
+          consec_frames: int       (연속 유효 프레임 수, frame_log 끝쪽을 센 값)
         """
         with self._lock:
             now = time.time()
             age = now - self._last_detection_time if self._last_detection_time > 0 else float("inf")
             detected = age <= self._detection_max_age_sec
 
-            # yaw = 마커 frame 에서 카메라 전방 방향의 각도 (horizontal)
-            # 실측: 로봇이 마커 정면일 때 h ≈ [0, 0, +1] (robot pos 가 -z 쪽)
-            # atan2(hx, hz) 로 "마커 정면으로부터 몇 도 기울어졌나" 계산 (0° = 정면)
+            # yaw 는 마커 frame 에서 카메라 전방 방향의 수평 각도.
+            # 실측상 로봇이 마커 정면이면 h ≈ [0, 0, +1] (robot pos 는 -z 쪽).
+            # atan2(hx, hz) 로 마커 정면 기준 몇 도 기울었는지 구한다 (0° = 정면).
             hx = self._last_heading_marker[0]
             hz = self._last_heading_marker[2]
             yaw_deg = NAN
@@ -235,7 +235,7 @@ class MarkerReferenceLineTracker:
     # ════════════════════════════════════════════
 
     def reset_for_new_episode(self, episode_id: int):
-        """에피소드 시작 전 리셋. 기준선/버퍼/phase 초기화."""
+        """에피소드 시작 전 리셋. 기준선, 버퍼, phase 를 초기화한다."""
         with self._lock:
             self._episode_id = episode_id
             self._ref_set = False
@@ -249,9 +249,9 @@ class MarkerReferenceLineTracker:
             self._frame_idx_in_phase = 0
 
     def start_collecting(self, phase: str, step_idx: int = -1):
-        """특정 phase 동안 frame 을 평균 버퍼에 모으기 시작.
+        """특정 phase 동안 frame 을 평균 버퍼에 모으기 시작한다.
 
-        phase: "init" (기준선 설정용) / "step" (per-step d_lateral 평균)
+        phase: "init" (기준선 설정용) / "step" (step 별 d_lateral 평균)
         """
         with self._lock:
             self._collecting = True
@@ -265,18 +265,18 @@ class MarkerReferenceLineTracker:
 
     def stop_collecting(self) -> Tuple[Optional[np.ndarray], Optional[np.ndarray], int]:
         """
-        수집 종료 및 평균 반환.
+        수집을 끝내고 평균을 반환한다.
 
         Returns:
           avg_pos: 3D position (marker frame)  or None if no frames
           avg_heading: 3D heading (unit)        or None if no frames
-          n_used: 평균에 사용된 프레임 수 (outlier rejection 후)
+          n_used: 평균에 사용된 프레임 수 (outlier rejection 적용 후)
         """
         with self._lock:
             self._collecting = False
-            # phase 를 "between" 으로 reset — 다음 start_collecting 또는
-            # reset_for_new_episode 가 호출될 때까지 logging 이 forward 로
-            # stuck 되지 않도록 (forward block 길이 분석 정확도 확보).
+            # phase 를 "between" 으로 되돌린다. 다음 start_collecting 이나
+            # reset_for_new_episode 가 불릴 때까지 logging 이 forward 에
+            # 머물지 않게 해서 forward block 길이 분석 정확도를 지킨다.
             self._current_phase = "between"
             self._frame_idx_in_phase = 0
             if len(self._collect_pos_list) == 0:
@@ -285,18 +285,18 @@ class MarkerReferenceLineTracker:
             pos_arr = np.stack(self._collect_pos_list, axis=0)      # (N, 3)
             hdg_arr = np.stack(self._collect_heading_list, axis=0)  # (N, 3)
 
-            # Outlier rejection: median 기준 3σ (position 기준)
+            # Outlier rejection: position 의 median 기준 3σ
             med = np.median(pos_arr, axis=0)
             dev = np.linalg.norm(pos_arr - med, axis=1)
             mad = np.median(dev) + 1e-6
             mask = dev < (3.0 * mad * 1.4826)  # 1.4826 ≈ Gaussian σ/MAD
             if mask.sum() < max(3, len(pos_arr) // 2):
-                # 과도하게 제외되면 전체 사용
+                # 너무 많이 잘려나가면 그냥 전체를 쓴다
                 mask = np.ones(len(pos_arr), dtype=bool)
 
             avg_pos = pos_arr[mask].mean(axis=0)
             avg_hdg = hdg_arr[mask].mean(axis=0)
-            # Heading 정규화 (mean 후 길이 복구)
+            # 평균 낸 heading 의 길이를 다시 1 로 정규화
             norm = np.linalg.norm(avg_hdg)
             if norm > 1e-6:
                 avg_hdg = avg_hdg / norm
@@ -305,7 +305,7 @@ class MarkerReferenceLineTracker:
 
     def finalize_reference_line(self) -> bool:
         """
-        init phase 수집 종료 + 기준선 고정.
+        init phase 수집을 끝내고 기준선을 고정한다.
 
         Returns:
           success: bool — 기준선 설정 성공 여부
@@ -317,7 +317,7 @@ class MarkerReferenceLineTracker:
         with self._lock:
             self._ref_p0_full = avg_pos
             self._ref_h0_full = avg_hdg
-            # 2D (x-z 평면) 추출 + 정규화
+            # x-z 평면 성분만 뽑아 정규화
             p0_xz = np.array([avg_pos[0], avg_pos[2]])
             h0_xz = np.array([avg_hdg[0], avg_hdg[2]])
             norm = np.linalg.norm(h0_xz)
@@ -334,14 +334,14 @@ class MarkerReferenceLineTracker:
             return self._ref_set
 
     def get_reference(self) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
-        """(p0_3d, h0_3d) — 시각화용 3D 기준선. 미설정 시 (None, None)."""
+        """(p0_3d, h0_3d) 시각화용 3D 기준선. 미설정 시 (None, None)."""
         with self._lock:
             if not self._ref_set:
                 return None, None
             return self._ref_p0_full.copy(), self._ref_h0_full.copy()
 
     def get_reference_init_frames(self) -> int:
-        """init phase 에서 수집된 프레임 수 (실시간 progress 용)."""
+        """init phase 에서 지금까지 모인 프레임 수 (실시간 progress 표시용)."""
         with self._lock:
             if self._collecting and self._collect_phase == "init":
                 return len(self._collect_pos_list)
@@ -352,7 +352,7 @@ class MarkerReferenceLineTracker:
     # ════════════════════════════════════════════
 
     def _compute_d_lateral_xz(self, pos_marker_3d: np.ndarray) -> float:
-        """주어진 position (3D, marker frame) 에서 기준선 대비 d_lateral (2D x-z)."""
+        """주어진 position(3D, marker frame) 의 기준선 대비 d_lateral (x-z 평면)."""
         if not self._ref_set:
             return NAN
         p_xz = np.array([pos_marker_3d[0], pos_marker_3d[2]])
@@ -360,7 +360,7 @@ class MarkerReferenceLineTracker:
         return _cross2d(self._ref_h0, v)
 
     def _compute_forward_xz(self, pos_marker_3d: np.ndarray) -> float:
-        """주어진 position 에서 기준선 따라 전진 거리 (2D x-z)."""
+        """주어진 position 의 기준선 방향 전진 거리 (x-z 평면)."""
         if not self._ref_set:
             return NAN
         p_xz = np.array([pos_marker_3d[0], pos_marker_3d[2]])
@@ -369,10 +369,10 @@ class MarkerReferenceLineTracker:
 
     def get_step_stats(self) -> Tuple[float, float, float, int]:
         """
-        step 수집 종료 + 평균 기반 (d_lateral, forward_dist, distance_to_marker, n_used).
-        stop_collecting() 호출하므로 collect 상태는 리셋됨.
+        step 수집을 끝내고 평균 기반 (d_lateral, forward_dist, distance_to_marker, n_used)
+        를 반환한다. stop_collecting() 을 호출하므로 collect 상태는 리셋된다.
 
-        마커 미검출로 수집 실패 시 (NAN, NAN, NAN, 0).
+        마커 미검출로 수집에 실패하면 (NAN, NAN, NAN, 0).
         """
         avg_pos, _, n_used = self.stop_collecting()
         if avg_pos is None:
@@ -383,7 +383,7 @@ class MarkerReferenceLineTracker:
         return d_lat, fwd, dist, n_used
 
     def get_current_forward_dist(self) -> float:
-        """수집 없이 현재 최신 프레임 기준의 전진 거리 (기준선 따라). 미설정 시 NAN."""
+        """수집 없이 최신 프레임 기준 기준선 방향 전진 거리. 미설정 시 NAN."""
         with self._lock:
             if not self._ref_set:
                 return NAN
@@ -394,7 +394,7 @@ class MarkerReferenceLineTracker:
             return self._compute_forward_xz(pos)
 
     def get_current_distance_to_marker(self) -> float:
-        """최신 검출 프레임에서 로봇→마커 Euclidean 거리 (m). 미검출 시 NAN."""
+        """최신 검출 프레임의 로봇→마커 Euclidean 거리(m). 미검출 시 NAN."""
         with self._lock:
             age = time.time() - self._last_detection_time
             if age > self._detection_max_age_sec:
@@ -406,7 +406,7 @@ class MarkerReferenceLineTracker:
 
     def get_current_d_lateral(self) -> float:
         """최신 검출 프레임 기준 d_lateral (기준선 대비 signed 횡편차, m).
-        ref 미설정 / 미검출 / 너무 오래된 검출 시 NAN."""
+        ref 미설정, 미검출, 검출이 너무 오래됐으면 NAN."""
         with self._lock:
             if not self._ref_set:
                 return NAN
@@ -419,16 +419,16 @@ class MarkerReferenceLineTracker:
             return self._compute_d_lateral_xz(pos)
 
     def get_detection_age(self) -> float:
-        """최근 검출로부터 경과 시간 (초). 검출 없으면 매우 큰 값."""
+        """최근 검출로부터 경과 시간(초). 검출 이력이 없으면 매우 큰 값."""
         with self._lock:
             if self._last_detection_time <= 0.0:
                 return 1e9
             return time.time() - self._last_detection_time
 
     def get_last_valid_snapshot(self) -> dict:
-        """마지막 *유효 검출* 시점의 상태 — age 게이트 없음 (lost 사후 분석용).
+        """마지막 *유효 검출* 시점의 상태. age 게이트가 없다 (lost 사후 분석용).
 
-        get_current_* 계열과 달리 검출이 끊긴 뒤에도 마지막 값을 반환한다.
+        get_current_* 계열과 달리 검출이 끊긴 뒤에도 마지막 값을 돌려준다.
         검출 이력이 전혀 없으면 전부 NaN.
 
         Returns dict: d_lateral, distance_m, yaw_deg, age_sec
@@ -452,7 +452,7 @@ class MarkerReferenceLineTracker:
             }
 
     def get_forward_phase_stats(self) -> Tuple[float, float, float, float, int]:
-        """전진 phase 종료 + frame-level RMS 기반 통계.
+        """전진 phase 를 끝내고 frame-level RMS 기반 통계를 낸다.
 
         Returns:
             d_lat_mean: 평균 |d_lateral|
@@ -461,7 +461,7 @@ class MarkerReferenceLineTracker:
             dist_mean:  평균 마커 거리
             n_used:     사용된 프레임 수
 
-        실패 (미검출) 시 (NAN, NAN, NAN, NAN, 0).
+        미검출로 실패하면 (NAN, NAN, NAN, NAN, 0).
         """
         with self._lock:
             self._collecting = False
@@ -499,7 +499,7 @@ class MarkerReferenceLineTracker:
 
     def flush_frame_log(self, csv_path: str, append: bool = True) -> int:
         """
-        수집된 프레임 로그를 CSV 에 저장. 저장 후 내부 버퍼 비움.
+        모아둔 프레임 로그를 CSV 에 저장하고 내부 버퍼를 비운다.
 
         Returns: 기록된 row 수.
         """

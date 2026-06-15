@@ -3,18 +3,18 @@
 """
 payload_rl/filter_buffer.py — Stationary buffer 의 false d_lateral_limit 제거.
 
-CSV 기반 모드 (폐기 — 04-24 가정 오류, 학습 결과 역효과):
+CSV 기반 모드 (폐기됨. 아래 가정이 틀려 학습 결과가 오히려 나빠졌다):
   is_false_csv = (reason == "d_lateral_limit"
                   and abs(d_lat_mean - d_lat_max) < 1e-4)
-  -> stationary_fsm 구조상 d_mean=d_max 는 모든 d_lat_limit 의 시그니처.
+  -> stationary_fsm 구조상 d_mean=d_max 는 모든 d_lat_limit 의 시그니처라서 구분이 안 됨.
 
-marker_frames 기반 모드 (04-27 신설):
-  marker_frames_*.csv 의 phase=forward 블록 행 수로 forward duration 측정.
-  10Hz logging 기준 1프레임≈0.1s.
+marker_frames 기반 모드:
+  marker_frames_*.csv 의 phase=forward 블록 행 수로 forward duration 을 잰다.
+  10Hz logging 기준 1프레임은 약 0.1s.
 
-  1f_warmup    : forward_rows == 1, warmup 포함 (1프레임 즉사는 물리적으로 false 만 가능)
+  1f_warmup    : forward_rows == 1, warmup 포함 (1프레임 즉사는 물리적으로 false 뿐)
   1f_nowarmup  : forward_rows == 1, episode>=64 (warmup 보존, 보수적)
-  1s_nowarmup  : forward_rows <= 10, episode>=64 (정밀 필터 1초 임계)
+  1s_nowarmup  : forward_rows <= 10, episode>=64 (정밀 필터, 1초 임계)
 
 사용:
   python3 -m payload_rl.filter_buffer --mode csv          # strict + relaxed (legacy)
@@ -28,9 +28,9 @@ Buffer index 매핑:
   → buffer.npz 의 0-based index = buffer_size - 1
 
 forward block ↔ training_stats 매핑:
-  같은 base name (YYYYMMDD_HHMMSS) 의 두 CSV 페어링.
-  marker_frames 의 forward block (frame_idx_in_phase==0 이 새 block 시작) 을 시간순 정렬.
-  training_stats row 순서와 1:1 매핑. 차이 1~2 발생하면 min(rows, blocks) 까지만.
+  같은 base name (YYYYMMDD_HHMMSS) 의 두 CSV 를 페어링한다.
+  marker_frames 의 forward block (frame_idx_in_phase==0 이 새 block 시작) 을 시간순 정렬해
+  training_stats row 순서와 1:1 매핑. 개수가 1~2 어긋나면 min(rows, blocks) 까지만 쓴다.
 """
 
 import argparse
@@ -55,8 +55,8 @@ D_LAT_LIMIT_M = 0.5    # sac_stationary_config.yaml max_d_lateral_m
 
 MARKER_MODES = {
     # mode_name: (max_frames_to_limit, preserve_warmup)
-    # frame_idx 는 0-based, 10Hz logging → idx 0=즉시, idx<=9 ≈ 1s, idx<=29 ≈ 3s
-    "1f_warmup":   (0,  False),  # frame_idx==0 (1프레임 즉사) — 물리적으로 false 만
+    # frame_idx 는 0-based. 10Hz logging 이라 idx 0=즉시, idx<=9 약 1s, idx<=29 약 3s
+    "1f_warmup":   (0,  False),  # frame_idx==0 (1프레임 즉사) = 물리적으로 false 뿐
     "1f_nowarmup": (0,  True),
     "1s_nowarmup": (9,  True),
     "2s_nowarmup": (19, True),
@@ -77,13 +77,14 @@ def sha256_of(path: str, chunk: int = 1 << 16) -> str:
 
 def scan_false_d_lat_limit(stats_root: str
                            ) -> List[Tuple[int, float, float, str]]:
-    """모든 training_stats CSV 에서 false d_lat_limit 을 찾아 [(buffer_idx, d_mean, d_max, source_csv)] 반환.
+    """모든 training_stats CSV 를 뒤져 false d_lat_limit 을 찾고
+    [(buffer_idx, d_mean, d_max, source_csv)] 로 반환.
 
-    buggy_ref 로 격리된 디렉토리는 제외 (이미 buffer 에서 분리됨).
+    buggy_ref 로 격리된 디렉토리는 이미 buffer 에서 분리됐으므로 제외.
     """
     pattern = os.path.join(stats_root, "20260*/stats/training_stats_*.csv")
     csv_files = sorted(glob.glob(pattern))
-    # buggy_ref 디렉토리 제외
+    # buggy_ref 디렉토리는 뺀다
     csv_files = [p for p in csv_files if "buggy_ref" not in p]
 
     hits: List[Tuple[int, float, float, str]] = []
@@ -100,7 +101,7 @@ def scan_false_d_lat_limit(stats_root: str
                 except (KeyError, ValueError):
                     continue
                 if abs(d_mean - d_max) < D_LAT_DIFF_EPS:
-                    # buffer_size 는 1-based, index 는 0-based
+                    # buffer_size 는 1-based, index 는 0-based 이므로 -1
                     hits.append((buf_size - 1, d_mean, d_max,
                                  os.path.basename(path)))
     return hits
@@ -108,7 +109,7 @@ def scan_false_d_lat_limit(stats_root: str
 
 def apply_filter(buffer_path: str, out_dir: str, stats_root: str,
                  dry_run: bool = False) -> dict:
-    """buffer 를 두 버전 (strict / relaxed) 으로 필터링 하여 저장."""
+    """buffer 를 strict / relaxed 두 버전으로 필터링해 저장."""
     os.makedirs(out_dir, exist_ok=True)
 
     data = np.load(buffer_path)
@@ -116,7 +117,7 @@ def apply_filter(buffer_path: str, out_dir: str, stats_root: str,
     print(f"[load] {buffer_path} (n={n})")
 
     hits = scan_false_d_lat_limit(stats_root)
-    # 중복 index 제거 (혹시 여러 CSV 에서 중복 로깅된 경우)
+    # 여러 CSV 에 같은 transition 이 중복 로깅됐을 수 있어 index 중복 제거
     seen = {}
     for idx, dm, dmax, src in hits:
         if 0 <= idx < n and idx not in seen:
@@ -129,7 +130,7 @@ def apply_filter(buffer_path: str, out_dir: str, stats_root: str,
     print(f"[scan] false d_lat_limit 감지: {len(strict_exclude)}건")
     for idx in strict_exclude:
         dm, dmax, src = seen[idx]
-        tag = "   " if idx in relaxed_exclude else " *"  # * = relaxed 에서 보존
+        tag = "   " if idx in relaxed_exclude else " *"  # * 표시는 relaxed 에선 보존됨
         print(f"  {tag} idx={idx:3d} (ep={idx+1})  d_mean={dm:.4f}  d_max={dmax:.4f}  src={src}")
     print(f"  (* = relaxed 필터에선 보존, d_mean >= {RELAXED_D_LAT_CUTOFF})")
 
@@ -195,16 +196,16 @@ def apply_filter(buffer_path: str, out_dir: str, stats_root: str,
 
 
 def extract_forward_blocks(marker_path: str) -> List[dict]:
-    """marker_frames CSV → 시간순 forward block 리스트.
+    """marker_frames CSV 를 시간순 forward block 리스트로 변환.
 
-    각 block 은 한 stationary trial 의 forward phase. 새 block 시작 =
+    각 block 은 한 stationary trial 의 forward phase 다. 새 block 의 시작은
     phase=forward AND frame_idx_in_phase==0. marker_logger 가 trial 종료를
-    안 잡아서 forward 가 길게 늘어지므로, block 의 진짜 길이는 d_lat_raw 가
-    처음 임계 (0.5m) 에 도달한 frame_idx 로 추정.
+    못 잡아 forward 가 길게 늘어지므로, block 의 실제 길이는 d_lat_raw 가
+    처음 임계(0.5m)에 닿은 frame_idx 로 추정한다.
 
     Returns: [{start_ts, n_rows, duration, frames_to_limit, max_d_lat}, ...]
       frames_to_limit: abs(d_lat_raw)>0.5 가 처음 발생한 frame_idx_in_phase.
-                       끝까지 도달 안 하면 None (success 또는 marker_lost).
+                       끝까지 안 닿으면 None (success 또는 marker_lost).
     """
     blocks: List[dict] = []
     cur: List[Tuple[float, int, float]] = []
@@ -230,7 +231,7 @@ def extract_forward_blocks(marker_path: str) -> List[dict]:
             "max_d_lat": max_dlat,
         }
 
-    # marker_frames CSV 일부 파일에 NUL byte 가 섞여 있음 (logging fsync 이슈).
+    # marker_frames CSV 일부 파일에 NUL byte 가 섞여 있다 (logging fsync 이슈)
     with open(marker_path, "r", errors="ignore") as f:
         text = f.read().replace("\x00", "")
     reader = csv.DictReader(io.StringIO(text))
@@ -268,11 +269,11 @@ def scan_short_forward(stats_root: str, max_frames: int,
                        preserve_warmup: bool,
                        warmup_threshold: int = WARMUP_THRESHOLD
                        ) -> Tuple[list, list, list]:
-    """marker_frames 기반 false d_lateral_limit 후보 수집.
+    """marker_frames 기반으로 false d_lateral_limit 후보를 수집.
 
     Returns:
       hits: 제외 대상 [(buf_idx, d_mean, d_max, n_frames, duration, episode, src), ...]
-      preserved_warmup: warmup 으로 보존된 false 후보 (분석용)
+      preserved_warmup: warmup 이라 보존한 false 후보 (분석용)
       session_summary: [(base, n_rows, n_blocks, mismatch), ...]
     """
     pattern = os.path.join(stats_root, "20260*/stats/training_stats_*.csv")
@@ -319,11 +320,11 @@ def scan_short_forward(stats_root: str, max_frames: int,
             ftl = block["frames_to_limit"]
             duration = block["duration"]
 
-            # ftl is None: marker_frames 안에서 d_lat>0.5 도달 안 했는데
-            # training_stats 는 d_lat_limit. 매핑 어긋남 가능성 → 보존(안전).
+            # ftl is None: marker_frames 안에서 d_lat>0.5 에 안 닿았는데
+            # training_stats 는 d_lat_limit. 매핑이 어긋났을 수 있어 안전하게 보존.
             if ftl is None:
                 continue
-            # ftl > max_frames: 진짜 drift, false 아님
+            # ftl > max_frames: 진짜 drift 라 false 아님
             if ftl > max_frames:
                 continue
 
@@ -339,7 +340,7 @@ def scan_short_forward(stats_root: str, max_frames: int,
 
 def apply_marker_filter(buffer_path: str, out_dir: str, stats_root: str,
                         mode: str, dry_run: bool = False) -> dict:
-    """marker_frames 기반 단일 모드 필터 적용 + buffer 저장."""
+    """marker_frames 기반 단일 모드 필터를 적용하고 buffer 저장."""
     if mode not in MARKER_MODES:
         raise ValueError(f"unknown mode: {mode} (need {list(MARKER_MODES)})")
     max_frames, preserve = MARKER_MODES[mode]
@@ -440,8 +441,8 @@ MARKER_LOST_RULE_VERSION = "2026-06-12.v1"
 
 def scan_marker_lost_snapshots(stats_root: str) -> List[Tuple[float, float]]:
     """모든 sac_*.csv 의 SS_ABORT_FORWARD marker_lost 행을 timestamp 순으로 모아
-    [(last_valid_d_lat, last_valid_dist)] 반환. npz 의 marker_lost transition 과
-    1:1 시간순 대응 (둘 다 같은 _abort_forward_with_penalty 호출에서 기록).
+    [(last_valid_d_lat, last_valid_dist)] 로 반환. npz 의 marker_lost transition 과
+    시간순으로 1:1 대응한다 (둘 다 같은 _abort_forward_with_penalty 호출에서 기록되므로).
     """
     pattern = os.path.join(stats_root, "20260*/log/sac_*.csv")
     rows = []
@@ -449,7 +450,7 @@ def scan_marker_lost_snapshots(stats_root: str) -> List[Tuple[float, float]]:
         if "buggy_ref" in path:
             continue
         with open(path, newline="") as f:
-            # 중단된 런의 CSV 에 NUL 바이트가 섞일 수 있어 제거
+            # 중단된 런의 CSV 에 NUL 바이트가 섞일 수 있어 떼어낸다
             for r in csv.DictReader(line.replace("\0", "") for line in f):
                 if (r.get("event") == "SS_ABORT_FORWARD"
                         and "marker_lost" in r.get("detail", "")):
@@ -464,18 +465,18 @@ def scan_marker_lost_snapshots(stats_root: str) -> List[Tuple[float, float]]:
 def apply_marker_lost_filter(buffer_path: str, out_dir: str, stats_root: str,
                              drift_dlat: float = 0.25, near_dist: float = 2.0,
                              dry_run: bool = False) -> dict:
-    """legacy buffer 의 marker_lost transition 재분류 (2026-06-12).
+    """legacy buffer 의 marker_lost transition 을 재분류한다.
 
-    구 FSM 은 marker_lost 를 무조건 max 횡편차(d_lat==D_LAT_LIMIT_M) 페널티로 push.
+    구 FSM 은 marker_lost 를 무조건 max 횡편차(d_lat==D_LAT_LIMIT_M) 페널티로 push 했다.
     마지막 유효 검출 스냅샷으로 (a)진짜 drift(|d_lat|>drift_dlat AND dist>=near_dist)
-    만 보존하고, (b)근거리 검출한계·(c)일시 노이즈는 buffer 에서 제외.
+    만 보존하고, (b)근거리 검출한계·(c)일시 노이즈는 buffer 에서 뺀다.
     """
     os.makedirs(out_dir, exist_ok=True)
     data = np.load(buffer_path)
     n = int(len(data["rewards"]))
     dl = data["d_laterals"]
 
-    # npz 의 marker_lost = 저장 d_lat 이 정확히 max (NaN→max 치환 시그니처)
+    # npz 의 marker_lost 는 저장된 d_lat 이 정확히 max 인 행 (NaN→max 치환 시그니처)
     ml_idx = sorted(i for i in range(n)
                     if abs(float(dl[i]) - D_LAT_LIMIT_M) < D_LAT_DIFF_EPS)
     snaps = scan_marker_lost_snapshots(stats_root)

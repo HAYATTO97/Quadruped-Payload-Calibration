@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""클린 데이터에 GP 적합 → 보정 파라미터 θ̂ + 불확실성 추출 (2026-06-12).
+"""클린 데이터에 GP 를 적합해 보정 파라미터 θ̂ 와 불확실성을 뽑는다.
 
-목적(=BO 1단계, 오프라인): 수집된 (θ, |d_lateral|) 쌍에 GP 회귀면을 적합하고
-박스 내 argmin = θ̂ 추출. winner's curse(단일 best trial) 회피.
-입력 θ=(offset_x, offset_y, mass), 타깃 = d_lat_mean(평균 |횡편차|, ≥0).
-marker_lost(19) 제외 — d_lat 이 0.5 placeholder 라 물리 추정 오염.
+BO 1단계에 해당하는 오프라인 처리. 수집한 (θ, |d_lateral|) 쌍에 GP 회귀면을
+적합하고 박스 안의 argmin 을 θ̂ 로 잡는다. 단일 best trial 만 믿는 winner's
+curse 를 피하기 위함이다.
+입력 θ=(offset_x, offset_y, mass), 타깃은 d_lat_mean(평균 |횡편차|, ≥0).
+marker_lost(19) 는 d_lat 이 0.5 placeholder 라 물리 추정을 오염시켜 제외한다.
 """
 import csv
 import glob
@@ -45,7 +46,7 @@ def main():
     print(f"       d_lat_mean: min={y.min():.4f} max={y.max():.4f} "
           f"mean={y.mean():.4f}")
 
-    # 표준화 (ARD length scale 해석 위해)
+    # ARD length scale 을 해석하기 쉽도록 표준화
     Xm, Xs = X.mean(0), X.std(0)
     Xn = (X - Xm) / Xs
 
@@ -60,13 +61,13 @@ def main():
     print(f"\n[GP] 적합 커널: {gp.kernel_}")
     print(f"     log-marginal-likelihood = {gp.log_marginal_likelihood_value_:.2f}")
 
-    # ARD length scale → 민감도 (짧을수록 reward 가 그 축에 민감)
+    # ARD length scale 로 축별 민감도 파악 (짧을수록 그 축에 민감)
     ls = gp.kernel_.k1.k2.length_scale
     noise = gp.kernel_.k2.noise_level
     print(f"\n[민감도] ARD length scale (표준화 공간, 짧을수록 민감):")
     for ax, l in zip(AXES, np.atleast_1d(ls)):
         print(f"     {ax:>10}: {l:7.2f}  {'← 민감' if l < 3 else '← 둔감'}")
-    # normalize_y=True → noise 는 표준화 공간 값이므로 y_std 로 환원
+    # normalize_y=True 라 noise 는 표준화 공간 값 → y_std 로 되돌린다
     noise_m = np.sqrt(noise) * y.std()
     print(f"     관측 노이즈 std ≈ {noise_m:.4f} m (횡편차 측정 노이즈 바닥, "
           f"y_std={y.std():.4f})")
@@ -84,7 +85,7 @@ def main():
         print(f"     {ax:>10} = {v:+.4f}{edge}")
     print(f"     예측 |d_lateral| @ θ̂ = {mu[i]:.4f} ± {std[i]:.4f} m (GP 사후)")
 
-    # θ̂ 위치 불확실성: 사후 샘플 200개 → 각 샘플의 argmin 분포
+    # θ̂ 위치 불확실성: 사후 샘플 200개를 뽑아 각 샘플의 argmin 분포를 본다
     samples = gp.sample_y(Gn, n_samples=200, random_state=1)  # (n_grid, 200)
     arg = np.argmin(samples, axis=0)
     locs = G[arg]  # (200, 3)

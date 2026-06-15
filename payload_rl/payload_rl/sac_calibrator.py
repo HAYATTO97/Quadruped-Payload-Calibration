@@ -204,9 +204,9 @@ class SACCalibratorNode(Node):
         # ═══════════════════════════════════════
         # SAC Agent
         # ═══════════════════════════════════════
-        # action range를 MDP에서 그대로 받아 actor의 tanh 출력 scale을 일치시킴.
-        # 누락 시 default ±0.03/±0.5 가 사용되어 mdp range (stationary ±0.15/±2.0)
-        # 와 어긋나 critic/actor action space mismatch 가 발생함.
+        # action range를 MDP에서 그대로 받아 actor tanh 출력 scale 을 맞춘다.
+        # 안 넘기면 default ±0.03/±0.5 가 쓰여 mdp range (stationary ±0.15/±2.0)
+        # 와 어긋나고 critic/actor action space 가 mismatch 난다.
         action_low = np.array([
             self.mdp.delta_x_range[0],
             self.mdp.delta_y_range[0],
@@ -239,9 +239,9 @@ class SACCalibratorNode(Node):
         self._buffer_path = f"{self._buffer_dir}/replay_buffer.npz"
         self.buffer = ReplayBuffer(capacity=100_000,
                                    state_dim=state_dim, action_dim=ACTION_DIM)
-        # transition idx ↔ val 멤버십 (seed=42, ~20%) — buffer capacity 만큼
-        # 한 번 결정되어 buffer 가 늘어나도 멤버십 불변. val_critic_mse 평가와
-        # _do_sac_updates 의 train batch sampling 양쪽에서 공유 → data leakage 방지.
+        # transition idx 별 val 멤버십 (seed=42, ~20%). buffer capacity 만큼
+        # 한 번 정해두면 buffer 가 늘어나도 멤버십이 안 바뀐다. val_critic_mse 평가와
+        # _do_sac_updates 의 train batch sampling 이 같은 mask 를 써 data leakage 를 막는다.
         _val_rng = np.random.default_rng(42)
         self._val_split_mask = _val_rng.random(self.buffer.capacity) < 0.2
 
@@ -284,11 +284,11 @@ class SACCalibratorNode(Node):
         # ═══════════════════════════════════════
         # Callback groups (MultiThreadedExecutor 전제)
         # ═══════════════════════════════════════
-        # IMU / marker image 는 fall 감지 · 마커 갱신을 위해 다른 콜백이 블로킹돼도
-        # 독립적으로 처리되어야 함 → ReentrantCallbackGroup (다른 thread 에서 동시 실행).
-        # set_param service client 도 async future 를 다른 thread 에서 완료시키기 위해
+        # IMU / marker image 는 fall 감지·마커 갱신용이라 다른 콜백이 블로킹돼도
+        # 독립적으로 돌아야 한다 → ReentrantCallbackGroup (다른 thread 에서 동시 실행).
+        # set_param service client 도 async future 를 다른 thread 에서 완료시켜야 하므로
         # ReentrantCallbackGroup. 그 외 (timer·service server·느린 subscription) 는
-        # MutuallyExclusive (default) 로 FSM race 방지.
+        # MutuallyExclusive (default) 로 FSM race 를 막는다.
         self._sensor_cb_group = ReentrantCallbackGroup()
         self._svc_cb_group = ReentrantCallbackGroup()
         self._default_cb_group = MutuallyExclusiveCallbackGroup()
@@ -310,8 +310,8 @@ class SACCalibratorNode(Node):
         self.gnss2_lateral = GpsLateralTracker()
 
         # ── Marker (AprilTag) 기반 tracker (실내 학습 전용) ──
-        # subprocess 기반 _set_param 이 timer 블로킹 → marker detection 갱신 지연
-        # 대응: stationary 모드는 age 허용치를 크게 (set_param 3회 후에도 유효)
+        # subprocess 기반 _set_param 이 timer 를 블로킹해 marker detection 갱신이 늦어진다.
+        # 그래서 stationary 모드는 age 허용치를 크게 둔다 (set_param 3회 후에도 유효)
         _marker_age = 8.0 if self._mode == "stationary" else 1.0
         self.marker_tracker = MarkerReferenceLineTracker(
             detection_max_age_sec=_marker_age)
@@ -352,7 +352,7 @@ class SACCalibratorNode(Node):
         # ═══════════════════════════════════════
         # Subscriptions
         # ═══════════════════════════════════════
-        # IMU 는 fall 감지 · safety 용 → ReentrantCallbackGroup 로 블로킹 회피
+        # IMU 는 fall 감지·safety 용 → ReentrantCallbackGroup 으로 블로킹 회피
         self.create_subscription(
             Imu, "/mcu/state/imu", self._imu_cb, 50,
             callback_group=self._sensor_cb_group)
@@ -547,32 +547,32 @@ class SACCalibratorNode(Node):
         D("ss_standstill_sample_hz", 4.0)        # standstill 중 obs 샘플링 주파수
         D("ss_post_action_settle_sec", 0.5)      # action 적용 후 전진 시작 전 대기 (param propagation)
         D("ss_forward_lin_x", 0.3)               # 전진 속도 (m/s)
-        D("ss_forward_distance_m", 3.0)          # 전진 거리 백업 캡 (m). 2026-06-09: 5.0→4.0→3.0 (4m 출발 1.5m 도착 = 2.5m). 정상 정지는 ss_min_marker_dist_m=1.5 주도. odom 기반 캡은 마커 lost 시에만 발동
+        D("ss_forward_distance_m", 3.0)          # 전진 거리 백업 캡 (m). 5.0→4.0→3.0 으로 낮춤 (4m 출발 1.5m 도착 = 2.5m). 정상 정지는 ss_min_marker_dist_m=1.5 가 주도하고, odom 캡은 마커 lost 때만 발동
         D("ss_max_forward_sec", 30.0)            # 전진 안전 타임아웃 (마커 미검출·장애물 대응)
         D("ss_post_forward_settle_sec", 0.5)     # 전진 종료 후 d_lat 측정 안정화 대기
         D("ss_min_frames_forward", 20)           # 전진 중 최소 검출 프레임 (미달 시 trial 폐기)
-        # ★ high-payload caution: config 에서 2026-04-21 기준 0.08 / 1.0 로 override.
-        #    declared default (여기) 는 일반 payload 기준. 실운용은 yaml 값 사용.
+        # high-payload 주의: config 에서 0.08 / 1.0 으로 override 한다.
+        #    여기 declared default 는 일반 payload 기준. 실운용은 yaml 값 사용.
         D("ss_delta_xy_range", 0.15)             # Δoffset one-shot 범위 (일반 payload 기준)
         D("ss_delta_mass_range", 2.0)            # Δmass one-shot 범위 (일반 payload 기준)
         D("ss_checkpoint_every_trials", 5)       # N trials 마다 checkpoint
-        D("ss_min_marker_dist_m", 1.5)           # 마커 근접 시 전진 중지 (= 정지 지점). 2026-06-09: →2.0→1.5 (4m 출발 1.5m 도착)
+        D("ss_min_marker_dist_m", 1.5)           # 마커 근접 시 전진 중지 (= 정지 지점). 2.0→1.5 로 낮춤 (4m 출발 1.5m 도착)
         D("ss_placement_target_dist_m", 4.0)     # 배치 목표 거리 (모니터 안내 표시용 — 동작에는 영향 없음)
         D("ss_fall_reward", -50.0)               # fall 시 buffer push 할 penalty reward
         D("ss_marker_forward_max_age", 0.5)      # 전진 중 마커 검출 허용 지연 (초)
         D("ss_marker_grace_frames", 10)
         D("ss_dlat_limit_consec_frames", 3)      # d_lat 한계 연속 초과 폴 수 (outlier 가드, 10Hz×3=0.3s)          # 전진 중 연속 미검출 허용 poll 수 (10Hz × 10 = 1s)
-        # marker_lost 분류 (2026-06-12): 마지막 유효 검출이 |d_lat|>drift_dlat AND dist>=near_dist
-        # 일 때만 진짜 drift 로 보고 페널티 유지. 그 외(근거리 검출한계·일시 노이즈)는 buffer 제외.
+        # marker_lost 분류: 마지막 유효 검출이 |d_lat|>drift_dlat AND dist>=near_dist
+        # 일 때만 진짜 drift 로 보고 페널티 유지. 나머지(근거리 검출한계·일시 노이즈)는 buffer 에서 뺀다.
         D("ss_marker_lost_drift_dlat", 0.25)     # drift 판정 횡편차 임계 (= soft_d_lateral_m)
         D("ss_marker_lost_near_dist", 2.0)       # 이 거리 미만에서 끊기면 근거리 검출한계로 간주(제외)
         D("ss_reset_offset_each_trial", True)    # true=one-shot bandit (기본), false=contextual
-        D("ss_ref_refresh_sec", 1.0)             # forward 시작 직전 ref 재고정 시간 (0=disable). 2026-04-24: 0.5→1.0 (옵션 C, session 4 에서 7건 false d_lat_limit 재발).
+        D("ss_ref_refresh_sec", 1.0)             # forward 시작 직전 ref 재고정 시간 (0=disable). 0.5→1.0 으로 늘림 (옵션 C, session 4 에서 false d_lat_limit 7건 재발해서).
         # MDP
         D("history_k", 3)
         D("step_interval_sec", 2.0)
         D("max_steps", 20)
-        D("reward_alpha", 14.0)          # 2026-06-09: 10.0→14.0 (이동 2.5m 로 d²항 ~0.69배 축소 보상)
+        D("reward_alpha", 14.0)          # 10.0→14.0 (이동거리 2.5m 라 d²항이 ~0.69배로 줄어드는 걸 보상)
         D("reward_beta", 1.0)
         D("soft_d_lateral_m", 0.25)     # soft boundary 시작점 (m)
         D("reward_boundary", 100.0)     # soft boundary 페널티 계수
@@ -631,8 +631,8 @@ class SACCalibratorNode(Node):
         #   day:   주광 환경 (강한 highlight/shadow, blur 시 패턴 깨짐 — TBD 튜닝 필요)
         D("detector_profile", "auto")
         D("marker_quad_decimate", 1.0)           # 공통 (낮추면 정확도↑ 속도↓)
-        D("marker_quad_sigma_night", 0.8)        # 2026-04-20 야간 검증값
-        D("marker_decode_sharpening_night", 0.5) # 2026-04-20 야간 검증값
+        D("marker_quad_sigma_night", 0.8)        # 야간 검증값
+        D("marker_decode_sharpening_night", 0.5) # 야간 검증값
         D("marker_quad_sigma_day", 0.8)          # TBD — 주광 학습 시 실측 튜닝
         D("marker_decode_sharpening_day", 0.5)   # TBD — 주광 학습 시 실측 튜닝
         D("marker_success_distance_m", 1.3)      # 마커까지 남은 거리 < 이 값 → 성공 종료 (truncation, bootstrap)
@@ -662,9 +662,9 @@ class SACCalibratorNode(Node):
     def _raw_image_to_gray(msg: Image):
         """raw sensor_msgs/Image → grayscale ndarray (AprilTag 검출용).
 
-        JPEG 디코드 없이 raw 버퍼를 직접 grayscale 로 변환 (compressed 대비
-        edge ringing 없음 → 원거리 코너 정밀도↑). ZED image_rect_color 는
-        보통 bgra8. step(행 stride) 패딩까지 고려해 안전하게 reshape.
+        JPEG 디코드 없이 raw 버퍼를 직접 grayscale 로 변환한다 (compressed 와 달리
+        edge ringing 이 없어 원거리 코너 정밀도가 낫다). ZED image_rect_color 는
+        보통 bgra8. step(행 stride) 패딩까지 고려해 reshape 한다.
         """
         enc = (msg.encoding or "").lower()
         ch = {"bgra8": 4, "rgba8": 4, "bgr8": 3, "rgb8": 3,
@@ -963,9 +963,9 @@ class SACCalibratorNode(Node):
         """[(label, future), ...] 를 병렬로 대기. 전부 성공 시 True.
 
         MultiThreadedExecutor + ReentrantCallbackGroup 조합이라 response callback 은
-        다른 thread 에서 처리됨 — 현재 콜백은 sleep 으로 양보만 하면 됨.
-        2026-06-11: fail-open 수정 — None/timeout/reject/exception 을 False 로
-        반환해 호출자(stationary trial)가 폐기 판단할 수 있게 함.
+        다른 thread 에서 처리되고, 현재 콜백은 sleep 으로 양보만 하면 된다.
+        fail-open 처리: None/timeout/reject/exception 을 모두 False 로 반환해
+        호출자(stationary trial)가 폐기 판단을 할 수 있게 한다.
         """
         all_ok = True
         deadline = time.time() + timeout_sec
@@ -1050,8 +1050,8 @@ class SACCalibratorNode(Node):
         # 로봇 명령은 보내지 않음 — 에피소드 시작([f]) 시에만 stand/walk 진입
         if (self._mode == "stationary"
                 and bool(self._p("ss_reset_offset_each_trial"))):
-            # one-shot bandit: resume 직후에도 checkpoint 의 실험 offset 을 들고
-            # 있지 않는다 — 배치/복귀 구간은 항상 중립 (2026-06-12 복귀 중 전도)
+            # one-shot bandit: resume 직후에도 checkpoint 의 실험 offset 을 그대로
+            # 들고 있지 않는다. 배치/복귀 구간은 항상 중립 (복귀 중 전도 사례 있었음)
             ox0 = float(self._p("init_offset_x"))
             oy0 = float(self._p("init_offset_y"))
             m0 = float(self._p("payload_mass"))
@@ -1067,9 +1067,9 @@ class SACCalibratorNode(Node):
     def _ensure_walk_mode(self):
         """매 trial stand → walk 시퀀스 재진입.
 
-        2026-04-23: M1 의 `_walking_active` 가드 제거. stationary 워크플로우에서
-        사용자가 컨트롤러로 수동 후진하면 V60 가 walk 모드를 벗어나는데 플래그는
-        True 로 남아 다음 trial 의 walk 재진입이 skip 되는 버그 발생.
+        예전엔 M1 의 `_walking_active` 가드를 뒀는데, stationary 워크플로우에서
+        사용자가 컨트롤러로 수동 후진하면 V60 가 walk 모드를 벗어나도 플래그는
+        True 로 남아 다음 trial 의 walk 재진입이 skip 되는 버그가 있어 제거했다.
         """
         self.pub_control.publish(UInt32(data=140))
         self.pub_action.publish(UInt32(data=1))  # stand
@@ -1526,9 +1526,9 @@ class SACCalibratorNode(Node):
     # ═══════════════════════════════════════════
 
     def _select_action(self, state: np.ndarray) -> np.ndarray:
-        # eval_mode 는 warmup 가드 우회 — eval 시 meta.json 을 안 읽어
-        # _total_steps=0 으로 남아 모든 trial 이 random_action 이 되는
-        # 버그 수정 (2026-06-11. 과거 4/28-29 평가 전부 random 이었음)
+        # eval_mode 는 warmup 가드를 우회한다. eval 때는 meta.json 을 안 읽어
+        # _total_steps=0 으로 남는데, 그러면 모든 trial 이 random_action 으로
+        # 빠지는 버그가 있었다 (예전 평가가 전부 random 으로 돌아간 원인)
         if self._p("eval_mode"):
             return self.agent.select_action(state, deterministic=True)
         warmup_steps = int(self._p("warmup_steps"))
@@ -1637,7 +1637,7 @@ class SACCalibratorNode(Node):
         ep_path = f"{self._ckpt_dir}/ep_{self._total_episodes:04d}.pt"
         self.agent.save(ep_path)
 
-        # ── best.pt 자동 갱신 (val critic MSE 기준, 2026-04-27 추가) ──
+        # ── best.pt 자동 갱신 (val critic MSE 기준) ──
         # buffer 의 fixed split (seed 42, 20%) 으로 평가. bandit γ=0 이므로
         # target = reward (terminal=True 가정).
         val_mse = self._evaluate_val_critic_mse()
@@ -1667,10 +1667,10 @@ class SACCalibratorNode(Node):
 
         bandit (γ=0) 이라 target=reward. 최소 32 transition 이상일 때만 평가.
 
-        주의: 이전 구현은 rng.permutation(n) 을 썼는데 n 이 매번 증가하면
-        같은 seed 라도 permutation 결과가 바뀜 → val 멤버십 흔들림 →
-        val MSE noisy → best.pt 선정 불안정. transition idx 별로 한 번
-        결정된 val/train 멤버십이 buffer 가 늘어나도 불변하도록 수정.
+        주의: 이전 구현은 rng.permutation(n) 을 썼는데, n 이 매번 늘어나면
+        같은 seed 라도 permutation 결과가 바뀐다. 그러면 val 멤버십이 흔들리고
+        val MSE 가 noisy 해져 best.pt 선정이 불안정해진다. 그래서 transition idx
+        별로 한 번 정한 val/train 멤버십이 buffer 가 커져도 안 바뀌게 고쳤다.
         """
         n = len(self.buffer)
         if n < 32:

@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""dirty99 vs clean82 오프라인 정책 비교 (2026-06-12).
+"""dirty99 vs clean82 오프라인 정책 비교.
 
-bandit 이라 매 trial 중립(0,0,8.0)+센서 obs 에서 델타를 결정 → 그 델타가 곧 권장 보정.
-두 ckpt 를 동일 buffer 결정 상태(states)에 deterministic 으로 먹여 권장 델타 분포 비교.
-오염 라벨이 학습된 정책을 실제로 얼마나 틀어놨는지(특히 y축) 정량화.
+bandit 이라 매 trial 중립(0,0,8.0) + 센서 obs 에서 델타를 정하고, 그 델타가 곧
+권장 보정이 된다. 두 ckpt 를 같은 buffer 상태(states)에 deterministic 으로 먹여
+권장 델타 분포를 비교한다. 오염 라벨이 학습된 정책을 (특히 y축에서) 얼마나
+틀어놨는지 정량화하는 게 목적이다.
 """
 import sys
 import numpy as np
@@ -18,7 +19,7 @@ AXES = ["delta_x", "delta_y", "delta_mass"]
 
 def load_actor(ckpt_path):
     sd = torch.load(ckpt_path, map_location="cpu")["actor"]
-    # 차원 자동 추론
+    # 차원은 weight shape 에서 자동 추론
     w_in = sd["net.0.weight"]          # (hidden, state_dim)
     w_mean = sd["mean_head.weight"]    # (action_dim, hidden)
     hidden, state_dim = w_in.shape
@@ -63,11 +64,11 @@ def main():
               f"{c.mean():+.4f}±{c.std():.4f}    "
               f"{dmu:+.4f}{'':8s}{absdiff:.4f}")
 
-    # 권장 보정 = 중립 기준 델타 (offset_y 가 핵심 축)
+    # 권장 보정은 중립 기준 델타. offset_y 가 핵심 축이다
     print(f"\n[권장 offset_y] dirty99={a_dirty[:,1].mean():+.4f}m  "
           f"clean82={a_clean[:,1].mean():+.4f}m  "
           f"(참고: 데이터 분석상 y*≈-0.03m)")
-    # 두 정책 action 상관 (높으면 라벨오염 영향 작음)
+    # 두 정책 action 의 상관. 높을수록 라벨 오염 영향이 작다는 뜻
     for j, ax in enumerate(AXES):
         r = np.corrcoef(a_dirty[:, j], a_clean[:, j])[0, 1]
         print(f"  corr({ax}) = {r:+.3f}")

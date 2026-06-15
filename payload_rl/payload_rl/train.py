@@ -9,9 +9,9 @@ Modes:
 
 공통 기능:
   - Train / Val split (무작위, seed 고정)
-  - Val critic MSE (SAC) / val MSE (BC) 정기 로깅 + early stop
-  - Action coverage 진단 (policy action 이 buffer 분포 내인지)
-  - 3-버전 buffer 선택 가능 (원본 / strict / relaxed)
+  - Val critic MSE(SAC) / val MSE(BC) 주기적 로깅 + early stop
+  - Action coverage 진단: policy action 이 buffer 분포 안에 들어오는지
+  - buffer 3종 중 선택 (원본 / strict / relaxed)
 
 Usage:
   # Offline SAC on strict-filtered buffer
@@ -22,7 +22,7 @@ Usage:
   python3 -m payload_rl.train --mode bc --buffer-variant original \
       --steps 10000 --out-tag orig_bc
 
-  # Path 직접 지정
+  # 경로 직접 지정
   python3 -m payload_rl.train --mode bc --buffer ~/custom/buf.npz
 """
 
@@ -98,7 +98,7 @@ def sample_batch(data: Dict[str, np.ndarray], batch_size: int
 @torch.no_grad()
 def val_critic_mse(agent: SACAgent, val: Dict[str, np.ndarray]
                    ) -> Tuple[float, float]:
-    """γ=0 bandit 이라 target = reward. Q regression MSE 계산."""
+    """γ=0 bandit 이므로 target 은 곧 reward. Q regression MSE 를 잰다."""
     s = torch.FloatTensor(val["states"]).to(agent.device)
     a = torch.FloatTensor(val["actions"]).to(agent.device)
     r = torch.FloatTensor(val["rewards"]).unsqueeze(-1).to(agent.device)
@@ -112,9 +112,9 @@ def val_critic_mse(agent: SACAgent, val: Dict[str, np.ndarray]
 def action_coverage(agent_or_policy, states: np.ndarray,
                     buffer_actions: np.ndarray,
                     is_bc: bool = False) -> Dict[str, float]:
-    """Policy 의 deterministic action 이 buffer action 분포 내에 있는지 비율."""
+    """policy 의 deterministic action 이 buffer action 범위 안에 드는 비율."""
     if is_bc:
-        # BC: GaussianPolicy 모듈 직접
+        # BC 는 GaussianPolicy 모듈을 직접 다룬다
         policy = agent_or_policy["policy"]
         scale = agent_or_policy["action_scale"]
         bias = agent_or_policy["action_bias"]
@@ -153,7 +153,7 @@ def _action_bounds_from_data(actions: np.ndarray, margin: float = 0.05
 
 
 def train_offline_sac(args, buffer_data, train_data, val_data):
-    """Q-based offline RL 학습 (SAC / TD3+BC / CQL 공통 loop)."""
+    """Q 기반 offline RL 학습. SAC / TD3+BC / CQL 이 같은 loop 를 공유."""
     state_dim = train_data["states"].shape[1]
     a_lo, a_hi = _action_bounds_from_data(buffer_data["actions"])
     common = dict(
@@ -246,7 +246,7 @@ def train_bc(args, buffer_data, train_data, val_data):
                             hidden=args.hidden).to(device)
     optim = torch.optim.Adam(policy.parameters(), lr=args.lr)
 
-    # Action scaling: buffer 분포 기반 (+margin)
+    # Action scaling 은 buffer 분포에 margin 을 더해 잡는다
     action_low, action_high = _action_bounds_from_data(buffer_data["actions"])
     scale = torch.FloatTensor((action_high - action_low) / 2.0).to(device)
     bias = torch.FloatTensor((action_high + action_low) / 2.0).to(device)
@@ -262,8 +262,8 @@ def train_bc(args, buffer_data, train_data, val_data):
         with torch.no_grad():
             s = torch.FloatTensor(data["states"]).to(device)
             a = torch.FloatTensor(data["actions"]).to(device)
-            # BC loss 는 정규화된 tanh space 에서 계산 — real-scale MSE 는 dim 별
-            # scale² 가중치 차이로 dim2(mass) dominate → xy 학습 실패.
+            # BC loss 는 정규화된 tanh space 에서 잰다. real-scale MSE 로 하면
+            # dim 별 scale² 가중치 차이로 mass(dim2)가 지배해 xy 학습이 망가진다.
             pi = policy.deterministic(s)                  # tanh ∈ [-1, 1]
             a_norm = (a - bias) / (scale + 1e-6)
             return F.mse_loss(pi, a_norm).item()
@@ -279,7 +279,7 @@ def train_bc(args, buffer_data, train_data, val_data):
         s = torch.FloatTensor(batch["states"]).to(device)
         a = torch.FloatTensor(batch["actions"]).to(device)
 
-        # tanh space MSE (compute_mse 와 동일 — dim 균등화)
+        # tanh space MSE (compute_mse 와 동일하게 dim 을 균등화)
         pi = policy.deterministic(s)
         a_norm = (a - bias) / (scale + 1e-6)
         loss = F.mse_loss(pi, a_norm)
@@ -373,9 +373,9 @@ def parse_args():
     p.add_argument("--buffer-variant", choices=list(BUFFER_VARIANTS.keys()),
                    default="strict")
     p.add_argument("--buffer", default="",
-                   help="직접 경로 지정 시 buffer-variant 무시")
+                   help="경로를 직접 주면 buffer-variant 는 무시")
     p.add_argument("--out-tag", default="",
-                   help="출력 파일명 prefix (비면 mode_variant 자동)")
+                   help="출력 파일명 prefix (비우면 mode_variant 사용)")
 
     base = f"{BASE}"
     p.add_argument("--ckpt-dir", default=f"{base}/offline_ckpts")
@@ -387,7 +387,7 @@ def parse_args():
     p.add_argument("--eval-interval", type=int, default=500)
     p.add_argument("--save-interval", type=int, default=5000)
     p.add_argument("--patience", type=int, default=10,
-                   help="val MSE 개선 없이 evals 지속 시 early stop (0=off)")
+                   help="val MSE 개선 없는 eval 이 이만큼 이어지면 early stop (0=off)")
     p.add_argument("--min-delta", type=float, default=0.01)
 
     # Split
