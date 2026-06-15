@@ -203,7 +203,7 @@ def main():
     bp = ax.boxplot(data, labels=labels, patch_artist=True)
     for patch, c in zip(bp["boxes"], colors):
         patch.set_facecolor(c); patch.set_alpha(0.5)
-    ax.set_title("d_lat_mean per trial  (낮을수록 정밀)")
+    ax.set_title("d_lat_mean per trial  (lower = more precise)")
     ax.set_ylabel("d_lat_mean (m)")
     ax.grid(True, alpha=0.3)
     plt.setp(ax.get_xticklabels(), rotation=30, ha="right")
@@ -216,7 +216,7 @@ def main():
         patch.set_facecolor(c); patch.set_alpha(0.5)
     ax.axhline(D_LAT_LIMIT, color="red", linestyle="--", lw=1,
                label=f"limit ({D_LAT_LIMIT}m)")
-    ax.set_title("d_lat_max per trial  (limit 도달 = fail)")
+    ax.set_title("d_lat_max per trial  (reaching limit = fail)")
     ax.set_ylabel("d_lat_max (m)")
     ax.legend()
     ax.grid(True, alpha=0.3)
@@ -228,7 +228,7 @@ def main():
     bp = ax.boxplot(data, labels=labels, patch_artist=True)
     for patch, c in zip(bp["boxes"], colors):
         patch.set_facecolor(c); patch.set_alpha(0.5)
-    ax.set_title("ep_reward per trial  (높을수록 좋음)")
+    ax.set_title("ep_reward per trial  (higher = better)")
     ax.set_ylabel("ep_reward")
     ax.grid(True, alpha=0.3)
     plt.setp(ax.get_xticklabels(), rotation=30, ha="right")

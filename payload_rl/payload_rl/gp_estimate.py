@@ -9,6 +9,7 @@ marker_lost(19) 제외 — d_lat 이 0.5 placeholder 라 물리 추정 오염.
 """
 import csv
 import glob
+import os
 import numpy as np
 from sklearn.gaussian_process import GaussianProcessRegressor
 from sklearn.gaussian_process.kernels import Matern, WhiteKernel, ConstantKernel
@@ -20,9 +21,9 @@ BOX = [(-0.08, 0.08), (-0.08, 0.08), (7.0, 9.0)]
 
 def load_data(reasons=("success", "d_lateral_limit")):
     X, y = [], []
-    for f in sorted(glob.glob(
-            "/home/cv_test/chamdog_ws/results/payload_rl_stationary/"
-            "20260612/stats/training_stats_*.csv")):
+    for f in sorted(glob.glob(os.path.expanduser(
+            "~/chamdog_ws/results/payload_rl_stationary/"
+            "20260612/stats/training_stats_*.csv"))):
         for r in csv.DictReader(open(f)):
             if r.get("reason") not in reasons:
                 continue
