@@ -269,14 +269,30 @@ class LidarRoomNode(Node):
             if f is None:
                 tr["miss"] += 1
                 if tr["miss"] >= self.a.reacquire_after:
-                    # 오래 놓쳤다 — 정체를 버리고 선택 규칙으로 재획득
-                    f = fit_sector(Q, w["az0"] + self._yaw, self.a.hw,
-                                   pick=self.a.pick)
-                    if f is not None:
-                        tr.update(dist=f["dist"], miss=0)
-                        tr["reacq"] += 1
-                        self.get_logger().warn(
-                            f"{w['label']} 재획득 → {f['dist']:.3f}m")
+                    # 오래 놓쳤다 — 정체를 버리고 선택 규칙으로 재획득.
+                    # 단 **아무 면이나 받아들이면 안 된다.** 재획득한 면의 법선이
+                    # 기준 벽과 전혀 다른 방향이면 그건 다른 벽이고, 그걸 조용히
+                    # 물면 valid=1 인 채로 좌표가 통째로 거짓이 된다.
+                    # 실측(2026-07-31): 라이다를 84° 돌렸더니 한 방향이 성공률 100%
+                    # 를 유지하면서 법선이 +71°→-20°, 거리 2.46→1.80m 로 바뀌었다.
+                    # 다른 벽을 물고도 정상으로 보고한 것 — 조용한 오답이 가장 나쁘다.
+                    cand = fit_sector(Q, w["az0"] + self._yaw, self.a.hw,
+                                      pick=self.a.pick)
+                    if cand is not None:
+                        off = abs(wrap180(cand["ang"] - w["ang0"] - self._yaw))
+                        if off <= self.a.reacq_tol:
+                            f = cand
+                            tr.update(dist=f["dist"], miss=0)
+                            tr["reacq"] += 1
+                            self.get_logger().warn(
+                                f"{w['label']} 재획득 → {f['dist']:.3f}m "
+                                f"(법선 편차 {off:.1f}°)")
+                        elif tr["miss"] % 25 == 0:
+                            self.get_logger().error(
+                                f"{w['label']} 재획득 거부 — 법선 편차 {off:.1f}° "
+                                f"> {self.a.reacq_tol:.0f}°: 기준과 다른 벽이다. "
+                                "라이다를 옮겼다면 /lidar_room/set_reference 로 "
+                                "기준을 다시 잡아라")
             else:
                 tr.update(dist=f["dist"], miss=0)
             fits.append(f)
@@ -493,6 +509,8 @@ def main():
                     help="한 창 사이 허용 거리 변화(m) — 연속성 게이트")
     ap.add_argument("--reacquire-after", type=int, default=10)
     ap.add_argument("--reject-deg", type=float, default=3.0)
+    ap.add_argument("--reacq-tol", type=float, default=20.0,
+                    help="재획득 시 허용할 법선 편차(도). 넘으면 다른 벽으로 보고 거부")
     ap.add_argument("--grav-alpha", type=float, default=0.02, help="중력 EMA 계수")
     ap.add_argument("--smooth", type=float, default=3.0,
                     help="표시용 중앙값 창(초) — pose_smooth·텍스트에만 적용, 로그는 원시값")
