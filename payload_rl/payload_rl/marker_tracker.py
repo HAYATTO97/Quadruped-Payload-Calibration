@@ -451,47 +451,90 @@ class MarkerReferenceLineTracker:
                 "age_sec": age,
             }
 
-    def get_forward_phase_stats(self) -> Tuple[float, float, float, float, int]:
-        """전진 phase 를 끝내고 frame-level RMS 기반 통계를 낸다.
+    def get_forward_phase_metrics(self) -> dict:
+        """전진 phase 를 끝내고 프레임 단위 지표를 한 번에 낸다 (수집 버퍼를 비운다).
 
-        Returns:
-            d_lat_mean: 평균 |d_lateral|
-            d_lat_rms:  sqrt(mean(d_lateral²))
-            fwd_mean:   평균 forward 거리 (수집 구간)
-            dist_mean:  평균 마커 거리
-            n_used:     사용된 프레임 수
+        평균 |d_lateral| 하나로는 구분되지 않는 것들이 있어 함께 낸다:
+          - `bias` (부호 있는 평균) 와 `resid_sd` — **치우침과 흔들림**을 분리한다.
+            |평균| 은 둘을 뭉갠다. 계통적으로 한쪽으로 밀리는 것(보정으로 고칠 수 있음)과
+            최적점 부근에서 부호가 무작위인 것(보정으로 못 고침)이 같은 값으로 나온다.
+          - `drift_cm_per_m` — d_lateral 을 진행 거리로 회귀한 기울기. 평균은 측정 구간
+            길이에 비례해 커지지만(선형 드리프트면 평균 = 종점편차/2) 기울기는 둔감하다.
+            조기 종료로 구간이 짧아진 trial 이 좋아 보이는 편향을 피할 수 있다.
+          - `d_lat_end` — 마지막 0.25m 평균. "3m 가면 얼마나 벗어나나" 에 직접 답한다.
+          - `max_abs` — 진짜 최댓값. 안전 한계(max_d_lateral_m)와의 여유를 보려면 필요하다.
 
-        미검출로 실패하면 (NAN, NAN, NAN, NAN, 0).
+        실패(기준선 없음/검출 0) 시 n_used=0 이고 나머지는 NAN.
         """
         with self._lock:
             self._collecting = False
             if not self._ref_set or len(self._collect_pos_list) == 0:
                 self._collect_pos_list.clear()
                 self._collect_heading_list.clear()
-                return NAN, NAN, NAN, NAN, 0
+                return self._empty_forward_metrics()
             pos_arr = np.stack(self._collect_pos_list, axis=0)
 
         d_lats = np.array([self._compute_d_lateral_xz(p) for p in pos_arr])
         fwds = np.array([self._compute_forward_xz(p) for p in pos_arr])
         dists = np.linalg.norm(pos_arr, axis=1)
 
-        valid = ~np.isnan(d_lats)
+        valid = ~np.isnan(d_lats) & ~np.isnan(fwds)
         n = int(valid.sum())
-        if n == 0:
-            with self._lock:
-                self._collect_pos_list.clear()
-                self._collect_heading_list.clear()
-            return NAN, NAN, NAN, NAN, 0
-
-        d_lat_mean = float(np.mean(np.abs(d_lats[valid])))
-        d_lat_rms = float(np.sqrt(np.mean(d_lats[valid] ** 2)))
-        fwd_mean = float(np.mean(fwds[valid]))
-        dist_mean = float(np.mean(dists[valid]))
-
         with self._lock:
             self._collect_pos_list.clear()
             self._collect_heading_list.clear()
-        return d_lat_mean, d_lat_rms, fwd_mean, dist_mean, n
+        if n == 0:
+            return self._empty_forward_metrics()
+
+        d = d_lats[valid]
+        f = fwds[valid]
+        m = {
+            "n_used": n,
+            "mean_abs": float(np.mean(np.abs(d))),
+            "rms": float(np.sqrt(np.mean(d ** 2))),
+            "max_abs": float(np.max(np.abs(d))),
+            "bias": float(np.mean(d)),
+            "sd": float(np.std(d, ddof=1)) if n > 1 else NAN,
+            "fwd_mean": float(np.mean(f)),
+            "dist_mean": float(np.mean(dists[valid])),
+            "span_m": float(np.max(f) - np.min(f)),
+            "drift_cm_per_m": NAN,
+            "resid_sd": NAN,
+            "d_lat_end": NAN,
+        }
+
+        # 드리프트 기울기 — 구간이 너무 짧으면 기울기가 노이즈에 지배되므로 내지 않는다
+        if n >= 3 and m["span_m"] >= 0.5:
+            slope, intercept = np.polyfit(f, d, 1)
+            m["drift_cm_per_m"] = float(slope) * 100.0
+            resid = d - (slope * f + intercept)
+            m["resid_sd"] = float(np.std(resid, ddof=1)) if n > 2 else NAN
+
+        # 종점 편차 — 마지막 0.25m 구간 평균
+        tail = f >= (np.max(f) - 0.25)
+        if int(tail.sum()) > 0:
+            m["d_lat_end"] = float(np.mean(d[tail]))
+        return m
+
+    @staticmethod
+    def _empty_forward_metrics() -> dict:
+        return {
+            "n_used": 0, "mean_abs": NAN, "rms": NAN, "max_abs": NAN,
+            "bias": NAN, "sd": NAN, "fwd_mean": NAN, "dist_mean": NAN,
+            "span_m": NAN, "drift_cm_per_m": NAN, "resid_sd": NAN,
+            "d_lat_end": NAN,
+        }
+
+    def get_forward_phase_stats(self) -> Tuple[float, float, float, float, int]:
+        """`get_forward_phase_metrics` 의 5-tuple 호환 래퍼.
+
+        Returns: (평균 |d_lateral|, RMS, 평균 forward 거리, 평균 마커 거리, 프레임 수)
+        주의 — 이 호출도 수집 버퍼를 비운다. 둘 중 하나만 부를 것.
+        """
+        m = self.get_forward_phase_metrics()
+        if m["n_used"] == 0:
+            return NAN, NAN, NAN, NAN, 0
+        return (m["mean_abs"], m["rms"], m["fwd_mean"], m["dist_mean"], m["n_used"])
 
     # ════════════════════════════════════════════
     # Frame log

@@ -431,6 +431,11 @@ class SACCalibratorNode(Node):
             Trigger, "/payload_rl/start_episode", self._start_episode_service_cb)
         self.srv_abort = self.create_service(
             Trigger, "/payload_rl/abort", self._abort_service_cb)
+        # stationary 전용: 현재 trial 만 버리기 / 스케줄을 처음부터 새로 시작
+        self.srv_discard = self.create_service(
+            Trigger, "/payload_rl/discard_trial", self._discard_trial_service_cb)
+        self.srv_new_session = self.create_service(
+            Trigger, "/payload_rl/new_session", self._new_session_service_cb)
 
         # ═══════════════════════════════════════
         # Twist streaming
@@ -476,12 +481,26 @@ class SACCalibratorNode(Node):
         # ── Event CSV ──
         self._event_csv = CSVWriter(f"{self._log_dir}/sac_{_ts}.csv")
 
+        # ── Trial UID ──
+        # 프로세스 내에서 절대 리셋되지 않는 trial 번호. stats / marker_frames /
+        # step_transitions 세 로그를 조인하는 키다. stationary 의 _trial_idx 는
+        # 세션 재시작 시 0 으로 돌아가므로(3-way C 세션에서 ep_id 가 [1,2,3,4,8,2,5,6] 로
+        # 겹친 원인) 조인 키로 쓸 수 없다.
+        self._trial_uid = 0
+
         # ── Stats CSV ──
+        # 새 컬럼은 뒤에 붙인다 (기존 분석 스크립트가 DictReader 로 읽어도 안 깨지게)
         self._stats_path = f"{self._stats_dir}/training_stats_{_ts}.csv"
         with open(self._stats_path, "w") as f:
             f.write("episode,total_steps,ep_steps,ep_reward,d_lat_mean,"
                     "d_lat_max,critic_loss,actor_loss,alpha,buffer_size,"
-                    "offset_x,offset_y,mass,reason\n")
+                    "offset_x,offset_y,mass,reason,"
+                    "trial_uid,condition,block_idx,warmup,roll_deg,pitch_deg,"
+                    "ref_refreshed,ref_n_frames,"
+                    # d_lat_max 는 정지 모드에서 RMS 다(과거 호환). 새 이름을 쓸 것:
+                    #   d_lat_rms = 같은 값, d_lat_max_abs = 진짜 최댓값
+                    "d_lat_rms,d_lat_max_abs,d_lat_bias,d_lat_resid_sd,"
+                    "drift_cm_per_m,d_lat_end,span_m\n")
 
         # ── Rosbag ──
         self._bag_proc = None
@@ -493,6 +512,9 @@ class SACCalibratorNode(Node):
         if self._mode == "stationary":
             from payload_rl.stationary_fsm import StationarySession
             self._stationary = StationarySession(self)
+            # 끝나지 않은 세션이 있으면 스케줄 위치를 복원한다 (노드가 죽었다 살아난 경우).
+            # 복원해도 자동 진행은 하지 않는다 — [f] 를 누르면 재개된다.
+            self._stationary.load_session_state()
             self.get_logger().info(
                 "[MODE] Stationary session attached. "
                 "/payload_rl/start_session 서비스 호출로 세션 시작.")
@@ -546,6 +568,24 @@ class SACCalibratorNode(Node):
         D("ss_standstill_duration_sec", 4.0)     # 정지 obs 평균 + 마커 기준선 수집 시간
         D("ss_standstill_sample_hz", 4.0)        # standstill 중 obs 샘플링 주파수
         D("ss_post_action_settle_sec", 0.5)      # action 적용 후 전진 시작 전 대기 (param propagation)
+        # trial 시작 offset 적용 후 standstill 시작 전 대기. 보정값이 바뀌면 로봇 자세가 다시
+        #   균형을 잡는 데 시간이 걸리는데, 그 전에 측정하면 이전 설정의 자세를 재게 된다
+        #   (3-way 평가에서 각 세션 첫 trial 이 이 문제로 오염됐다).
+        #   0 = 기존 동작. tools/measure_settle.py 로 실측한 값을 넣는다.
+        D("ss_pre_standstill_settle_sec", 0.0)
+        # ── RCB 평가: trial 마다 조건 전환 ──
+        # 조건을 세션 단위가 아니라 trial 단위로 바꿔 시간 효과와 조건 효과를 분리한다.
+        # ss_eval_schedule 이 비어 있고 ss_eval_condition 도 비어 있으면 조건 모드 off (기존 동작).
+        D("ss_eval_schedule", "")                # "B,A,C,..." — 측정 성공한 trial 마다 한 칸 소비
+        D("ss_eval_condition", "")               # "A"|"B"|"C" — schedule 이 비었을 때 쓰는 고정 조건
+        D("ss_eval_offsets_a", [0.0, 0.0, 8.0])  # 조건 A [offset_x, offset_y, mass]
+        D("ss_eval_offsets_b", [0.0, -0.03, 9.0])   # 조건 B
+        # 조건 C 는 init_offset_x/y + payload_mass 에서 출발해 정책이 delta 를 얹는다.
+        # 세션 앞 N trial = warm-up. 스케줄을 소비하지 않고 A→B→C 를 순환하며, warmup=1 로
+        #   표시해 분석에서 제외한다. 목적 두 가지 — ⓐ 세션 초기 과도 상태를 데이터에서 빼고
+        #   (06-12 C 세션에서 순서 추세 0.87cm/trial 관측) ⓑ 조건 전환·정착 대기·정책 호출·
+        #   신규 CSV 컬럼이 실기에서 의도대로 도는지 버릴 trial 로 점검한다.
+        D("ss_warmup_trials", 0)
         D("ss_forward_lin_x", 0.3)               # 전진 속도 (m/s)
         D("ss_forward_distance_m", 3.0)          # 전진 거리 백업 캡 (m). 5.0→4.0→3.0 으로 낮춤 (4m 출발 1.5m 도착 = 2.5m). 정상 정지는 ss_min_marker_dist_m=1.5 가 주도하고, odom 캡은 마커 lost 때만 발동
         D("ss_max_forward_sec", 30.0)            # 전진 안전 타임아웃 (마커 미검출·장애물 대응)
@@ -567,7 +607,25 @@ class SACCalibratorNode(Node):
         D("ss_marker_lost_drift_dlat", 0.25)     # drift 판정 횡편차 임계 (= soft_d_lateral_m)
         D("ss_marker_lost_near_dist", 2.0)       # 이 거리 미만에서 끊기면 근거리 검출한계로 간주(제외)
         D("ss_reset_offset_each_trial", True)    # true=one-shot bandit (기본), false=contextual
-        D("ss_ref_refresh_sec", 1.0)             # forward 시작 직전 ref 재고정 시간 (0=disable). 0.5→1.0 으로 늘림 (옵션 C, session 4 에서 false d_lat_limit 7건 재발해서).
+        # walk 모드 진입 후 기준선을 잡기 전 대기. stand→walk 전이가 가라앉기를 기다린다.
+        #   walk 모드는 제자리에서도 계속 흔들리므로 "조용해지는" 시점은 없다 — 기다리는 대상은
+        #   전이 과도분이고, 남는 sway 는 프레임을 충분히 모아 평균으로 지운다.
+        #   1.0 은 임시값(_ensure_walk_mode 의 stand/walk 사이 0.5s 대기와 같은 규모).
+        #   실측 근거는 아직 없다 — 프로토콜 §7.1.1 의 두 번째 측정 항목.
+        D("ss_walk_settle_sec", 1.0)
+        # 기준선 확정 (walk 진입·정착 후 한 번. 0 이하는 허용되지 않는다 — 정지 구간 기준선을
+        #   폐지했으므로 이 단계가 유일한 기준선이다).
+        #   의미 변경: 고정 sleep → **최대 대기(timeout)**. min_frames 가 모이면 즉시 끝낸다.
+        #   1.0s 고정이던 시절엔 마커 검출률 22~35% 로 3프레임을 못 채워 재고정이 65% 실패했고,
+        #   실패 시 standstill 시점 기준선이 조용히 유지돼 trial 마다 기준선이 달랐다
+        #   (실측 차이 1.5~4.8cm — 비교하려는 조건 차이보다 크다).
+        D("ss_ref_refresh_sec", 4.0)
+        # 이만큼 검출되면 즉시 finalize. 검출률 22~35% + 폴링 ~20Hz → 4s 창 기대 검출 5~8개
+        D("ss_ref_refresh_min_frames", 5)
+        # timeout 까지 min_frames 미달이면 trial 폐기.
+        #   false 로 두면 표본이 부족해도 그 프레임으로 기준선을 잡는다(폐기가 과할 때의 안전판).
+        #   3프레임조차 못 모으면 어느 쪽이든 폐기다 — 대체할 기준선이 없다.
+        D("ss_ref_discard_on_low", True)
         # MDP
         D("history_k", 3)
         D("step_interval_sec", 2.0)
@@ -816,6 +874,37 @@ class SACCalibratorNode(Node):
             response.success = False
             response.message = f"Start failed: {e}"
         self.get_logger().info(f"[service] response: success={response.success} msg={response.message}")
+        return response
+
+    def _discard_trial_service_cb(self, request, response):
+        """현재 trial 만 버린다 (stationary). 스케줄·세션은 유지."""
+        if self._mode != "stationary" or self._stationary is None:
+            response.success = False
+            response.message = "stationary 모드에서만 쓸 수 있다"
+            return response
+        try:
+            msg = self._stationary.discard_current_trial()
+            response.success = True
+            response.message = msg
+        except Exception as e:
+            response.success = False
+            response.message = f"discard 실패: {e}"
+        return response
+
+    def _new_session_service_cb(self, request, response):
+        """스케줄을 처음부터 다시 시작한다 (stationary). 진행 위치를 버린다."""
+        if self._mode != "stationary" or self._stationary is None:
+            response.success = False
+            response.message = "stationary 모드에서만 쓸 수 있다"
+            return response
+        try:
+            n = int(self._p("ss_n_trials"))
+            self._stationary.start_session(n, force_new=True)
+            response.success = True
+            response.message = f"새 세션 시작 ({n} trials) — 스케줄 1번부터"
+        except Exception as e:
+            response.success = False
+            response.message = f"new_session 실패: {e}"
         return response
 
     def _abort_service_cb(self, request, response):
@@ -2132,14 +2221,38 @@ class SACCalibratorNode(Node):
         row.append(detail)
         self._event_csv.write_row(row)
 
-    def _write_stats(self, reason, ep_reward, d_mean, d_max):
+    def _write_stats(self, reason, ep_reward, d_mean, d_max, *,
+                     trial_uid=-1, condition="", block_idx=-1, warmup=False,
+                     roll_deg=float("nan"), pitch_deg=float("nan"),
+                     ref_refreshed=False, ref_n_frames=-1,
+                     d_lat_rms=float("nan"), d_lat_max_abs=float("nan"),
+                     d_lat_bias=float("nan"), d_lat_resid_sd=float("nan"),
+                     drift_cm_per_m=float("nan"), d_lat_end=float("nan"),
+                     span_m=float("nan")):
+        """trial 1행 append. 뒤쪽 컬럼은 stationary 평가용 (walking 모드는 기본값).
+
+        - `ref_refreshed`/`ref_n_frames`: 기준선이 확정된 프레임 수와 성공 여부 (층화 분석용).
+        - **`d_lat_max` 는 정지 모드에서 최댓값이 아니라 RMS 다** (과거 호환 때문에 값은 유지).
+          정지 모드는 `d_max=d_lat_rms` 로 넘겨왔고 06-12 데이터도 그렇게 기록돼 있다.
+          앞으로 쓸 이름은 `d_lat_rms`(같은 값, 정직한 이름)와 `d_lat_max_abs`(진짜 최댓값)다.
+          walking 모드는 이 인자로 실제 max 를 넘기므로 그쪽 파일에서는 이름이 맞다.
+        - `d_lat_bias`(부호 있는 평균) / `d_lat_resid_sd`(추세 제거 잔차 sd): 치우침과 흔들림 분리.
+        - `drift_cm_per_m`: d_lateral 대 진행거리 회귀 기울기. 측정 구간 길이에 둔감하다.
+        - `d_lat_end`: 마지막 0.25m 평균 (종점 편차). `span_m`: 지표를 낸 구간 길이.
+        """
         with open(self._stats_path, "a") as f:
             f.write(f"{self._total_episodes},{self._total_steps},"
                     f"{self._episode_step},{ep_reward:.4f},{d_mean:.4f},"
                     f"{d_max:.4f},{self._last_critic_loss:.4f},"
                     f"{self._last_actor_loss:.4f},{self.agent.alpha.item():.4f},"
                     f"{len(self.buffer)},{self._offset_x:.4f},"
-                    f"{self._offset_y:.4f},{self._payload_mass:.1f},{reason}\n")
+                    f"{self._offset_y:.4f},{self._payload_mass:.1f},{reason},"
+                    f"{trial_uid},{condition},{block_idx},"
+                    f"{int(bool(warmup))},{roll_deg:.4f},{pitch_deg:.4f},"
+                    f"{int(bool(ref_refreshed))},{ref_n_frames},"
+                    f"{d_lat_rms:.4f},{d_lat_max_abs:.4f},{d_lat_bias:.4f},"
+                    f"{d_lat_resid_sd:.4f},{drift_cm_per_m:.4f},"
+                    f"{d_lat_end:.4f},{span_m:.4f}\n")
 
     # ═══════════════════════════════════════════
     # Rosbag
@@ -2182,8 +2295,38 @@ class SACCalibratorNode(Node):
         self._auto_continue = not self._auto_continue
         print(f"  auto_continue: {'ON' if self._auto_continue else 'OFF'}")
 
+    def on_discard_key(self):
+        """[d] 키: 현재 trial 만 버린다 (stationary). 스케줄·세션 유지."""
+        if self._mode != "stationary" or self._stationary is None:
+            print("  [d] 는 stationary 모드 전용")
+            return
+        print(f"  [d] {self._stationary.discard_current_trial()}")
+
+    def on_new_session_key(self):
+        """[n] 키 두 번: 스케줄을 처음부터 다시 시작 (진행 위치를 버린다).
+
+        한 번 누르면 경고만 하고 10초 안에 다시 누르면 실행한다. 한 번의 오타로 2시간치
+        블록 균형이 날아가는 걸 막기 위한 것이다.
+        """
+        if self._mode != "stationary" or self._stationary is None:
+            print("  [n] 는 stationary 모드 전용")
+            return
+        now = time.time()
+        armed_at = getattr(self, "_new_session_armed_at", 0.0)
+        if now - armed_at > 10.0:
+            self._new_session_armed_at = now
+            print("  [n] 새 세션? 진행 중인 스케줄 위치를 버립니다. "
+                  "확인하려면 10초 안에 [n] 다시 — 이어서 하려면 [f]")
+            return
+        self._new_session_armed_at = 0.0
+        self._stationary.start_session(int(self._p("ss_n_trials")), force_new=True)
+
     def on_stop(self):
-        """[s] 키: 현재 진행 중 즉시 중단 → IDLE. 노드 유지 ([q] 는 저장+종료)."""
+        """[s] 키: 현재 진행 중 즉시 중단 → IDLE. 노드 유지 ([q] 는 저장+종료).
+
+        stationary 세션에서는 스케줄 위치가 보존되고 [f] 로 재개된다. **한 trial 만 버리려면
+        [s] 가 아니라 [d] 를 쓴다** — [s] 는 세션을 IDLE 로 되돌린다.
+        """
         # Stationary 모드 분기
         if self._mode == "stationary" and self._stationary is not None:
             self._stationary.abort()
@@ -2575,6 +2718,10 @@ def _key_listener(node: SACCalibratorNode, stop_event: threading.Event):
                 node.on_toggle_auto()
             elif ch in ("s", "S"):
                 node.on_stop()
+            elif ch in ("d", "D"):
+                node.on_discard_key()
+            elif ch in ("n", "N"):
+                node.on_new_session_key()
             elif ch in ("q", "Q"):
                 node.shutdown()
                 stop_event.set()

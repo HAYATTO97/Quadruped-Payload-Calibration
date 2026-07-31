@@ -79,7 +79,32 @@ marker_tracker, agent, buffer, twist 제어)를 그대로 가져다 쓴다.
 | `ss_delta_xy_range` | 0.08 | action Δoffset 범위 (high payload라 축소) |
 | `ss_delta_mass_range` | 1.0 | action Δmass 범위 |
 | `ss_reset_offset_each_trial` | true | 매 trial offset init 복귀 (true one-shot bandit) |
-| `ss_ref_refresh_sec` | 1.0 | walk 진입 후 기준선 재고정 대기 (false abort 방지) |
+| `ss_walk_settle_sec` | 1.0 | walk 진입 후 기준선 잡기 전 대기 (전이 과도분 감쇠). 임시값 |
+| `ss_ref_refresh_sec` | 4.0 | 기준선 수집 **최대** 대기 (검출 수 채우면 조기 종료). 0 이하 거부 |
+| `ss_ref_refresh_min_frames` | 5 | 기준선 확정에 필요한 마커 검출 프레임 수 |
+| `ss_ref_discard_on_low` | true | 위 수를 못 채우면 trial 폐기 (false = 부족한 표본으로 확정 시도) |
+
+기준선(`d_lateral` 의 0점)은 **walk 진입·정착 후 한 번만** 정한다. 정지 구간 확정은 폐지했고,
+정지 구간에서는 마커 가시성만 본다(검출 3장 미만 → trial 폐기).
+
+### 세션 조작 (정지 모드)
+
+| 입력 | 서비스 | 동작 |
+|---|---|---|
+| `[f]` / Enter | `/payload_rl/start_episode` | 세션 시작, 또는 **중단·전도 후 이어서 재개** |
+| `[d]` | `/payload_rl/discard_trial` | **현재 trial 만 버린다** — 스케줄 미소비, 같은 조건 재시행 |
+| `[s]` | `/payload_rl/abort` | 진행 중단 → IDLE. 스케줄 위치는 보존되고 `[f]` 로 재개 |
+| `[n]` 두 번 | `/payload_rl/new_session` | 스케줄을 **1번부터** 새로 시작 (진행 위치를 버린다) |
+| `[q]` | — | 저장 후 종료 |
+
+`[f]` 는 진행 중인 세션이 있으면 스케줄 위치를 유지한 채 이어간다 — RCB 에서 위치가 리셋되면
+조건 순서가 처음부터 반복돼 블록 균형이 깨지기 때문이다. 처음부터 다시 하려면 `[n]` 두 번을
+써야 하고(오타 방지로 10초 안에 두 번), 그때는 로그에 `SS_SESSION_RESET` 이 남는다.
+
+**노드가 죽어도 이어갈 수 있다** — 스케줄 위치·trial 번호·`trial_uid` 를 매 trial
+`{results_dir}/stationary_session_state.json` 에 쓴다. 재기동 시 같은 스케줄이면 위치를
+복원하고(자동 진행은 안 한다) `[f]` 로 이어간다. 세션이 정상 종료되면 `done=true` 가 찍혀
+다음 기동에서 재개하지 않는다.
 
 ### Reward / Robot
 | 파라미터 | 값 | 설명 |
@@ -163,10 +188,32 @@ python3 -m payload_rl.analyze_eval --date 20260612
 
 ### 실기 3-way 평가 (학습 결과 검증)
 ```bash
+# 06-12 방식 — 조건별로 세션을 몰아서 실행 (시간 효과와 조건 효과가 교락된다)
 bash scripts/s2_eval.sh A   # 무보정 (0, 0, 8.0)
 bash scripts/s2_eval.sh B   # GP θ̂  (0, -0.03, 9.0)
 bash scripts/s2_eval.sh C   # SAC clean82 actor (deterministic)
+
+# RCB 방식 — trial 마다 조건을 바꿔 시간 효과를 블록으로 흡수 (권장)
+bash scripts/s2_eval_rcb.sh <정착대기초>   # 실측값 필수, 0 이하면 실행 거부
 ```
+
+### 평가 분석
+```bash
+# 프레임 단위 지표 (치우침·잔차sd·드리프트·종점·최대) — 06-12 데이터에도 소급 적용
+~/torch_env/bin/python3 tools/dlat_metrics.py <marker_frames.csv> --stats <training_stats.csv>
+
+# 사전확정 분석 계획 실행 (Friedman + Wilcoxon + 이월/위치 효과 + 기준선 층화)
+~/torch_env/bin/python3 tools/stats_eval_rcb.py --stats <training_stats.csv>
+~/torch_env/bin/python3 tools/stats_eval_rcb.py \
+    --stats A=<statsA.csv> B=<statsB.csv> C=<statsC.csv> \
+    --frames A=<framesA.csv> B=<framesB.csv> C=<framesC.csv>   # 06-12 형식
+```
+
+**stats CSV 지표 컬럼 주의** — 정지 모드에서 `d_lat_max` 는 최댓값이 아니라 **RMS** 다
+(`d_max=d_lat_rms` 로 기록해 왔고 06-12 파일도 그렇다. walking 모드 파일은 실제 max).
+새 이름을 쓸 것: `d_lat_rms`(같은 값) / `d_lat_max_abs`(진짜 최댓값).
+주 지표는 `d_lat_mean`, 보조는 `d_lat_bias`(치우침) · `d_lat_resid_sd`(흔들림) ·
+`drift_cm_per_m` · `d_lat_end`(종점) · `span_m`.
 
 ## 파일 구조
 

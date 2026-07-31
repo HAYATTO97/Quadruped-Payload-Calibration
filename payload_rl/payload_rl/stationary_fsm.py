@@ -24,7 +24,9 @@ Trial 구조 (bandit, horizon=1):
   기다린다 (ST_WAIT_RETURN).
 """
 
+import json
 import math
+import os
 import time
 from typing import Optional
 
@@ -95,6 +97,25 @@ class StationarySession:
         # Trial 시작 시 offset snapshot — fall 시 revert 용
         self._pre_trial_offset = (0.0, 0.0, 0.0)
 
+        # ── 조건 전환 (RCB 평가) ──
+        # 프로세스 시작 후 로봇에 보정값을 한 번이라도 실제로 밀어넣었는가.
+        # False 인 동안은 노드의 내부 상태가 로봇의 실제 상태와 일치한다고 믿을 수 없다
+        # (노드 기동 시 _offset_* 가 init 파라미터로 세팅되므로 "바뀐 게 없다" 판정이 나서
+        #  첫 trial 의 apply 가 스킵됐고, 로봇은 직전 세션 설정을 그대로 들고 측정을 받았다).
+        self._offsets_pushed = False
+        self._condition = ""               # 이 trial 의 조건 라벨. "" = 조건 모드 off
+        self._block_idx = -1               # 스케줄 블록 번호 (1-based). 조건 모드에서만 유효
+        self._is_warmup = False
+        self._sched_pos = 0                # 스케줄 소비 위치. 측정 성공한 trial 만 소비한다
+
+        # ── 기준선 재고정 결과 (trial 마다 갱신) ──
+        # 이 trial 의 d_lateral 이 walk 진입 후 재고정한 기준선 기준인지, standstill 시점
+        # 기준선 기준인지. stats CSV 에 남겨 사후 층화 분석이 가능하게 한다.
+        self._ref_refreshed = False
+        self._ref_n_frames = -1
+        # 이 trial 의 전진 구간 지표 dict (marker_tracker.get_forward_phase_metrics)
+        self._fwd_metrics = None
+
     # ═══════════════════════════════════════════
     # Public API — Node 가 호출
     # ═══════════════════════════════════════════
@@ -103,19 +124,130 @@ class StationarySession:
     def state(self) -> str:
         return self._state
 
-    def start_session(self, n_trials: int) -> None:
-        """세션 시작 — 첫 trial 자동 진입."""
+    def start_session(self, n_trials: int, force_new: bool = False) -> None:
+        """세션 시작 또는 **재개** — 첫/다음 trial 자동 진입.
+
+        중단([s])·전도 복구 후에도 이 경로로 돌아온다. 그때 스케줄 위치를 0 으로 되돌리면
+        조건 순서가 처음부터 반복돼 블록 균형이 깨지므로(같은 block_idx 에 6 trial 이 들어간다),
+        진행 중인 세션이 있으면 **리셋하지 않고 이어서 간다.** 처음부터 다시 하려면
+        `force_new=True` ([n] 키 두 번 / `/payload_rl/new_session`).
+        """
         if self._state not in (SS_IDLE, SS_DONE):
             self.node.get_logger().warn(
                 f"start_session 무시 (state={self._state})")
             return
-        self._session_trials = max(1, n_trials)
-        self._trial_idx = 0
+        # 기준선은 walk 진입 후 한 번만 정한다(정지 구간 확정은 폐지). 그 단계를 끄면
+        # 어느 trial 도 d_lateral 을 낼 수 없으므로, 세션을 시작하기 전에 막는다.
+        refresh_sec = float(self.node._p("ss_ref_refresh_sec"))
+        if refresh_sec <= 0:
+            self.node.get_logger().error(
+                f"ss_ref_refresh_sec={refresh_sec} — 세션을 시작하지 않는다. "
+                "이 값이 기준선을 정하는 유일한 단계다 (정지 구간 기준선 폐지). "
+                "양수로 설정하고 다시 호출할 것")
+            self.node._log_event("SS_SESSION_REFUSED",
+                f"ss_ref_refresh_sec={refresh_sec}")
+            return
+
+        sched = self._schedule()
+        # 이미 끝난 세션에서 [f] 를 누른 경우(SS_DONE)는 재개가 아니라 새 세션이다.
+        if sched:
+            has_remaining = self._sched_pos < len(sched)
+        else:
+            has_remaining = self._trial_idx < self._session_trials
+        resuming = ((not force_new)
+                    and (self._sched_pos > 0 or self._trial_idx > 0)
+                    and has_remaining)
+
+        if force_new and (self._sched_pos > 0 or self._trial_idx > 0):
+            self.node.get_logger().warn(
+                f"[STATIONARY] 새 세션 시작 — 진행 중이던 위치를 버린다 "
+                f"(trial {self._trial_idx}, 스케줄 {self._sched_pos}/{len(sched)})")
+            self.node._log_event("SS_SESSION_RESET",
+                f"dropped_trial={self._trial_idx} dropped_pos={self._sched_pos}")
+
+        if not resuming:
+            self._session_trials = max(1, n_trials)
+            self._trial_idx = 0
+            self._sched_pos = 0
+        else:
+            # 재개 시 총 trial 수는 처음 값을 유지한다 (파라미터가 바뀌었어도)
+            self._session_trials = max(self._session_trials, 1)
         self._session_start_time = time.time()
-        self.node.get_logger().info(
-            f"[STATIONARY] 세션 시작 — 총 {self._session_trials} trials")
-        self.node._log_event("SS_SESSION_START", f"n_trials={self._session_trials}")
+
+        if sched:
+            self.node.get_logger().info(
+                f"[STATIONARY] 조건 스케줄 {len(sched)}칸: "
+                f"{','.join(sched[:12])}{' ...' if len(sched) > 12 else ''} "
+                f"(warm-up {int(self.node._p('ss_warmup_trials'))} trial 은 소비하지 않음)")
+        if resuming:
+            block_now = self._sched_pos // 3 + 1 if sched else -1
+            msg = (f"세션 재개 — 다음 trial #{self._trial_idx + 1}, "
+                   f"스케줄 {self._sched_pos}/{len(sched)}"
+                   + (f" (블록 {block_now})" if sched else ""))
+            self.node.get_logger().warn(f"[STATIONARY] {msg}")
+            print(f"\n  >>> [STATIONARY] {msg}\n"
+                  f"      (처음부터 다시 하려면 [n] 두 번 — 스케줄 위치가 버려진다)\n")
+            self.node._log_event("SS_SESSION_RESUME",
+                f"trial={self._trial_idx} sched_pos={self._sched_pos}/{len(sched)}")
+        else:
+            self.node.get_logger().info(
+                f"[STATIONARY] 세션 시작 — 총 {self._session_trials} trials")
+            self.node._log_event("SS_SESSION_START", f"n_trials={self._session_trials}")
         self._begin_next_trial()
+
+    def discard_current_trial(self) -> str:
+        """진행 중인 trial 을 버리고 WAIT_RETURN 으로 간다. 스케줄은 소비하지 않는다.
+
+        용도 두 가지:
+          - 휴식·배터리 교체 직후 첫 trial 을 측정에 쓰지 않는다 (프로토콜 §7.1)
+          - 측정 중 이상을 발견했을 때 그 trial 만 버린다
+        `[s]`(abort) 는 세션을 IDLE 로 되돌리므로 이 용도로 쓸 수 없다 (재개 시 위치는
+        보존되지만 세션 상태가 흔들린다). 그래서 별도 경로를 둔다.
+        """
+        if self._state not in (SS_STANDSTILL, SS_DECIDE, SS_FORWARD, SS_MEASURE):
+            return f"버릴 trial 이 없다 (state={self._state})"
+        prev_state = self._state
+        self._cancel_timers()
+        try:
+            self.node._stop_twist()
+        except Exception as e:
+            self.node.get_logger().debug(f"discard: stop_twist 실패: {e}")
+        try:
+            self.node.marker_tracker.stop_collecting()
+        except Exception as e:
+            self.node.get_logger().debug(f"discard: stop_collecting 실패: {e}")
+        # 수집한 프레임은 남긴다 (검출률 진단 자료)
+        try:
+            self.node.marker_tracker.flush_frame_log(
+                self.node._marker_frames_csv, append=True)
+        except Exception as e:
+            self.node.get_logger().debug(f"discard: flush_frame_log 실패: {e}")
+
+        # buffer 에는 넣지 않는다. stats 에는 조건 라벨과 함께 1행 남겨 폐기를 셀 수 있게 한다.
+        try:
+            self.node._episode_step = 1
+            roll = float(self._prev_raw_obs[0]) if self._prev_raw_obs is not None else NAN
+            pitch = float(self._prev_raw_obs[1]) if self._prev_raw_obs is not None else NAN
+            self.node._write_stats(
+                reason=f"user_discard_{prev_state}", ep_reward=0.0,
+                d_mean=NAN, d_max=NAN,
+                trial_uid=self.node._trial_uid, condition=self._condition,
+                block_idx=self._block_idx, warmup=self._is_warmup,
+                roll_deg=roll, pitch_deg=pitch,
+                ref_refreshed=self._ref_refreshed,
+                ref_n_frames=self._ref_n_frames,
+                **self._stats_metric_kwargs())
+        except Exception as e:
+            self.node.get_logger().error(f"stats write (discard) 실패: {e}")
+
+        self.node._log_event("SS_TRIAL_DISCARD",
+            f"trial={self._trial_idx} uid={self.node._trial_uid} "
+            f"cond={self._condition or '-'} state={prev_state}")
+        self.node.get_logger().warn(
+            f"[STATIONARY] trial #{self._trial_idx} 폐기 (조건 {self._condition or '-'} "
+            f"유지, 스케줄 미소비) — 복귀 후 [f] 로 같은 조건 재시행")
+        self._to_wait_return()
+        return f"trial {self._trial_idx} 폐기 (스케줄 {self._sched_pos} 유지)"
 
     def on_service_call(self) -> str:
         """start_session 서비스가 IDLE 이 아닌 state 에서 호출됐을 때:
@@ -160,9 +292,15 @@ class StationarySession:
         # stats CSV row 기록 (user_abort 로 표시, reward/d_lat 은 NaN 대신 0)
         try:
             self.node._episode_step = 1
+            # 조건 라벨을 같이 남긴다 — 없으면 조건별 성공률 집계에서 이 행의 출처를 알 수 없다
             self.node._write_stats(
                 reason=f"user_abort_{prev_state}",
-                ep_reward=0.0, d_mean=0.0, d_max=0.0)
+                ep_reward=0.0, d_mean=0.0, d_max=0.0,
+                trial_uid=self.node._trial_uid, condition=self._condition,
+                block_idx=self._block_idx, warmup=self._is_warmup,
+                ref_refreshed=self._ref_refreshed,
+                ref_n_frames=self._ref_n_frames,
+                **self._stats_metric_kwargs())
         except Exception as e:
             self.node.get_logger().error(f"stats write (abort) 실패: {e}")
 
@@ -314,31 +452,212 @@ class StationarySession:
                     f"({ox0:+.3f}, {oy0:+.3f}, {m0:.2f}kg)")
         self._state = SS_WAIT_RETURN
 
+    # ═══════════════════════════════════════════
+    # 세션 진행 상태 저장/복원 (노드 재시작 대비)
+    # ═══════════════════════════════════════════
+
+    def _session_state_path(self) -> str:
+        base = os.path.expanduser(str(self.node._p("results_dir")))
+        return os.path.join(base, "stationary_session_state.json")
+
+    def save_session_state(self, done: bool = False) -> None:
+        """스케줄 위치를 파일에 남긴다. 노드가 죽어도 이어서 갈 수 있게.
+
+        checkpoint 에 얹지 않는 이유 — 평가 모드는 meta/buffer 를 저장·복원하지 않고
+        (`_load_checkpoint` 의 `is_eval` 분기), checkpoint 는 5 trial 마다만 쓴다.
+        스케줄 위치는 **매 trial** 최신이어야 하므로 작은 JSON 을 따로 쓴다.
+        """
+        try:
+            data = {
+                "schedule": str(self.node._p("ss_eval_schedule")).strip(),
+                "sched_pos": int(self._sched_pos),
+                "trial_idx": int(self._trial_idx),
+                "trial_uid": int(self.node._trial_uid),
+                "session_trials": int(self._session_trials),
+                "warmup_trials": int(self.node._p("ss_warmup_trials")),
+                "done": bool(done),
+                "updated_at": time.time(),
+                "process_ts": getattr(self.node, "_ts", ""),
+            }
+            path = self._session_state_path()
+            tmp = path + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(data, f, indent=2)
+            os.replace(tmp, path)   # 쓰는 중에 죽어도 반쪽 파일이 남지 않게
+        except Exception as e:
+            self.node.get_logger().warn(f"세션 상태 저장 실패: {e}")
+
+    def load_session_state(self) -> None:
+        """노드 기동 시 호출. 끝나지 않은 세션이 있으면 위치를 복원한다.
+
+        복원해도 곧바로 진행하지 않는다 — state 는 SS_IDLE 이고, 사용자가 [f] 를 누르면
+        `start_session` 의 재개 경로로 들어간다. 스케줄 문자열이 다르면 위치가 의미 없으므로
+        복원하지 않는다.
+        """
+        path = self._session_state_path()
+        if not os.path.exists(path):
+            return
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except Exception as e:
+            self.node.get_logger().warn(f"세션 상태 읽기 실패: {e}")
+            return
+        if data.get("done"):
+            return
+        cur_sched = str(self.node._p("ss_eval_schedule")).strip()
+        if str(data.get("schedule", "")) != cur_sched:
+            self.node.get_logger().warn(
+                "이전 세션 상태가 있지만 ss_eval_schedule 이 다르다 — 위치를 복원하지 않는다. "
+                f"(파일 {len(str(data.get('schedule','')).split(','))}칸 vs "
+                f"현재 {len(cur_sched.split(',')) if cur_sched else 0}칸)")
+            return
+        pos = int(data.get("sched_pos", 0))
+        idx = int(data.get("trial_idx", 0))
+        if pos <= 0 and idx <= 0:
+            return
+        self._sched_pos = pos
+        self._trial_idx = idx
+        self._session_trials = int(data.get("session_trials", 0)) or self._session_trials
+        # trial_uid 는 프로세스 밖에서도 이어져야 한다 — 세 로그의 조인 키이고,
+        # 재기동하면 CSV 파일이 새로 생기므로 번호가 겹치면 파일 간 조인이 깨진다.
+        self.node._trial_uid = max(int(self.node._trial_uid),
+                                   int(data.get("trial_uid", 0)))
+        age_h = (time.time() - float(data.get("updated_at", 0))) / 3600.0
+        n_sched = len(cur_sched.split(",")) if cur_sched else 0
+        msg = (f"이전 세션 진행 상태 복원 — 다음 trial #{idx + 1}, "
+               f"스케줄 {pos}/{n_sched}, uid {self.node._trial_uid} "
+               f"(기록 {age_h:.1f}시간 전)")
+        self.node.get_logger().warn(f"[STATIONARY] {msg}")
+        print(f"\n  >>> [STATIONARY] {msg}\n"
+              f"      [f] = 이어서 진행 / [n] 두 번 = 처음부터 새 세션\n")
+        if age_h > 12.0:
+            self.node.get_logger().warn(
+                "12시간 넘은 기록이다 — 다른 날 세션이면 [n] 두 번으로 새로 시작할 것")
+
+    def _schedule(self) -> list:
+        """ss_eval_schedule 파싱. 빈 리스트면 스케줄 미사용."""
+        raw = str(self.node._p("ss_eval_schedule")).strip()
+        if not raw:
+            return []
+        return [t.strip().upper() for t in raw.split(",") if t.strip()]
+
+    def _condition_for_trial(self) -> str:
+        """이 trial 의 조건 라벨. "" 면 조건 모드 off (= 기존 동작, 항상 정책 사용).
+
+        warm-up trial 은 스케줄을 소비하지 않고 **A→B→C 를 순환**한다.
+        예전에는 A 로 고정했는데, 그러면 warm-up 동안 설정이 한 번도 바뀌지 않아
+        정작 점검해야 할 것들이 하나도 돌아가지 않았다 — 조건 전환·전환 후 정착 대기·
+        C 의 정책 호출·CSV 의 condition 컬럼. warm-up 은 분석에서 빠지므로(warmup=1)
+        여기서 조건이 바뀌어도 결과에는 영향이 없고, 신규 코드 점검 기회만 생긴다.
+        """
+        sched = self._schedule()
+        fixed = str(self.node._p("ss_eval_condition")).strip().upper()
+        if not sched and not fixed:
+            return ""          # 조건 모드 off — warm-up 도 라벨 없이 기존 동작
+        if self._is_warmup:
+            if sched:
+                return ("A", "B", "C")[(self._trial_idx - 1) % 3]
+            return fixed       # 고정 조건 모드에서는 그 조건으로 warm-up
+        if sched:
+            return sched[self._sched_pos % len(sched)]
+        return fixed
+
+    def _condition_offsets(self, cond: str):
+        """조건별 trial 시작 보정값 (offset_x, offset_y, mass).
+
+        A/B 는 고정값을 그대로 쓰고 정책을 호출하지 않는다.
+        C 는 init_offset_x/y + payload_mass 에서 출발해 정책이 delta 를 얹는다
+        (06-12 평가의 C 설정과 동일).
+        """
+        if cond == "A":
+            v = list(self.node._p("ss_eval_offsets_a"))
+        elif cond == "B":
+            v = list(self.node._p("ss_eval_offsets_b"))
+        else:
+            v = [float(self.node._p("init_offset_x")),
+                 float(self.node._p("init_offset_y")),
+                 float(self.node._p("payload_mass"))]
+        if len(v) != 3:
+            self.node.get_logger().error(
+                f"조건 {cond} 의 offsets 길이가 3이 아님: {v} — init 값으로 대체")
+            v = [float(self.node._p("init_offset_x")),
+                 float(self.node._p("init_offset_y")),
+                 float(self.node._p("payload_mass"))]
+        return float(v[0]), float(v[1]), float(v[2])
+
     def _begin_next_trial(self) -> None:
         """다음 trial 진입. standstill 수집 시작."""
         if self._trial_idx >= self._session_trials:
             self._finish_session()
             return
 
+        # 스케줄을 다 소비했으면 종료한다. ss_n_trials 는 폐기 trial 재시행 여유를 두고
+        # 넉넉히 잡으므로, 조건 모드에서는 스케줄 길이가 실제 종료 조건이다.
+        sched = self._schedule()
+        n_warm = int(self.node._p("ss_warmup_trials"))
+        if sched and self._trial_idx >= n_warm and self._sched_pos >= len(sched):
+            self.node.get_logger().info(
+                f"[STATIONARY] 스케줄 {len(sched)}칸 모두 소비 — 세션 종료")
+            self._finish_session()
+            return
+
         self._trial_idx += 1
+        self.node._trial_uid += 1
         self._trial_start_time = time.time()
         self._standstill_buf = []
+        # 재고정 결과는 trial 마다 새로 채운다 (전 trial 값이 stats 에 새지 않게)
+        self._ref_refreshed = False
+        self._ref_n_frames = -1
+        self._fwd_metrics = None
+
+        # ── 이 trial 의 조건 결정 ──
+        self._is_warmup = self._trial_idx <= int(self.node._p("ss_warmup_trials"))
+        self._condition = self._condition_for_trial()
+        self._block_idx = (self._sched_pos // 3 + 1) if (
+            self._condition and not self._is_warmup and self._schedule()) else -1
 
         # trial 간 offset reset (one-shot bandit)
-        # ss_reset_offset_each_trial=true 면 매 trial 시작 시 init 값으로 복귀.
+        # ss_reset_offset_each_trial=true 면 매 trial 시작 시 목표값으로 복귀.
         # false 면 contextual bandit (이전 trial 의 누적 offset 을 그대로 context 로 사용).
         if bool(self.node._p("ss_reset_offset_each_trial")):
-            ox0 = float(self.node._p("init_offset_x"))
-            oy0 = float(self.node._p("init_offset_y"))
-            m0 = float(self.node._p("payload_mass"))
+            if self._condition:
+                ox0, oy0, m0 = self._condition_offsets(self._condition)
+            else:
+                ox0 = float(self.node._p("init_offset_x"))
+                oy0 = float(self.node._p("init_offset_y"))
+                m0 = float(self.node._p("payload_mass"))
             cur = (self.node._offset_x, self.node._offset_y, self.node._payload_mass)
-            if cur != (ox0, oy0, m0):
+
+            # 아래 두 경우엔 값이 같아 보여도 무조건 전송한다:
+            #   1. 프로세스 시작 후 첫 전송 — 노드의 믿음과 로봇의 실제 상태가 다를 수 있다
+            #   2. 조건 모드 — 조건에 따라 apply 가 걸리고 안 걸리고 하면 정착 대기가
+            #      trial 마다 달라져 조건 간 비교가 깨진다. 항상 걸고 항상 기다린다
+            force = (not self._offsets_pushed) or bool(self._condition)
+            if force or cur != (ox0, oy0, m0):
                 self.node._offset_x = ox0
                 self.node._offset_y = oy0
                 self.node._payload_mass = m0
-                self.node._apply_offset(ox0, oy0, m0)
+                ok = self.node._apply_offset(ox0, oy0, m0)
+                self._offsets_pushed = True
                 self.node.get_logger().info(
-                    f"  offset reset → ({ox0:+.3f}, {oy0:+.3f}), mass={m0:.2f}kg")
+                    f"  offset {'설정' if self._condition else 'reset'} → "
+                    f"({ox0:+.3f}, {oy0:+.3f}), mass={m0:.2f}kg"
+                    f"{'' if ok else '  [set_param 실패]'}")
+                if not ok:
+                    self.node.get_logger().error(
+                        "trial 시작 offset 전송 실패 — trial 폐기, WAIT_RETURN 복귀")
+                    self.node._log_event("SS_SETPARAM_FAIL_START",
+                        f"trial={self._trial_idx} uid={self.node._trial_uid}")
+                    self._to_wait_return()
+                    return
+
+                # 보정값이 바뀌면 자세가 다시 균형을 잡는 데 시간이 걸린다.
+                # 그 전에 측정하면 이전 설정의 자세를 재게 된다.
+                settle = float(self.node._p("ss_pre_standstill_settle_sec"))
+                if settle > 0.0:
+                    self.node.get_logger().info(f"  자세 정착 대기 {settle:.1f}s")
+                    time.sleep(settle)
 
         # fall 시 revert 할 offset snapshot. reset 이후에 찍어야 fall 복구가 init 값으로 돌아간다
         self._pre_trial_offset = (self.node._offset_x,
@@ -350,16 +669,29 @@ class StationarySession:
             return  # SS_EMERGENCY 로 전환됨
 
         # marker tracker reset + init phase 로 기준선 수집
-        self.node.marker_tracker.reset_for_new_episode(episode_id=self._trial_idx)
+        self.node.marker_tracker.reset_for_new_episode(episode_id=self.node._trial_uid)
         self.node.marker_tracker.start_collecting("init")
 
         duration = float(self.node._p("ss_standstill_duration_sec"))
         self._state = SS_STANDSTILL
+        tag = ""
+        if self._condition:
+            tag = f" [조건 {self._condition}"
+            if self._is_warmup:
+                tag += " warm-up"
+            if self._block_idx > 0:
+                tag += f" block {self._block_idx}"
+            tag += "]"
         self.node.get_logger().info(
-            f"\n>>> [STATIONARY] Trial #{self._trial_idx}/{self._session_trials} — "
+            f"\n>>> [STATIONARY] Trial #{self._trial_idx}/{self._session_trials}"
+            f"(uid {self.node._trial_uid}){tag} — "
             f"standstill {duration}s (obs 평균 + 마커 기준선 수집)")
         self.node._log_event("SS_TRIAL_START",
-            f"trial={self._trial_idx}/{self._session_trials}")
+            f"trial={self._trial_idx}/{self._session_trials} "
+            f"uid={self.node._trial_uid} cond={self._condition or '-'} "
+            f"block={self._block_idx} warmup={int(self._is_warmup)}")
+        # 노드가 이 trial 도중에 죽어도 여기까지의 위치는 남는다
+        self.save_session_state()
 
         # obs 평균은 4Hz 로 수집
         sample_period = 1.0 / float(self.node._p("ss_standstill_sample_hz"))
@@ -389,13 +721,27 @@ class StationarySession:
             self.node.destroy_timer(self._standstill_timer)
             self._standstill_timer = None
 
-        # 마커 기준선 확정
-        ok = self.node.marker_tracker.finalize_reference_line()
-        if not ok:
+        # 여기서 기준선을 확정하지 않는다.
+        #
+        # 예전에는 이 정지 구간 수집분으로 기준선을 고정했고, walk 진입 후 재고정 단계는
+        # 나중에 덧붙여진 것이다(걷기 시작 직후 false d_lat_limit 이 40% 나서). 그 결과
+        # 기준선이 trial 당 두 번 정해지고, 재고정이 실패하면 조용히 정지 시점 기준선이
+        # 쓰였다 — 어느 쪽을 썼는지 로그에도 없었다(06-12 재고정 실패율 65%).
+        #
+        # 기준선은 "출발 직전 자세에서 그은 직진선" 이어야 의미가 있다. 정지 시점은 아직
+        # 미세조정 적용 전이고 walk 진입 전이라(그 사이 몸통이 1.5~4.8cm 움직인다) 그 조건을
+        # 만족하지 못한다. 그래서 확정은 walk 진입·정착 후 한 번만 한다
+        # (`_refresh_reference_line`). 두 번 정할 여지를 구조적으로 없애는 게 목적이다.
+        #
+        # 다만 마커가 아예 안 보이는데 걷기 시작하는 건 막아야 하므로, 수집된 검출 수로
+        # 가시성만 확인한다(임계 3 = 예전 finalize 최소 조건과 동일 — 폐기 판정을 그대로 유지).
+        n_init = self.node.marker_tracker.get_reference_init_frames()
+        self.node.marker_tracker.stop_collecting()
+        if n_init < 3:
             self.node.get_logger().error(
-                "기준선 설정 실패 — trial 취소, WAIT_RETURN 으로 복귀")
+                f"정지 구간 마커 검출 부족 ({n_init}/3) — trial 취소, WAIT_RETURN 으로 복귀")
             self.node._log_event("SS_REF_FAIL",
-                f"trial={self._trial_idx}")
+                f"trial={self._trial_idx} n_init={n_init}")
             self._to_wait_return()
             return
 
@@ -422,8 +768,16 @@ class StationarySession:
         self._do_decide()
 
     def _do_decide(self) -> None:
-        """Action 선택 + 적용 (순간 상태)."""
-        action = self.node._select_action(self._prev_obs)
+        """Action 선택 + 적용 (순간 상태).
+
+        조건 A/B 는 고정 보정값으로 평가하는 조건이라 정책을 호출하지 않는다 (action=0).
+        _apply_action(0) 은 값이 그대로라도 한 번 더 전송해, set_param 경로가 살아 있는지
+        확인하는 절차를 조건마다 동일하게 유지한다.
+        """
+        if self._condition in ("A", "B"):
+            action = np.zeros(ACTION_DIM, dtype=np.float32)
+        else:
+            action = self.node._select_action(self._prev_obs)
         self._prev_action = action.astype(np.float32)
         applied = self.node._apply_action(action)
         if not applied:
@@ -459,6 +813,106 @@ class StationarySession:
 
         self._begin_forward()
 
+    def _refresh_reference_line(self) -> bool:
+        """walk 진입·정착 후 d_lateral 기준선을 확정한다. 전진해도 되면 True.
+
+        **이 trial 의 유일한 기준선이다** (정지 구간에서는 확정하지 않는다).
+        검출 프레임이 `ss_ref_refresh_min_frames` 개 모이면 즉시 finalize 하고,
+        `ss_ref_refresh_sec` (= 최대 대기) 안에 못 모으면 폐기한다
+        (`ss_ref_discard_on_low` = false 면 진행하지만 기준선이 없으므로 그 trial 은
+        d_lateral 을 못 낸다 — 그 조합은 쓰지 않는 게 맞다).
+        """
+        tracker = self.node.marker_tracker
+        refresh_sec = float(self.node._p("ss_ref_refresh_sec"))
+        if refresh_sec <= 0:
+            # 유일한 기준선이므로 끌 수 없다. 세션 시작 때 걸러지지만 파라미터는 런타임에
+            # 바뀔 수 있어(_p 는 매번 live 조회) 여기서도 막는다.
+            self.node.get_logger().error(
+                "ss_ref_refresh_sec <= 0 — 기준선을 정할 단계가 없다. trial 폐기. "
+                "정지 구간 기준선은 폐지됐으므로 이 값은 반드시 양수여야 한다")
+            self.node._log_event("SS_REF_CONFIG_BAD",
+                f"trial={self._trial_idx} refresh_sec={refresh_sec}")
+            self._to_wait_return()
+            return False
+
+        # walk 진입 직후에는 stand→walk 전이가 남아 있다. 그 상태로 기준선을 잡으면
+        # 전이 중 자세가 기준선에 섞이므로 먼저 가라앉기를 기다린다.
+        #   주의: walk 모드는 제자리에서도 계속 흔들리므로 "조용해지는" 시점은 없다.
+        #   여기서 기다리는 대상은 전이 과도분이고, 남는 sway 는 프레임을 충분히 모아
+        #   평균으로 지운다(min_frames — 프로토콜 §6.1).
+        walk_settle = float(self.node._p("ss_walk_settle_sec"))
+        if walk_settle > 0.0:
+            self.node.get_logger().info(f"  walk 정착 대기 {walk_settle:.1f}s")
+            time.sleep(walk_settle)
+            if self._state != SS_DECIDE:
+                self.node.get_logger().warn(
+                    f"walk 정착 대기 중 state={self._state} (abort 추정) — 전진 취소")
+                return False
+            if self._check_safety():
+                return False  # fall → SS_EMERGENCY 로 전환됨
+
+        min_n = int(self.node._p("ss_ref_refresh_min_frames"))
+        tracker.start_collecting("init")
+        deadline = time.time() + refresh_sec
+        n = 0
+        while time.time() < deadline:
+            # abort 가 이 대기 중에 들어오면 state 가 IDLE 로 바뀐다. 그대로 전진하면
+            # abort 가 무력화되므로 여기서 빠져나간다 (state 전환은 abort 가 이미 했다).
+            if self._state != SS_DECIDE:
+                self.node.get_logger().warn(
+                    f"ref 재고정 대기 중 state={self._state} (abort 추정) — 전진 취소")
+                return False
+            n = tracker.get_reference_init_frames()
+            if n >= min_n:
+                break
+            time.sleep(0.05)
+        n = max(n, tracker.get_reference_init_frames())
+        self._ref_n_frames = n
+
+        if n < min_n and bool(self.node._p("ss_ref_discard_on_low")):
+            # 조용히 진행하지 않는다. 수집 상태를 반드시 끄고(안 끄면 다음 phase 프레임이
+            # init 으로 섞인다) trial 을 폐기한다. 조건 모드에서는 스케줄을 소비하지 않으므로
+            # 같은 조건이 그 블록 안에서 재시행된다.
+            try:
+                tracker.stop_collecting()
+            except Exception as e:
+                self.node.get_logger().debug(f"ref low: stop_collecting 실패: {e}")
+            self.node.get_logger().error(
+                f"ref 재고정 표본 부족 ({n}/{min_n} 프레임, {refresh_sec:.1f}s 대기) "
+                f"— trial 폐기, WAIT_RETURN 복귀")
+            self.node._log_event("SS_REF_REFRESH_LOW",
+                f"trial={self._trial_idx} uid={self.node._trial_uid} "
+                f"n={n} min={min_n}")
+            # 모아둔 프레임은 남긴다 — 폐기 사유가 곧 마커 검출률 문제라 진단 자료가 된다
+            try:
+                tracker.flush_frame_log(self.node._marker_frames_csv, append=True)
+            except Exception as e:
+                self.node.get_logger().debug(f"ref low: flush_frame_log 실패: {e}")
+            self._to_wait_return()
+            return False
+
+        ok = bool(tracker.finalize_reference_line())
+        self._ref_refreshed = ok
+        self.node._log_event("SS_REF_REFRESH",
+            f"trial={self._trial_idx} uid={self.node._trial_uid} "
+            f"n={n} min={min_n} refreshed={int(ok)}")
+        if ok:
+            self.node.get_logger().info(f"  기준선 확정 — n={n} 프레임")
+            return True
+
+        # 실패 = 수치 문제(3프레임 미만·heading 0), 또는 discard_on_low=false 로 표본 부족을
+        # 통과시킨 경우. 정지 구간 기준선을 폐지했으므로 대체할 기준선이 없다 → 폐기한다.
+        self.node.get_logger().error(
+            f"기준선 확정 실패 (n={n}) — 대체 기준선이 없다. trial 폐기, WAIT_RETURN 복귀")
+        self.node._log_event("SS_REF_FAIL",
+            f"trial={self._trial_idx} uid={self.node._trial_uid} n={n} stage=refresh")
+        try:
+            tracker.flush_frame_log(self.node._marker_frames_csv, append=True)
+        except Exception as e:
+            self.node.get_logger().debug(f"ref fail: flush_frame_log 실패: {e}")
+        self._to_wait_return()
+        return False
+
     def _begin_forward(self) -> None:
         # [s] abort 가 DECIDE 체인(sleep ~3s) 도중에 들어오면 state 는 이미
         # SS_IDLE 이다. 그대로 전진하면 abort 가 무력화되므로 막는다.
@@ -476,14 +930,13 @@ class StationarySession:
         # 2. Ref 재고정. standstill 종료부터 walk 진입 사이의 자세 변화 때문에
         #    d_lat 가 이미 0 이 아닌 채로 forward 가 시작되면 첫 poll 에서 false
         #    d_lat_limit 이 걸린다. 이를 막기 위함.
-        refresh_sec = float(self.node._p("ss_ref_refresh_sec"))
-        if refresh_sec > 0:
-            self.node.marker_tracker.start_collecting("init")
-            time.sleep(refresh_sec)
-            ok = self.node.marker_tracker.finalize_reference_line()
-            if not ok:
-                self.node.get_logger().warn(
-                    "ref 재고정 실패 — standstill 시점 ref 유지")
+        #
+        #    고정 sleep(1.0s) 이던 시절엔 마커 검출률이 22~35% 뿐이라 finalize 최소 조건인
+        #    3프레임을 못 채워 65% 가 실패했고, 실패해도 경고만 찍고 전진했다. 그러면
+        #    d_lateral 기준선이 trial 마다 재고정본/standstill 본으로 갈렸고(차이 1.5~4.8cm)
+        #    어느 쪽을 썼는지 로그에도 없었다. 그래서 "검출 수 기준 대기 + 미달 시 폐기" 로 바꾼다.
+        if not self._refresh_reference_line():
+            return  # 표본 미달 → trial 폐기 (WAIT_RETURN 으로 이미 전환됨)
 
         # 3. 재고정된 ref 기준으로 fwd_now 를 스냅샷
         fwd_now = self.node.marker_tracker.get_current_forward_dist()
@@ -701,9 +1154,20 @@ class StationarySession:
         # training_stats row
         try:
             self.node._episode_step = 1
+            # 조기종료 trial 도 조건 라벨을 남긴다. 프로토콜 §6 이 d_lat 한계 조기종료를
+            # "폐기 금지, 조건 실패로 집계" 로 사전확정했으므로 조건별 성공률을 stats CSV
+            # 만으로 계산할 수 있어야 한다.
+            roll = float(self._prev_raw_obs[0]) if self._prev_raw_obs is not None else NAN
+            pitch = float(self._prev_raw_obs[1]) if self._prev_raw_obs is not None else NAN
             self.node._write_stats(
                 reason=reason, ep_reward=reward,
-                d_mean=d_lat_for_reward, d_max=d_lat_for_reward)
+                d_mean=d_lat_for_reward, d_max=d_lat_for_reward,
+                trial_uid=self.node._trial_uid, condition=self._condition,
+                block_idx=self._block_idx, warmup=self._is_warmup,
+                roll_deg=roll, pitch_deg=pitch,
+                ref_refreshed=self._ref_refreshed,
+                ref_n_frames=self._ref_n_frames,
+                **self._stats_metric_kwargs())
         except Exception as e:
             self.node.get_logger().error(f"stats write (abort) 실패: {e}")
 
@@ -740,9 +1204,12 @@ class StationarySession:
         # 정지 settle (0.5s). d_lateral 측정 안정화용
         time.sleep(float(self.node._p("ss_post_forward_settle_sec")))
 
-        # 전진 중 모은 프레임 통계 추출
-        d_lat_mean, d_lat_rms, fwd_mean, dist_mean, n_used = \
-            self.node.marker_tracker.get_forward_phase_stats()
+        # 전진 중 모은 프레임 지표 추출 (평균/RMS 외에 치우침·드리프트·종점도 함께)
+        met = self.node.marker_tracker.get_forward_phase_metrics()
+        self._fwd_metrics = met
+        n_used = int(met["n_used"])
+        d_lat_mean, d_lat_rms = met["mean_abs"], met["rms"]
+        fwd_mean, dist_mean = met["fwd_mean"], met["dist_mean"]
 
         if n_used < int(self.node._p("ss_min_frames_forward")):
             self.node.get_logger().error(
@@ -755,6 +1222,11 @@ class StationarySession:
             f"  전진 종료 — traveled={traveled:.2f}m, n_frames={n_used}, "
             f"d_lat_rms={d_lat_rms*100:.1f}cm, d_lat_mean={d_lat_mean*100:.1f}cm, "
             f"fwd_avg={fwd_mean:+.2f}m, dist_avg={dist_mean:.2f}m")
+        # 평균만 보면 "치우쳤다" 와 "흔들렸다" 가 구분되지 않아 함께 찍는다
+        self.node.get_logger().info(
+            f"    치우침={met['bias']*100:+.1f}cm  잔차sd={met['resid_sd']*100:.1f}cm  "
+            f"최대={met['max_abs']*100:.1f}cm  드리프트={met['drift_cm_per_m']:+.2f}cm/m  "
+            f"종점={met['d_lat_end']*100:+.1f}cm  구간={met['span_m']:.2f}m")
 
         self._state = SS_MEASURE
         self._do_measure(d_lat_mean, d_lat_rms, traveled, n_used,
@@ -781,7 +1253,7 @@ class StationarySession:
         # Step-level raw log
         try:
             self.node._step_logger.push(
-                ep_id=self._trial_idx,
+                ep_id=self.node._trial_uid,
                 step_idx=1,
                 prev_obs=self._prev_raw_obs,
                 action=a,
@@ -827,11 +1299,25 @@ class StationarySession:
         try:
             # bandit: ep_steps=1, ep_reward=trial reward, d_lat_mean/max 는 전진 중 프레임의 평균/RMS
             self.node._episode_step = 1
+            roll = float(self._prev_raw_obs[0]) if self._prev_raw_obs is not None else NAN
+            pitch = float(self._prev_raw_obs[1]) if self._prev_raw_obs is not None else NAN
             self.node._write_stats(
                 reason="success", ep_reward=reward,
-                d_mean=d_lat_mean, d_max=d_lat_rms)
+                d_mean=d_lat_mean, d_max=d_lat_rms,
+                trial_uid=self.node._trial_uid, condition=self._condition,
+                block_idx=self._block_idx, warmup=self._is_warmup,
+                roll_deg=roll, pitch_deg=pitch,
+                ref_refreshed=self._ref_refreshed,
+                ref_n_frames=self._ref_n_frames,
+                **self._stats_metric_kwargs())
         except Exception as e:
             self.node.get_logger().error(f"stats write 실패: {e}")
+
+        # 측정이 성공한 trial 만 스케줄을 소비한다. 폐기(marker_lost/ref_fail)된 trial 은
+        # 같은 조건을 그 블록 안에서 다시 시행해야 블록 균형이 유지된다.
+        if self._condition and not self._is_warmup and self._schedule():
+            self._sched_pos += 1
+            self.save_session_state()
 
         # Checkpoint (옵션)
         self._maybe_checkpoint()
@@ -842,6 +1328,19 @@ class StationarySession:
             f"\n  === Trial #{self._trial_idx} 완료. "
             f"로봇을 초기 위치로 복귀시킨 뒤 /payload_rl/start_session 재호출 "
             f"(또는 [f] / Enter) ===\n")
+
+    def _stats_metric_kwargs(self) -> dict:
+        """stats CSV 의 확장 지표 컬럼. 측정 전 폐기 trial 은 전부 NaN 으로 남는다."""
+        m = self._fwd_metrics or {}
+        return {
+            "d_lat_rms": m.get("rms", NAN),
+            "d_lat_max_abs": m.get("max_abs", NAN),
+            "d_lat_bias": m.get("bias", NAN),
+            "d_lat_resid_sd": m.get("resid_sd", NAN),
+            "drift_cm_per_m": m.get("drift_cm_per_m", NAN),
+            "d_lat_end": m.get("d_lat_end", NAN),
+            "span_m": m.get("span_m", NAN),
+        }
 
     def _maybe_checkpoint(self) -> None:
         save_every = int(self.node._p("ss_checkpoint_every_trials"))
@@ -858,6 +1357,8 @@ class StationarySession:
             f"{elapsed/60:.1f}분, buffer={len(self.node.buffer)}")
         self.node._log_event("SS_SESSION_END",
             f"n_trials={self._session_trials} elapsed={elapsed:.0f}")
+        # done 표시 — 다음 기동이 끝난 세션을 재개하지 않게
+        self.save_session_state(done=True)
         try:
             self.node._save_checkpoint()
         except Exception as e:

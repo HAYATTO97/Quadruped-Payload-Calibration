@@ -39,9 +39,18 @@ sac_calibrator:
     # standstill이 끝나고 walk_mode로 들어가는 사이 ~2s 동안 로봇 자세가 바뀐다
     #   (offset apply + stand→walk). 이때 ref p0/h0 가 실제 위치와 어긋나면서
     #   forward 첫 poll에서 d_lat>0.5m로 잘못 종료되는 사례가 ~40% 나왔다.
-    #   그래서 _begin_forward 에서 walk_mode 진입 후 0.5s 더 마커를 수집해 ref를 다시 고정한다.
-    #   이후 0.5→1.0으로 늘렸다: α가 낮아지며 policy가 결정적이 되면 정렬 시간이 부족하다는 가설에 따라 안전 마진을 2배로.
-    ss_ref_refresh_sec: 1.0
+    #   그래서 기준선은 walk 모드 진입·정착 후에 딱 한 번 정한다.
+    # 정지 구간(standstill) 기준선 확정은 폐지했다.
+    #   예전에는 정지 4초 수집분으로 먼저 고정하고 walk 진입 후 다시 고정했는데,
+    #   재고정이 65% 실패하면 조용히 정지 시점 기준선이 쓰였다(차이 1.5~4.8cm — 비교하려는
+    #   조건 차이보다 크고, 어느 쪽을 썼는지 로그에도 없었다). 정지 시점은 미세조정 적용 전이고
+    #   walk 진입 전이라 "출발 직전 직진선" 도 아니다. 그래서 확정 지점을 하나로 줄였다.
+    #   정지 구간에서는 마커 가시성만 확인한다(검출 3장 미만이면 trial 폐기).
+    ss_walk_settle_sec: 1.0              # walk 진입 후 기준선 잡기 전 대기 (전이 과도분 감쇠). 임시값 — 실측 필요
+    # ss_ref_refresh_sec 은 고정 sleep 이 아니라 최대 대기(timeout)다. 0 이하는 거부된다.
+    ss_ref_refresh_sec: 4.0              # 기준선 수집 최대 대기 (s)
+    ss_ref_refresh_min_frames: 5         # 이만큼 검출되면 즉시 확정 (검출률 22~35% × 4s ≈ 8~14)
+    ss_ref_discard_on_low: true          # 미달이면 trial 폐기. false = 부족한 표본으로라도 확정 시도
 
     # ── Reward ──
     reward_alpha: 14.0                   # 10.0→14.0 (×1.4). 이동이 3m→2.5m로 줄면 d_lateral RMS가 ~0.83배, d²항이 ~0.69배로 작아지는 걸 보상. beta는 그대로 둬 α/β 비율을 올려 no-op 편향을 완화
