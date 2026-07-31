@@ -69,5 +69,22 @@ if [ "$BUILD" -eq 1 ]; then
   set +u; source /opt/ros/humble/setup.bash; set -u
   cd "$HOME/chamdog_ws"
   colcon build --packages-select payload_rl --symlink-install
+
+  # shebang 을 env 기반으로 되돌린다. **이 단계를 빼면 노드가 안 뜬다.**
+  # torch 는 ~/torch_env 에만 있는데, colcon 은 시스템 python(/usr/bin/python3)으로
+  # 돌기 때문에 setuptools 가 `#!/usr/bin/python3` 를 박아 버린다. 그러면 venv 를
+  # activate 한 셸에서 실행해도 시스템 python 이 잡혀 `PyTorch not found` 로 죽는다.
+  # `env python3` 면 PATH 를 보므로 venv 가 활성된 셸에서 venv python 이 쓰인다.
+  # (워크스페이스의 다른 패키지들은 torch 가 필요 없어 절대경로여도 무관하다.)
+  n=0
+  for f in "$HOME/chamdog_ws/install/payload_rl/lib/payload_rl/"*; do
+    [ -f "$f" ] || continue
+    if head -1 "$f" | grep -q '^#!/usr/bin/python3$'; then
+      sed -i '1s|^#!/usr/bin/python3$|#!/usr/bin/env python3|' "$f"
+      n=$((n+1))
+    fi
+  done
+  echo "shebang env 기반으로 복원: ${n}개"
   echo "빌드 완료 — calibrator 를 재시작해야 새 코드가 적용된다"
+  echo "실행 전 반드시: source ~/torch_env/bin/activate"
 fi
