@@ -29,6 +29,7 @@ Foxglove: Display frame 을 `room` 으로 두면 벽이 고정되고 로봇이 �
     ros2 service call /lidar_room/set_reference std_srvs/srv/Trigger   # 기준 재설정
 """
 import argparse
+import collections
 import json
 import math
 import os
@@ -76,6 +77,8 @@ class LidarRoomNode(Node):
         self._yaw = 0.0                # 직전 Δyaw (도)
         self._fsm_state = ""           # /payload_rl/marker_state 에서
         self._fsm_label = ""
+        self._hist = collections.deque()   # 표시용 스무딩 (t, x, y, yaw, d_lat)
+        self._last_valid = None            # (t, x, y) — 무효 상태 표시용
         self._t0 = time.time()
 
         qos = QoSProfile(reliability=ReliabilityPolicy.BEST_EFFORT,
@@ -86,6 +89,8 @@ class LidarRoomNode(Node):
                                  self._cb_fsm, 10)
 
         self.pub_pose = self.create_publisher(PoseStamped, "/lidar_room/pose", 10)
+        self.pub_pose_smooth = self.create_publisher(
+            PoseStamped, "/lidar_room/pose_smooth", 10)
         self.pub_viz = self.create_publisher(MarkerArray, "/lidar_room/walls", 5)
         self.pub_state = self.create_publisher(Float64MultiArray,
                                                "/lidar_room/state", 10)
@@ -299,12 +304,24 @@ class LidarRoomNode(Node):
         cur = {i: fits[i] for i in range(len(fits)) if fits[i] is not None}
         sol = solve_shift(cur, base) if len(cur) >= 2 else None
 
-        self._publish(t_ros, x, y, yaw_room, d_lat, valid, fits)
+        # 표시용 부드러운 값 — 최근 --smooth 초의 중앙값. 원인 진단이 가능해야
+        # 하므로 CSV/state 의 원시값은 그대로 두고 **표시 경로만** 부드럽게 한다.
+        sm = None
+        if valid:
+            self._hist.append((t_ros, x, y, yaw_room, d_lat))
+            while self._hist and t_ros - self._hist[0][0] > self.a.smooth:
+                self._hist.popleft()
+            arr = np.array([h[1:] for h in self._hist])
+            sm = np.median(arr, axis=0)
+            # yaw 는 ±180° 경계를 넘을 수 있어 최신값 기준 편차의 중앙값으로
+            sm[2] = yaw_room + float(np.median(
+                [wrap180(h[3] - yaw_room) for h in self._hist]))
+        self._publish(t_ros, x, y, yaw_room, d_lat, valid, fits, sm)
         self._log(t_ros, t_cloud, n_pts, roll, pitch, valid, x, y, d_lat,
                   sol, fits, devs, keep)
 
     # ── 발행 ────────────────────────────────────────────────
-    def _publish(self, t, x, y, yaw_room, d_lat, valid, fits):
+    def _publish(self, t, x, y, yaw_room, d_lat, valid, fits, sm=None):
         stamp = self.get_clock().now().to_msg()
         st = Float64MultiArray()
         st.data = [t, float(valid), x, y, yaw_room, d_lat] + [
@@ -312,8 +329,30 @@ class LidarRoomNode(Node):
             ((f["dist"], f["rms"], float(f["npts"])) if f else
              (float("nan"),) * 3)]
         self.pub_state.publish(st)
+
         if not valid:
+            # 값이 없다고 화면까지 멎으면 안 된다 — 마지막 유효 값이 최신인 척
+            # 남는 "조용한 동결" 이 가장 위험하다. 빨간 상태 텍스트로 덮어쓴다.
+            px, py = (self._last_valid[1], self._last_valid[2]) \
+                if self._last_valid else (0.0, 0.0)
+            ago = (t - self._last_valid[0]) if self._last_valid else float("inf")
+            bad = Marker()
+            bad.header.frame_id = "room"
+            bad.header.stamp = stamp
+            bad.ns, bad.id = "info", 0
+            bad.type, bad.action = Marker.TEXT_VIEW_FACING, Marker.ADD
+            bad.pose.position.x, bad.pose.position.y = px, py
+            bad.pose.position.z = 1.2
+            bad.scale.z = 0.22
+            bad.color.r, bad.color.a = 1.0, 1.0
+            bad.color.g = bad.color.b = 0.2
+            bad.text = (f"!! 벽 추적 실패 — 값 무효 (마지막 유효 {ago:.0f}s 전)\n"
+                        "라이다를 옮겼으면 섹터 재선정 + 기준 재설정 필요")
+            arr = MarkerArray()
+            arr.markers.append(bad)
+            self.pub_viz.publish(arr)
             return
+        self._last_valid = (t, x, y)
 
         ps = PoseStamped()
         ps.header.stamp = stamp
@@ -322,6 +361,15 @@ class LidarRoomNode(Node):
         ps.pose.orientation.z = math.sin(math.radians(yaw_room) / 2)
         ps.pose.orientation.w = math.cos(math.radians(yaw_room) / 2)
         self.pub_pose.publish(ps)
+
+        if sm is not None:
+            p2 = PoseStamped()
+            p2.header.stamp = stamp
+            p2.header.frame_id = "room"
+            p2.pose.position.x, p2.pose.position.y = float(sm[0]), float(sm[1])
+            p2.pose.orientation.z = math.sin(math.radians(float(sm[2])) / 2)
+            p2.pose.orientation.w = math.cos(math.radians(float(sm[2])) / 2)
+            self.pub_pose_smooth.publish(p2)
 
         tf = TransformStamped()
         tf.header.stamp = stamp
@@ -378,8 +426,13 @@ class LidarRoomNode(Node):
         txt.pose.position.x, txt.pose.position.y, txt.pose.position.z = x, y, 1.2
         txt.scale.z = 0.18
         txt.color.r = txt.color.g = txt.color.b = txt.color.a = 1.0
-        txt.text = (f"x {x:.3f}m  y {y:.3f}m\n"
-                    f"yaw {yaw_room:+.2f}°  d_lat {d_lat*100:+.2f}cm")
+        if sm is not None:
+            txt.text = (f"x {sm[0]:.3f}m  y {sm[1]:.3f}m\n"
+                        f"yaw {sm[2]:+.2f}°  d_lat {sm[3]*100:+.2f}cm\n"
+                        f"({self.a.smooth:.0f}s 중앙값 — 원시값은 CSV)")
+        else:
+            txt.text = (f"x {x:.3f}m  y {y:.3f}m\n"
+                        f"yaw {yaw_room:+.2f}°  d_lat {d_lat*100:+.2f}cm")
         arr.markers.append(txt)
         rb = Marker()
         rb.header.frame_id = "unilidar_lidar"
@@ -441,6 +494,8 @@ def main():
     ap.add_argument("--reacquire-after", type=int, default=10)
     ap.add_argument("--reject-deg", type=float, default=3.0)
     ap.add_argument("--grav-alpha", type=float, default=0.02, help="중력 EMA 계수")
+    ap.add_argument("--smooth", type=float, default=3.0,
+                    help="표시용 중앙값 창(초) — pose_smooth·텍스트에만 적용, 로그는 원시값")
     ap.add_argument("--auto-ref", action="store_true", default=True,
                     help="첫 유효 창에서 자동으로 기준을 잡는다")
     ap.add_argument("--topic", default="/unilidar/cloud")

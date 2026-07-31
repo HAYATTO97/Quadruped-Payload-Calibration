@@ -417,6 +417,14 @@ class SACCalibratorNode(Node):
         self.create_subscription(
             Float64MultiArray, "/lidar_room/state", self._cb_lidar_state, 10)
 
+        # ── 실측 하중(저울) 입력 — 운영자가 매 trial 전 새 터미널에서 넣는다 ──
+        # (`ros2 run payload_rl set_true_mass <kg>`). **로그/평가 전용이고 obs 에는
+        # 넣지 않는다** — 배포 시 저울이 없다는 가정과 일관성을 지키기 위해서다.
+        # 그래야 "실제 하중을 몰라도 되는 제어기" 라는 주장이 유지된다.
+        self._true_mass_kg = float("nan")
+        self.create_subscription(
+            Float32, "/payload_rl/true_mass_kg", self._true_mass_cb, 10)
+
         # ── Static TF: payload_rl_marker 를 Foxglove TF tree 에 등록 ──
         # marker frame (code 규약): +x=right, +y=up, +z=toward robot
         # world (REP-103): +x=forward, +y=left, +z=up
@@ -513,7 +521,9 @@ class SACCalibratorNode(Node):
                     # 라이다 병행 계측 (trial 종료 시점의 마지막 표본. 시계열은
                     # lidar_room CSV 를 t_ros 로 조인) — 노드 미기동이면 NaN
                     "lidar_t,lidar_valid,lidar_x,lidar_y,lidar_yaw,"
-                    "lidar_dlat,lidar_age\n")
+                    "lidar_dlat,lidar_age,"
+                    # 저울 실측 하중 (운영자 입력, 미입력이면 nan)
+                    "true_mass_kg\n")
 
         # ── Rosbag ──
         self._bag_proc = None
@@ -2265,7 +2275,14 @@ class SACCalibratorNode(Node):
                     f"{int(bool(ref_refreshed))},{ref_n_frames},"
                     f"{d_lat_rms:.4f},{d_lat_max_abs:.4f},{d_lat_bias:.4f},"
                     f"{d_lat_resid_sd:.4f},{drift_cm_per_m:.4f},"
-                    f"{d_lat_end:.4f},{span_m:.4f},{self._lidar_row()}\n")
+                    f"{d_lat_end:.4f},{span_m:.4f},{self._lidar_row()},"
+                    f"{self._true_mass_kg:.3f}\n")
+
+    def _true_mass_cb(self, msg: Float32):
+        """운영자 입력 실측 하중 캐시 (로그/평가 전용, obs 미사용)."""
+        self._true_mass_kg = float(msg.data)
+        self.get_logger().info(
+            f"[true_mass] 실측 하중 입력 = {self._true_mass_kg:.3f} kg (로그 전용)")
 
     def _cb_lidar_state(self, msg):
         self._lidar_last = (
@@ -2501,6 +2518,29 @@ class SACCalibratorNode(Node):
         except Exception:
             pass
 
+    def _lidar_ui_rows(self, tbl):
+        """라이다 방 좌표(lidar_room 노드)의 실시간 상태를 패널에 덧붙인다.
+
+        노드가 없으면 한 줄로 조용히 표시 — 마커 단독 운용을 방해하지 않는다.
+        값은 /lidar_room/state 캐시(_lidar_last)에서 읽으므로 추가 비용이 없다.
+        """
+        tbl.add_section()
+        lt = self._lidar_last
+        if lt is None:
+            tbl.add_row("라이다", "[dim]— (lidar_room 노드 미기동)[/]")
+            return
+        recv_t, d = lt
+        age = self.get_clock().now().nanoseconds * 1e-9 - recv_t
+        if age > 3.0:
+            tbl.add_row("라이다", f"[red]● 끊김[/] (마지막 수신 {age:.0f}s 전)")
+            return
+        if len(d) < 6 or d[1] < 1.0:
+            tbl.add_row("라이다", "[yellow]● 벽 추적 실패[/] (이번 창 무효)")
+            return
+        tbl.add_row("라이다", "[green]● 정상[/]")
+        tbl.add_row("  x / y", f"{d[2]:+.3f} / {d[3]:+.3f} m  (벽 수직거리)")
+        tbl.add_row("  yaw / d_lat", f"{d[4]:+.2f}°  /  {d[5]*100:+.2f} cm")
+
     def _render_idle_panel(self):
         """IDLE 상태 실시간 패널 — 전체 화면 덮어쓰기."""
         status = self.marker_tracker.get_live_status()
@@ -2564,6 +2604,8 @@ class SACCalibratorNode(Node):
                         f"[red]● 미탐지[/] (마지막 감지: {age_s})")
             tbl.add_row("", "[dim]로봇을 마커 쪽으로 돌려 카메라 시야에 두세요[/]")
 
+        self._lidar_ui_rows(tbl)
+
         tbl.add_section()
         tbl.add_row("시작 방법",
                     "[bold]ros2 service call /payload_rl/start_episode std_srvs/srv/Trigger[/]")
@@ -2613,6 +2655,8 @@ class SACCalibratorNode(Node):
             age_s = f"{age:.1f}s" if age < 1e6 else "never"
             tbl.add_row("마커", f"[red]● 미탐지[/] ({age_s})")
 
+        self._lidar_ui_rows(tbl)
+
         tbl.add_section()
         tbl.add_row("[bold yellow]전진 시작[/]",
                     "[bold]ros2 service call /payload_rl/start_episode[/] "
@@ -2637,9 +2681,15 @@ class SACCalibratorNode(Node):
         min_f = int(self._p("marker_init_min_frames"))
         status = self.marker_tracker.get_live_status()
         det = "[green]OK[/]" if status["detected"] else "[red]LOST[/]"
+        lid = ""
+        if self._lidar_last is not None:
+            recv_t, d = self._lidar_last
+            fresh = (self.get_clock().now().nanoseconds * 1e-9 - recv_t) < 3.0
+            if fresh and len(d) >= 6 and d[1] >= 1.0:
+                lid = f"  lidar d_lat {d[5]*100:+.2f}cm"
         txt = (f"  [cyan]EP_INIT[/] ep#{self._total_episodes}  "
                f"standstill {elapsed:.1f}/{duration:.1f}s  "
-               f"frames {n_collected}/{min_f}  marker {det}"
+               f"frames {n_collected}/{min_f}  marker {det}{lid}"
                f"  남은 {remaining:.1f}s")
         # 같은 줄 덮어쓰기
         sys.stdout.write("\r\033[K")
