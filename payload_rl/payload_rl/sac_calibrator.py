@@ -68,7 +68,7 @@ from sensor_msgs.msg import Imu, JointState, NavSatFix, Image, CompressedImage
 from builtin_interfaces.msg import Duration as DurationMsg
 from geometry_msgs.msg import Twist, Point, PoseStamped, TransformStamped
 from nav_msgs.msg import Odometry, Path
-from std_msgs.msg import UInt32, Float32, String
+from std_msgs.msg import UInt32, Float32, Float64MultiArray, String
 from std_srvs.srv import Trigger
 from tf2_ros import StaticTransformBroadcaster
 from visualization_msgs.msg import Marker, MarkerArray
@@ -408,6 +408,15 @@ class SACCalibratorNode(Node):
         self.pub_marker_debug_image = self.create_publisher(
             CompressedImage, "/payload_rl/marker_debug_image/compressed", 10)
 
+        # ── 라이다 방 좌표 (tools/lidar_room_node.py) 구독 — 병행 계측 ──
+        # 마지막 표본만 캐시했다가 trial 종료 시 stats CSV 에 붙인다. 노드가 안 떠
+        # 있으면 컬럼이 NaN 으로 남을 뿐 아무 것도 달라지지 않는다. 프레임 단위
+        # 시계열은 라이다 노드 자신의 CSV 에 있고(같은 호스트 = 같은 ROS 클럭),
+        # t_ros 로 marker_frames CSV 와 사후 조인한다.
+        self._lidar_last = None      # (수신 시각, [t, valid, x, y, yaw, d_lat, ...])
+        self.create_subscription(
+            Float64MultiArray, "/lidar_room/state", self._cb_lidar_state, 10)
+
         # ── Static TF: payload_rl_marker 를 Foxglove TF tree 에 등록 ──
         # marker frame (code 규약): +x=right, +y=up, +z=toward robot
         # world (REP-103): +x=forward, +y=left, +z=up
@@ -500,7 +509,11 @@ class SACCalibratorNode(Node):
                     # d_lat_max 는 정지 모드에서 RMS 다(과거 호환). 새 이름을 쓸 것:
                     #   d_lat_rms = 같은 값, d_lat_max_abs = 진짜 최댓값
                     "d_lat_rms,d_lat_max_abs,d_lat_bias,d_lat_resid_sd,"
-                    "drift_cm_per_m,d_lat_end,span_m\n")
+                    "drift_cm_per_m,d_lat_end,span_m,"
+                    # 라이다 병행 계측 (trial 종료 시점의 마지막 표본. 시계열은
+                    # lidar_room CSV 를 t_ros 로 조인) — 노드 미기동이면 NaN
+                    "lidar_t,lidar_valid,lidar_x,lidar_y,lidar_yaw,"
+                    "lidar_dlat,lidar_age\n")
 
         # ── Rosbag ──
         self._bag_proc = None
@@ -2252,7 +2265,22 @@ class SACCalibratorNode(Node):
                     f"{int(bool(ref_refreshed))},{ref_n_frames},"
                     f"{d_lat_rms:.4f},{d_lat_max_abs:.4f},{d_lat_bias:.4f},"
                     f"{d_lat_resid_sd:.4f},{drift_cm_per_m:.4f},"
-                    f"{d_lat_end:.4f},{span_m:.4f}\n")
+                    f"{d_lat_end:.4f},{span_m:.4f},{self._lidar_row()}\n")
+
+    def _cb_lidar_state(self, msg):
+        self._lidar_last = (
+            self.get_clock().now().nanoseconds * 1e-9, list(msg.data))
+
+    def _lidar_row(self) -> str:
+        """stats CSV 에 붙일 라이다 컬럼 7개. `lidar_age` 가 크면(노드 죽음/지연)
+        그 값은 trial 시점의 것이 아니므로 분석에서 걸러야 한다."""
+        if self._lidar_last is None:
+            return ",".join(["nan"] * 7)
+        recv_t, d = self._lidar_last
+        age = self.get_clock().now().nanoseconds * 1e-9 - recv_t
+        v = list(d[:6]) + [float("nan")] * max(0, 6 - len(d))
+        return (f"{v[0]:.4f},{v[1]:.0f},{v[2]:.5f},{v[3]:.5f},"
+                f"{v[4]:.4f},{v[5]:.5f},{age:.2f}")
 
     # ═══════════════════════════════════════════
     # Rosbag
