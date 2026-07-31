@@ -1,0 +1,28 @@
+# Unitree L2 LiDAR (이더넷/UDP) 파라미터 — payload_rl_project 용
+# 드라이버: ~/unilidar_sdk2/unitree_lidar_ros2 (initializeUDP 사용)
+# 네트워크: LiDAR=192.168.1.62 <-> host(this PC eno1)=192.168.1.2
+# 사용: scripts/lidar_up.sh 가 이 파일을 --params-file 로 로드함
+/**:
+  ros__parameters:
+    initialize_type: 2          # 2 = 이더넷(UDP) 모드 (1=serial). L2 는 반드시 2
+    work_mode: 0                # 0 = 일반 동작
+    use_system_timestamp: true
+    range_min: 0.0
+    range_max: 100.0
+    cloud_scan_num: 18
+
+    # 이더넷 설정 (L2 공장 기본값과 일치)
+    lidar_ip: "192.168.1.62"
+    lidar_port: 6101
+    local_ip: "192.168.1.2"
+    local_port: 6201
+
+    # 시리얼(미사용, initialize_type=2 이면 무시됨)
+    serial_port: "/dev/ttyACM0"
+    baudrate: 4000000
+
+    # ROS 토픽/프레임
+    cloud_frame: "unilidar_lidar"
+    cloud_topic: "unilidar/cloud"
+    imu_frame: "unilidar_imu"
+    imu_topic: "unilidar/imu"
