@@ -18,6 +18,15 @@ x sd 17.9cm)의 뿌리라서 구조적으로 금지한다.
   4. 벽 선택은 기준 시점 1회(--pick dense|far), 이후 거리 연속성 추적 + 재획득.
      L2 quaternion 은 중력과 안 맞아(실측 28° vs 2.2°) 가속도 EMA 로 레벨링한다.
 
+기록 정책 (2026-08-03 확정) — 켜면 **항상** CSV 를 쓴다. 07-31 에 "안 켠 실수" 로
+채택 기준 판정 데이터를 통째로 잃었다(그날 20:00 이후 CSV 가 한 개도 없는데 노드는
+23:10 까지 돌았고, 22:40 의 유효율 100%·y sd 0.230cm 는 worklog 숫자로만 남았다).
+대신 파일 **이름이 내용을 말하게** 한다: `--tag` 를 주면 그 이름으로, 안 주면 `_idle`
+로 열렸다가 실제 trial 이 붙는 순간 `_idle` 이 빠진다. 같은 이름의 `.json` 사이드카에
+기동 인자·가림 진단·기준 벽을 남긴다 — CSV 의 x/y/yaw 는 기준을 모르면 해석이 안 된다.
+trial 번호로 다른 로그와 조인하지 말 것 (세션 재시작 시 리셋된다). 사후 조인은
+`tools/join_marker_lidar.py` 가 marker_frames 의 `episode_id`(=trial_uid) 를 권위로 삼아 한다.
+
 Foxglove: Display frame 을 `room` 으로 두면 벽이 고정되고 로봇이 움직인다.
   /lidar_room/pose     PoseStamped (room 프레임 좌표 + yaw)
   /lidar_room/walls    MarkerArray (기준 벽 슬래브 + 로봇 화살표 + 수치 텍스트)
@@ -97,9 +106,20 @@ class LidarRoomNode(Node):
         self.tf_bc = TransformBroadcaster(self)
         self.create_service(Trigger, "/lidar_room/set_reference", self._srv_ref)
 
+        # ── 기록 파일 ──
+        # 노드는 켜면 항상 쓴다 (07-31 에 "안 켠 실수" 로 채택 기준 판정 데이터를
+        # 통째로 잃었다). 대신 **이름이 내용을 말하게** 한다:
+        #   --tag 를 주면      lidar_room_<ts>_<tag>.csv   (운영자가 실험이라고 선언)
+        #   안 주면 일단       lidar_room_<ts>_idle.csv
+        #                      → 실제 trial 행이 처음 나오면 _idle 을 떼고 이름을 바꾼다
+        # 열린 파일을 rename 해도 fd 는 inode 를 따라가므로 기록이 안 끊긴다. 그리고
+        # 이 방향이 강제 종료에 강하다 — trial 을 한 번도 못 본 파일만 _idle 로 남는다.
         os.makedirs(a.log_dir, exist_ok=True)
-        ts = time.strftime("%Y%m%d_%H%M%S")
-        self._csv_path = os.path.join(a.log_dir, f"lidar_room_{ts}.csv")
+        self._ts = time.strftime("%Y%m%d_%H%M%S")
+        self._suffix = f"_{a.tag}" if a.tag else "_idle"
+        self._idle = not a.tag
+        self._csv_path = self._path_for(self._suffix, ".csv")
+        self._meta_path = self._path_for(self._suffix, ".json")
         ncols = [f"{c}{i}" for i in range(len(a.azs))
                  for c in ("dist", "ang", "rms", "npts", "dev", "used", "miss")]
         self._csv = open(self._csv_path, "w", buffering=1)
@@ -107,9 +127,70 @@ class LidarRoomNode(Node):
                         "dx_diag,dy_diag,cond_diag,fsm_state,fsm_label,"
                         + ",".join(ncols) + "\n")
 
+        # 사이드카 — CSV 만 봐서는 "어떤 설정으로, 어디를 기준으로 잰 파일인지" 를
+        # 알 수 없다. 07-31 의 84° 회전 사건에서 보듯 해석이 통째로 기준에 걸린다.
+        self._meta = {
+            "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+            "t_start": time.time(),
+            "csv": os.path.basename(self._csv_path),
+            "tag": a.tag,
+            "args": {k: v for k, v in sorted(vars(a).items())},
+            "occlusion": None,
+            "reference": None,
+        }
+        self._write_meta()
+
         self.create_timer(1.0 / a.rate, self._tick)
         self.get_logger().info(
             f"섹터 {a.azs} 반폭 {a.hw}° pick={a.pick} → CSV {self._csv_path}")
+
+    # ── 기록 파일 이름 관리 ─────────────────────────────────
+    def _path_for(self, suffix, ext):
+        return os.path.join(self.a.log_dir, f"lidar_room_{self._ts}{suffix}{ext}")
+
+    def _write_meta(self):
+        """사이드카 JSON 을 통째로 다시 쓴다 (작아서 부분 갱신할 이유가 없다)."""
+        try:
+            with open(self._meta_path, "w") as f:
+                json.dump(self._meta, f, ensure_ascii=False, indent=2,
+                          default=lambda o: getattr(o, "tolist", lambda: str(o))())
+        except Exception as e:                     # 기록 실패로 노드를 죽이지 않는다
+            self.get_logger().warn(f"사이드카 기록 실패: {e}")
+
+    def _is_trial(self):
+        """실제 trial 이 돌고 있는가 — 파일 이름을 바꿀지 판단하는 유일한 근거.
+
+        `fsm_label` 은 `"trial 7/54"`(정지 세션) 또는 `"ep 12"`(walking) 이고,
+        세션이 안 붙었으면 `"trial 0/0"`, calibrator 가 아예 안 떠 있으면 빈칸이다.
+        **몇 번째 trial 인지는 알 필요가 없다** — 그래서 세션 재시작 때 리셋되는
+        카운터라도 이 판정에는 문제가 없다 (정체성은 사후 조인이 담당한다:
+        tools/join_marker_lidar.py).
+        """
+        lb = self._fsm_label
+        return bool(lb) and not lb.startswith("trial 0/")
+
+    def _maybe_promote(self):
+        """유휴로 열린 파일에 실제 trial 이 붙으면 `_idle` 을 떼어낸다 (1회)."""
+        if not self._idle or not self._is_trial():
+            return
+        self._idle = False
+        old_csv, old_meta = self._csv_path, self._meta_path
+        new_csv, new_meta = self._path_for("", ".csv"), self._path_for("", ".json")
+        try:
+            os.rename(old_csv, new_csv)            # 열린 채로 바꿔도 fd 는 따라간다
+            self._csv_path = new_csv
+            self._meta["csv"] = os.path.basename(new_csv)
+            if os.path.exists(old_meta):
+                os.rename(old_meta, new_meta)
+            self._meta_path = new_meta
+            self._meta["promoted_at"] = time.time()
+            self._meta["promoted_by"] = self._fsm_label
+            self._write_meta()
+            self.get_logger().info(
+                f"실험 시작 감지({self._fsm_label}) — 기록 파일 이름 변경: "
+                f"{os.path.basename(new_csv)}")
+        except OSError as e:
+            self.get_logger().warn(f"이름 변경 실패(기록은 계속): {e}")
 
     # ── 콜백 ────────────────────────────────────────────────
     def _cb_cloud(self, msg):
@@ -180,6 +261,10 @@ class LidarRoomNode(Node):
             self.get_logger().info(
                 f"가림 진단({n_occ:,}점): " + (", ".join(
                     f"{lo:g}~{hi:g}°" for lo, hi in self._exclude) or "없음"))
+            self._meta["occlusion"] = {
+                "n_pts": int(n_occ), "rnear": self.a.rnear,
+                "ranges": [[float(lo), float(hi)] for lo, hi in self._exclude]}
+            self._write_meta()
         if self._exclude:
             az = np.degrees(np.arctan2(P[:, 1], P[:, 0]))
             P = P[~in_ranges(az, self._exclude)]
@@ -249,6 +334,19 @@ class LidarRoomNode(Node):
                      "geo": geo, "corner": corner}
         self._track = [{"dist": w["d0"], "miss": 0, "reacq": 0} for w in walls]
         self._yaw = 0.0
+        # 사이드카에 기준을 박아 둔다 — 이 값이 없으면 CSV 의 x/y/yaw 를 나중에
+        # 해석할 수 없다 (기준이 언제 어디로 잡혔는지가 좌표의 정의 그 자체다).
+        self._meta["reference"] = {
+            "t": time.time(),
+            "yaw0": float(self._ref["yaw0"]),
+            "ortho_deg": float(ortho),
+            "corner_xy": [float(v) for v in corner],
+            "walls": [{"az0": float(w["az0"]), "ang0": float(w["ang0"]),
+                       "d0": float(w["d0"]), "label": w["label"],
+                       "rms": float(w["f"]["rms"]), "npts": int(w["f"]["npts"])}
+                      for w in walls],
+        }
+        self._write_meta()
         self.get_logger().info(
             "기준 확정: " + " / ".join(
                 f"{w['label']} {w['d0']:.3f}m({w['ang0']:+.1f}°)" for w in walls)
@@ -484,15 +582,23 @@ class LidarRoomNode(Node):
                         f"{devs.get(i, float('nan')):.4f}",
                         str(int(i in keep)), str(self._track[i]["miss"])]
         self._csv.write(",".join(row) + "\n")
+        self._maybe_promote()
 
     def close(self):
         try:
             self._csv.close()
         except Exception:
             pass
+        try:
+            self._meta["t_end"] = time.time()
+            self._meta["idle"] = self._idle
+            self._write_meta()
+        except Exception:
+            pass
 
 
-def main():
+def parse_args(argv=None):
+    """CLI 파싱. 테스트가 노드를 실제로 띄울 수 있도록 main 에서 분리했다."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--fit", default="0,90,270",
                     help="섹터 중심 방위각들 (첫째=x 벽, 둘째=y 벽·d_lat 기준)")
@@ -520,8 +626,20 @@ def main():
     ap.add_argument("--imu-topic", default="/unilidar/imu")
     ap.add_argument("--log-dir", default=os.path.expanduser(
         "~/payload_rl_project/results/payload_rl/lidar_room"))
-    a = ap.parse_args()
+    ap.add_argument("--tag", default=None,
+                    help="이 세션의 이름 (예: 3way, settle). 주면 파일이 "
+                         "lidar_room_<ts>_<tag>.csv 로 열린다. 안 주면 _idle 로 "
+                         "열렸다가 실제 trial 이 붙는 순간 이름에서 _idle 이 빠진다. "
+                         "FSM 없이 손으로 도는 세션(줄자 비교 등)은 반드시 줄 것")
+    a = ap.parse_args(argv)
     a.azs = [float(v) for v in a.fit.split(",")]
+    if a.tag and not all(c.isalnum() or c in "-_" for c in a.tag):
+        ap.error("--tag 는 영숫자·'-'·'_' 만 쓸 것 (파일 이름이 된다)")
+    return a
+
+
+def main():
+    a = parse_args()
 
     rclpy.init()
     node = LidarRoomNode(a)
