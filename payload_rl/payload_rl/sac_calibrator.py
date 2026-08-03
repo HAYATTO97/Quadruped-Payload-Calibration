@@ -332,14 +332,16 @@ class SACCalibratorNode(Node):
                 self._marker_use = False
             else:
                 profile, qsigma, sharp, qdecimate = self._resolve_detector_profile()
+                nthreads = int(self._p("marker_nthreads"))
                 self._marker_detector = _AprilTagDetector(
                     families=str(self._p("marker_family")),
-                    nthreads=4, quad_decimate=qdecimate, quad_sigma=qsigma,
+                    nthreads=nthreads, quad_decimate=qdecimate, quad_sigma=qsigma,
                     decode_sharpening=sharp, refine_edges=True)
                 self.get_logger().info(
                     f"AprilTag detector initialized (family={self._p('marker_family')}, "
                     f"profile={profile}, quad_sigma={qsigma}, "
-                    f"decode_sharpening={sharp}, quad_decimate={qdecimate})")
+                    f"decode_sharpening={sharp}, quad_decimate={qdecimate}, "
+                    f"nthreads={nthreads})")
 
         # ── 프레임 단위 raw 로깅 CSV 경로 ──
         self._marker_frames_csv = f"{self._log_dir}/marker_frames_{_ts}.csv"
@@ -700,6 +702,20 @@ class SACCalibratorNode(Node):
         D("marker_topic", "/zed/zed_node/rgb/image_rect_color")
         D("marker_size", 0.50)                   # AprilTag 한 변 (m)
         D("marker_family", "tag36h11")
+        # AprilTag 검출 스레드 수. **1 이 기본인 것은 튜닝이 아니라 버그 회피다.**
+        #   pupil_apriltags 1.0.4.post11 은 estimate_tag_pose=True 와 nthreads>1 이
+        #   동시에 걸리면 heap 을 깨뜨린다(2026-08-03 재현: nthreads=4 는 150회 안에
+        #   3/3 segfault, 1/2/3 은 무사). 06-12 trial 43 의 "glibc buffer overflow
+        #   abort" 와 08-03 세션의 "double free or corruption" 이 같은 원인이다.
+        #   깨진 heap 은 allocator 를 다음에 건드리는 아무 데서나 터지므로 크래시
+        #   지점이 detect() 였다 __del__() 였다 한다.
+        #   **검출 결과는 스레드 수와 무관하게 비트 단위로 동일**(코너·pose_R/t·
+        #   decision_margin 차이 0)하므로 06-12 와의 비교는 끊기지 않는다.
+        #   속도 실측(1920x1080, quad_decimate=1.0): 1→5.7 / 2→10.2 / 3→14.4 / 4→17.1 fps.
+        #   marker_detect_hz 10 은 상한이지 요구치가 아니다 — 실제 요구는 게이트이고
+        #   (기준선 4.0s 에 5프레임 = 1.25/s, 전진 20s 에 20프레임 = 1/s) 5.7fps 로도
+        #   4.5배 여유다. 06-12 의 실효 검출률 2.1/s 보다도 높다.
+        D("marker_nthreads", 1)
         D("marker_detect_hz", 10.0)              # AprilTag 검출 주기 상한 (시각화 업데이트율에도 영향)
         D("marker_init_standstill_sec", 4.0)     # 에피소드 시작 전 standstill 시간
         D("marker_init_min_frames", 10)          # 기준선 최소 프레임 (미달 시 실패)
