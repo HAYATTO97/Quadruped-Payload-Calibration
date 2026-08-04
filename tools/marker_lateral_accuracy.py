@@ -179,16 +179,29 @@ def verdict_lines(stations, fit, tol_slope, tol_resid_cm):
     # 프레임 sd vs 잔차 sd — 이 도구의 핵심 논지
     fsd = [s["dlat_frame_sd_m"] for s in stations
            if s["dlat_frame_sd_m"] is not None and math.isfinite(s["dlat_frame_sd_m"])]
+    n_used = [s["n_used"] for s in stations if s["n_used"]]
     if fsd:
         med_cm = float(np.median(fsd)) * 100.0
-        if med_cm > 1e-9 and rs_cm > med_cm:
-            rel = f"후자가 {rs_cm / med_cm:.1f}배 크다"
+        out.append(f"[핵심] station 내 프레임 sd 중앙값 = {med_cm:.2f} cm, "
+                   f"station 간 잔차 sd = {rs_cm:.2f} cm.")
+        # 프레임 오차가 독립이면 station 평균의 잡음은 프레임 sd/√n 로 줄어든다.
+        # 실측과 비교하면 "평균이 실제로 먹혔는지" 가 바로 보인다.
+        if n_used:
+            n_med = float(np.median(n_used))
+            expect_cm = med_cm / math.sqrt(n_med) if n_med > 0 else float("nan")
+            out.append(f"  프레임 오차가 독립이라면 {n_med:.0f}프레임 평균의 잡음은 "
+                       f"{expect_cm:.2f} cm (= {med_cm:.2f}/√{n_med:.0f}) 여야 한다.")
+        if rs_cm > med_cm:
+            out.append("  잔차가 프레임 sd 보다 크다 — station 간에 평균으로 지워지지 않는 "
+                       "성분이 있다(배치 오차·자세 변화·태그 기울기 등). "
+                       "**프레임 sd 를 오차로 보고하면 과소평가다.**")
         else:
-            rel = "두 값을 나란히 볼 것"
-        out.append(f"[핵심] station 내 프레임 sd 중앙값 = {med_cm:.2f} cm 인데 "
-                   f"station 간 잔차 sd = {rs_cm:.2f} cm 다 — {rel}. "
-                   "프레임 sd 를 오차로 보고하면 실제 오차를 과소평가한다. "
-                   "보고에 쓸 값은 잔차 sd 다.")
+            out.append("  잔차가 프레임 sd 보다 작다 — 프레임 오차가 대체로 독립이어서 "
+                       "평균이 잡음을 실제로 깎았다. **프레임 sd 를 오차로 보고하면 "
+                       "과대평가다.**")
+        out.append("  어느 쪽이든 프레임 sd 는 **계통 오차를 못 본다** — 태그 크기나 "
+                   "초점거리가 어긋나면 모든 프레임이 같은 비율로 틀리고 sd 는 작게 나온다. "
+                   "보고에 쓸 값은 잔차 sd 이고, 스케일은 기울기가 본다.")
     return out
 
 
@@ -223,13 +236,30 @@ def write_stations(path, stations):
             ])
 
 
-def write_summary(path, stations, fit, a, tracker_src, note=""):
+def ref_yaw_deg(h0):
+    """기준 heading 의 마커 정면 대비 yaw(도). 수직축 회전이므로 x-z 성분만 쓴다.
+
+    부호 규약이 아니라 **크기**가 중요하다 — |yaw| 가 작을 때만 "벽면과 평행하게 잰
+    줄자값 = d_lateral" 이 성립한다. 2026-08-04 실측으로 확인한 좌표 규약은
+    카메라가 마커 frame 의 z<0 에 있고 forward 가 +z 쪽이다(marker_tracker 주석 참고).
+    """
+    if h0 is None:
+        return float("nan")
+    return math.degrees(math.atan2(float(h0[0]), float(h0[2])))
+
+
+def write_summary(path, stations, fit, a, tracker_src, note="", yaw_deg=None):
     L = []
     L.append("마커 d_lateral 스케일·선형성 검증 — 횡 offset 계단 시험")
     L.append("=" * 70)
     L.append(f"계측 경로: {tracker_src}")
     L.append(f"태그 한 변: {a.marker_size} m   샘플링: {a.hz} Hz   "
              f"station 당 {a.seconds}s   nthreads: {a.nthreads}")
+    if yaw_deg is not None and math.isfinite(yaw_deg):
+        cos_err = (1.0 - math.cos(math.radians(abs(yaw_deg)))) * 100.0
+        flag = "" if abs(yaw_deg) <= 3.0 else "   ⚠ 3° 초과 — 줄자와 d_lateral 이 갈라진다"
+        L.append(f"station 0 의 마커 정면 대비 yaw: {yaw_deg:+.2f}°  "
+                 f"(줄자 대비 cos 오차 {cos_err:.3f}%){flag}")
     if note:
         L.append(f"비고: {note}")
     L.append("")
@@ -287,9 +317,15 @@ def synth_pose(x_lat, dist, noise_m=0.0, rng=None):
 
     좌표 규약은 marker_tracker 와 같다: point_cam = R @ point_marker + t,
     카메라 위치 p = -R.T @ t, 카메라 forward(마커 frame) = R[2, :].
-    마커 frame: +x 수평, +y 상방, +z 마커 앞(로봇 쪽).
+    마커 frame: +x 수평, +y 상방.
+
+    **카메라를 z = −dist 에 둔다** — 2026-08-04 실측이 그렇다 (4.25m 배치에서 기준점
+    `(+0.004, +0.383, -4.239)`, forward `(-0.008, +0.014, +0.9999)`). 즉 +z 는 벽 안쪽을
+    향하고 카메라는 z<0 에 있다. 예전에 z=+dist 로 두면 거울상이 되어 기울기 부호가
+    실기와 반대로 나왔다 — 합성이 실측과 다른 세계를 모델링하면 selftest 가
+    "실기에서 +1 이 나온다" 는 틀린 기대를 심는다.
     """
-    p = np.array([float(x_lat), 0.0, float(dist)])
+    p = np.array([float(x_lat), 0.0, -float(dist)])
     if noise_m and rng is not None:
         p = p + rng.normal(0.0, noise_m, 3)
     f = -p / np.linalg.norm(p)                    # 마커 원점을 향한다
@@ -347,40 +383,57 @@ def run_selftest(a):
     print("\n[selftest] 합성 pose 로 계산·회귀·판정 경로 검증")
     fails = []
 
+    # 실측 규약(카메라가 마커 frame 의 z<0)에서는 줄자를 +x_marker 방향으로 잡으면
+    # 기울기가 −1 로 나온다. **절대 부호는 조작자가 어느 쪽을 "+" 로 잡느냐의 규약이고,
+    # 실기 1회로 확정된다.** 그래서 여기서 확인하는 것은 |기울기| = 1 과 부호가 줄자
+    # 방향에 따라 뒤집히는지, 그리고 음수일 때 진단이 뜨는지다.
     cases = [
         # 이름, 줄자값(cm), 거리, 잡음, 줄자부호, 기대 기울기, 허용
-        ("무잡음 0,±5,±10cm @4m",   [0, 5, -5, 10, -10], 4.0, 0.0,   +1.0,  1.0, 1e-9),
-        ("무잡음 0,±5,±10cm @1.5m", [0, 5, -5, 10, -10], 1.5, 0.0,   +1.0,  1.0, 1e-9),
-        ("무잡음 단조 0..20cm @4m", [0, 5, 10, 15, 20],  4.0, 0.0,   +1.0,  1.0, 1e-9),
-        ("잡음 3mm @4m",            [0, 5, -5, 10, -10], 4.0, 0.003, +1.0,  1.0, 0.05),
-        ("부호 반대 줄자",          [0, 5, -5, 10, -10], 4.0, 0.0,   -1.0, -1.0, 1e-9),
+        ("줄자 +x 방향 0,±5,±10cm @4m",   [0, 5, -5, 10, -10], 4.0, 0.0,   +1.0, -1.0, 1e-9),
+        ("줄자 +x 방향 0,±5,±10cm @1.5m", [0, 5, -5, 10, -10], 1.5, 0.0,   +1.0, -1.0, 1e-9),
+        ("줄자 +x 방향 단조 0..20cm @4m", [0, 5, 10, 15, 20],  4.0, 0.0,   +1.0, -1.0, 1e-9),
+        ("줄자 +x 방향 잡음 3mm @4m",     [0, 5, -5, 10, -10], 4.0, 0.003, +1.0, -1.0, 0.05),
+        ("줄자 −x 방향 (부호 뒤집기)",    [0, 5, -5, 10, -10], 4.0, 0.0,   -1.0, +1.0, 1e-9),
     ]
-    last = None
+    by_name = {}
     for name, tape, dist, noise, tsign, expect, tol in cases:
         stations, fit = _synth_run(T, a, tape, dist, noise, rng, tape_sign=tsign)
         if fit is None:
             fails.append(f"{name}: 기준선/회귀 실패")
             continue
         slope, intercept, r2, resid_sd, _ = fit
-        good = abs(slope - expect) <= tol
+        good = abs(slope - expect) <= tol and abs(abs(slope) - 1.0) <= max(tol, 1e-9)
         print(f"  {'OK  ' if good else 'FAIL'} {name}: 기울기={slope:+.6f} "
               f"(기대 {expect:+.1f}±{tol:g})  절편={intercept * 100:+.4f}cm  "
               f"잔차sd={resid_sd * 100:.4f}cm  R²={r2:.6f}")
         if not good:
             fails.append(f"{name}: 기울기 {slope:+.6f}")
-        last = (name, stations, fit)
+        by_name[name] = (stations, fit)
 
-    # 부호 진단이 실제로 발동하는지 (마지막 케이스가 부호 반대)
-    if last and last[0] == "부호 반대 줄자":
-        v = verdict_lines(last[1], last[2], a.tol_slope, a.tol_resid_cm)
+    # 줄자 방향을 뒤집으면 부호가 뒤집혀야 한다 (규약 무관한 성질)
+    a_ = by_name.get("줄자 +x 방향 0,±5,±10cm @4m")
+    b_ = by_name.get("줄자 −x 방향 (부호 뒤집기)")
+    if a_ and b_:
+        if a_[1][0] * b_[1][0] < 0 and abs(abs(a_[1][0]) - abs(b_[1][0])) < 1e-9:
+            print("  OK   줄자 방향을 뒤집으면 기울기 부호만 뒤집힌다 (크기 동일)")
+        else:
+            fails.append("줄자 방향 반전이 부호만 뒤집지 않았다")
+
+    # 기울기가 음수인 쪽에서 부호 진단이 뜨고, 스케일은 |기울기| 로 GO 판정되는지
+    neg = a_ if a_ and a_[1][0] < 0 else (b_ if b_ and b_[1][0] < 0 else None)
+    if neg:
+        v = verdict_lines(neg[0], neg[1], a.tol_slope, a.tol_resid_cm)
         if any("[부호]" in s for s in v):
-            print("  OK   부호 진단 발동 확인")
+            print("  OK   기울기 음수일 때 부호 진단 발동")
         else:
             fails.append("부호 진단이 안 나왔다")
         if any("[GO] 스케일" in s for s in v):
-            print("  OK   부호가 반대여도 |기울기| 로 스케일은 GO 판정")
+            print("  OK   부호가 음수여도 |기울기| 로 스케일은 GO 판정")
         else:
-            fails.append("부호 반대 시 |기울기| 판정이 안 됐다")
+            fails.append("부호 음수 시 |기울기| 판정이 안 됐다")
+    else:
+        fails.append("음수 기울기 케이스가 없다 — 부호 진단을 시험하지 못했다")
+    last = b_ and ("줄자 −x 방향 (부호 뒤집기)", b_[0], b_[1])
 
     # station 부족·전부 미검출 같은 퇴화 입력
     if fit_scale([0.0, 0.05], [0.0, 0.05]) is not None:
@@ -494,6 +547,7 @@ def run_live(a):
     tracker = T()
     tracker.reset_for_new_episode(0)
     stations = []
+    ref_yaw = None
     planned = None
     if a.stations:
         planned = [float(s) for s in a.stations.split(",") if s.strip() != ""]
@@ -582,6 +636,15 @@ def run_live(a):
                 print(f"  기준선 확정 실패 — 검출 {n_det}/{n_att}. 마커가 보이는지 확인하고 "
                       "이 station 을 다시 한다.")
                 continue
+            if idx == 0:
+                _p0, _h0 = tracker.get_reference()
+                yaw = ref_yaw = ref_yaw_deg(_h0)
+                cos_err = (1.0 - math.cos(math.radians(abs(yaw)))) * 100.0
+                print(f"  마커 정면 대비 yaw = {yaw:+.2f}°  "
+                      f"(줄자 대비 cos 오차 {cos_err:.3f}%)")
+                if abs(yaw) > 3.0:
+                    print("  ⚠ |yaw| > 3° — 기준선이 벽면에 수직이 아니다. 벽면과 평행하게 "
+                          "잰 줄자값이 d_lateral 과 갈라진다. station 0 자세를 먼저 맞출 것.")
             rate = n_det / n_att if n_att else 0.0
             if st["dlat_m"] is None or not math.isfinite(st["dlat_m"]):
                 print(f"  d_lateral 산출 실패 (검출률 {rate * 100:.1f}%)")
@@ -600,7 +663,8 @@ def run_live(a):
             write_summary(summary_txt, stations,
                           fit_scale([s["tape_cm"] / 100.0 for s in stations],
                                     [s["dlat_m"] for s in stations]),
-                          a, tracker_src, note="진행 중 (station 마다 갱신)")
+                          a, tracker_src, note="진행 중 (station 마다 갱신)",
+                          yaw_deg=ref_yaw)
     except (KeyboardInterrupt, EOFError):
         print("\n중단 — 여기까지 기록한다.")
     finally:
@@ -614,7 +678,7 @@ def run_live(a):
     fit = fit_scale([s["tape_cm"] / 100.0 for s in stations],
                     [s["dlat_m"] for s in stations])
     write_stations(stations_csv, stations)
-    txt = write_summary(summary_txt, stations, fit, a, tracker_src)
+    txt = write_summary(summary_txt, stations, fit, a, tracker_src, yaw_deg=ref_yaw)
     print()
     print(txt)
     print(f"저장: {outdir}")
