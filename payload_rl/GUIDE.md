@@ -214,7 +214,11 @@ stop  → ss_post_forward_settle_sec
 ~/torch_env/bin/python tools/marker_probe.py --seconds 10
 
 # d_lateral 스케일·선형성 — 줄자로 잰 횡 offset 계단에 회귀. 기울기 ≈ 1 이어야 한다
-~/torch_env/bin/python tools/marker_lateral_accuracy.py --stations 0,5,-5,10,-10
+~/torch_env/bin/python tools/marker_lateral_accuracy.py
+#   프롬프트에 '횡cm [거리m]' 를 넣는다. 예)  -5.0 4.26   (거리 생략 가능)
+#   거리를 같이 넣으면 스케일 검사가 더 예민해진다 — 태그 크기 오차는 횡과 거리를 같은
+#   비율로 스케일하는데 레버가 4m 대 10cm 로 40배 길고, 거리는 원점이 실재해서 station
+#   하나로도 비(ratio)가 나온다. 5% 오차 = 횡 0.5cm vs 거리 20cm.
 ~/torch_env/bin/python tools/marker_lateral_accuracy.py --selftest   # 하드웨어 없이
 ```
 

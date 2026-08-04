@@ -36,12 +36,22 @@ d_lateral 은 기준선 대비 *차이*라서 공통 편향이 상쇄된다. 절
    그걸 실패가 아니라 "부호 규약이 뒤집혔다" 로 진단해 준다. 조대 오류는 여기서 잡는 게
    가장 싸다.
 
-사용 (ZED 가 떠 있어야 한다)
-    # 계단을 미리 정해 두고 진행 (권장)
-    ~/torch_env/bin/python tools/marker_lateral_accuracy.py --stations 0,5,-5,10,-10
+**거리도 같이 재면 스케일 검사가 더 예민해진다.** 태그 크기 오차는 횡과 거리를 같은
+비율로 스케일하는데 레버가 4m 대 10cm 로 40배 길고, 거리는 원점이 실재해서 **station
+하나로도 비(ratio)로 스케일이 나온다**(횡은 기울기를 재려면 레버가 필요하다).
+5% 오차가 횡 10cm 에서는 0.5cm 지만 거리 4m 에서는 20cm 다. 줄자 거리를 하나도 안 넣으면
+거리 섹션은 통째로 생략된다.
 
-    # 매번 줄자값을 직접 입력
+줄자 거리는 기본적으로 **수평(바닥) 거리**로 본다. 카메라가 마커 중심보다 높으면 3D 거리가
+그만큼 길다(실측 예 0.38m 높이차 → 1.7cm, 0.4%). 직선으로 쟀으면 `--tape-dist-3d`.
+
+사용 (ZED 가 떠 있어야 한다)
+    # 매번 줄자값을 직접 입력 — 권장. 실제로 세운 위치를 그대로 넣는다
     ~/torch_env/bin/python tools/marker_lateral_accuracy.py
+    #   프롬프트: '횡cm [거리m]'   예)  -5.0 4.26   /  거리 생략하면  -5.0
+
+    # 계단을 미리 정해 두고 진행
+    ~/torch_env/bin/python tools/marker_lateral_accuracy.py --stations 0:4.25,5:4.26,-5:4.26
 
     # 하드웨어 없이 계산 경로만 검증
     ~/torch_env/bin/python tools/marker_lateral_accuracy.py --selftest
@@ -112,16 +122,13 @@ def to_gray(msg):
 # 회귀 — 이 도구의 결론
 # ════════════════════════════════════════════════════════════════
 
-def fit_scale(tape_m, dlat_m):
-    """d_lateral 을 줄자값에 대해 OLS 회귀. (slope, intercept_m, r2, resid_sd_m, resid)
+def fit_linear(x_in, y_in):
+    """y 를 x 에 OLS 회귀. (slope, intercept, r2, resid_sd, resid, mask) 또는 None.
 
-    x 는 station 0 의 줄자값을 뺀 상대값이다 — 기준선이 station 0 에서 잡히므로
-    d_lateral 도 거기서 0 이고, 두 축의 원점을 맞춰야 절편이 해석 가능해진다.
+    mask 는 유효점 위치 — 잔차를 원래 station 순서에 되돌려 붙이는 데 쓴다.
     """
-    if not tape_m:
-        return None
-    x_all = np.asarray(tape_m, dtype=float) - float(tape_m[0])
-    y_all = np.asarray([np.nan if v is None else v for v in dlat_m], dtype=float)
+    x_all = np.asarray([np.nan if v is None else v for v in x_in], dtype=float)
+    y_all = np.asarray([np.nan if v is None else v for v in y_in], dtype=float)
     ok = np.isfinite(x_all) & np.isfinite(y_all)
     x, y = x_all[ok], y_all[ok]
     if len(x) < 3 or np.ptp(x) < 1e-9:
@@ -134,7 +141,72 @@ def fit_scale(tape_m, dlat_m):
     # 자유도 2 (기울기·절편) 를 뺀 잔차 표준편차
     dof = max(1, len(x) - 2)
     resid_sd = math.sqrt(ss_res / dof)
-    return float(slope), float(intercept), r2, resid_sd, resid
+    return float(slope), float(intercept), r2, resid_sd, resid, ok
+
+
+def fit_scale(tape_m, dlat_m):
+    """d_lateral 을 줄자 횡값에 대해 OLS 회귀. (slope, intercept_m, r2, resid_sd_m, resid)
+
+    x 는 station 0 의 줄자값을 뺀 상대값이다 — 기준선이 station 0 에서 잡히므로
+    d_lateral 도 거기서 0 이고, 두 축의 원점을 맞춰야 절편이 해석 가능해진다.
+    """
+    if not tape_m or tape_m[0] is None or not math.isfinite(float(tape_m[0])):
+        return None
+    base = float(tape_m[0])
+    rel = [None if v is None or not math.isfinite(float(v)) else float(v) - base
+           for v in tape_m]
+    r = fit_linear(rel, dlat_m)
+    return None if r is None else r[:5]
+
+
+def slope_stderr(x_vals, resid_sd):
+    """OLS 기울기의 표준오차 = resid_sd / sqrt(Σ(x-x̄)²).
+
+    **레버가 짧으면 기울기를 못 잰다.** 예: 잔차 0.5cm 로 0,±5,±10cm 만 쓰면 SE ≈ 3.2% 라
+    허용 ±5% 에 아깝게 걸치고, ±20 까지 넣으면 1.5% 로 떨어진다. 거리 채널은 모든 station 이
+    같은 거리면 x 산포가 거의 0 이라 SE 가 폭발한다 — 그때 기울기는 잡음을 적합한 값이고
+    비(ratio)만 유효하다. 이 값을 출력해야 그 구분이 보인다.
+    """
+    x = np.asarray([v for v in x_vals if v is not None and math.isfinite(v)], dtype=float)
+    if len(x) < 3:
+        return float("nan")
+    sxx = float(np.sum((x - x.mean()) ** 2))
+    if sxx < 1e-18:
+        return float("inf")
+    return float(resid_sd / math.sqrt(sxx))
+
+
+def tape_lat_rel_cm(stations):
+    """줄자 횡값을 station 0 기준 상대값으로 (cm). d_lateral 과 비교 가능한 양이다."""
+    if not stations:
+        return []
+    base = stations[0]["tape_lat_cm"]
+    return [s["tape_lat_cm"] - base for s in stations]
+
+
+def horiz_dist_m(p0_full, h0_full, d_lat, fwd):
+    """station 의 마커까지 **수평(x-z 평면) 거리**. get_step_stats 의 dist 는 3D 다.
+
+    줄자를 바닥으로 재면 수평 거리를 재게 되는데, 카메라가 마커 중심보다 높이 있으면
+    3D 거리가 그만큼 길다 (실측 예: 높이차 0.38m, 3D 4.256m vs 수평 4.239m → 1.7cm, 0.4%).
+    5% 스케일 검사에서 0.4% 는 작지만 공짜로 지울 수 있는 항이라 분리해 둔다.
+
+    d_lateral = cross2d(h0, v), forward = dot(h0, v) 이므로 v = fwd·h0 + d_lat·n,
+    n = (-h0_z, h0_x) (cross2d(h0, n) = 1). p_xz = p0_xz + v.
+    """
+    if p0_full is None or h0_full is None:
+        return float("nan")
+    if not (math.isfinite(d_lat) and math.isfinite(fwd)):
+        return float("nan")
+    p0 = np.array([float(p0_full[0]), float(p0_full[2])])
+    h0 = np.array([float(h0_full[0]), float(h0_full[2])])
+    n = np.linalg.norm(h0)
+    if n < 1e-9:
+        return float("nan")
+    h0 = h0 / n
+    perp = np.array([-h0[1], h0[0]])
+    p = p0 + fwd * h0 + d_lat * perp
+    return float(np.linalg.norm(p))
 
 
 def verdict_lines(stations, fit, tol_slope, tol_resid_cm):
@@ -205,6 +277,82 @@ def verdict_lines(stations, fit, tol_slope, tol_resid_cm):
     return out
 
 
+def marker_dist_of(s, use_3d):
+    """마커측 거리. 필드가 없으면 NaN — 기록 경로가 station 을 잃고 죽지 않게 한다."""
+    v = s.get("dist_m") if use_3d else s.get("horiz_dist_m")
+    return float("nan") if v is None else v
+
+
+def distance_lines(stations, a):
+    """거리 비교. 줄자 거리를 하나도 안 넣었으면 빈 리스트 — 섹션을 통째로 생략한다.
+
+    **거리가 횡보다 예민한 스케일 검사다.** 태그 크기 오차는 횡과 거리를 같은 비율로
+    스케일하는데, 거리는 4m 라 레버가 40배 길다 — 5% 오차가 횡 10cm 에서 0.5cm 인 반면
+    거리 4m 에서는 20cm 다. 게다가 거리는 원점이 실재하므로 **단일 station 으로도
+    비(ratio)로 스케일이 나온다** (횡은 기울기를 재려면 레버가 필요하다).
+    """
+    have = [s for s in stations
+            if s.get("tape_dist_m") is not None
+            and math.isfinite(s["tape_dist_m"]) and s["tape_dist_m"] > 1e-6
+            and math.isfinite(marker_dist_of(s, a.tape_dist_3d))]
+    if not have:
+        return []
+
+    which = "3D" if a.tape_dist_3d else "수평(x-z)"
+    out = [f"거리 비교 (줄자 {len(have)}/{len(stations)} station 입력, 마커측은 {which} 거리)"]
+    out.append(f"{'#':>2} {'줄자(m)':>9} {'마커(m)':>9} {'차이(cm)':>9} {'비':>8}")
+    ratios = []
+    for i, s in enumerate(stations):
+        if s not in have:
+            continue
+        md = marker_dist_of(s, a.tape_dist_3d)
+        td = s["tape_dist_m"]
+        ratios.append(md / td)
+        out.append(f"{i:>2} {td:>9.3f} {md:>9.3f} {(md - td) * 100:>9.2f} "
+                   f"{md / td:>8.4f}")
+    med = float(np.median(ratios))
+    out.append("")
+    out.append(f"  스케일 비 중앙값 = {med:.4f}  (오차 {(med - 1.0) * 100:+.2f}%)  "
+               f"n = {len(ratios)}")
+    if abs(med - 1.0) <= a.tol_slope:
+        out.append(f"  [GO] 거리 스케일 — 허용 ±{a.tol_slope * 100:.0f}% 안.")
+    else:
+        implied = a.marker_size / med
+        out.append(f"  [NO-GO] 거리 스케일 — 허용 ±{a.tol_slope * 100:.0f}% 밖. "
+                   f"마커 거리가 줄자보다 {'멀다' if med > 1 else '가깝다'}. "
+                   f"태그 크기가 {a.marker_size} m 가 아니라 {implied:.4f} m 라면 이 비가 "
+                   f"설명된다 — 줄자로 태그 변을 다시 잴 것.")
+    if len(ratios) >= 2:
+        spread = (max(ratios) - min(ratios)) * 100
+        out.append(f"  station 간 비 산포 = {spread:.2f}%p "
+                   f"(거리에 따라 변하면 초점거리·왜곡 쪽, 일정하면 태그 크기 쪽이다)")
+
+    # 거리 채널의 회귀도 낸다 (≥3 station). 비와 달리 절편을 분리해 준다.
+    fit = fit_linear([s["tape_dist_m"] for s in stations],
+                     [marker_dist_of(s, a.tape_dist_3d) for s in stations])
+    if fit is None:
+        out.append("  회귀는 유효 station 3개 이상 + 거리 변화가 있어야 나온다 "
+                   "(같은 거리만 재면 비만 유효하다).")
+        return out
+    sl, ic, r2, rsd, _, ok = fit
+    xs = [s["tape_dist_m"] for s, k in zip(stations, ok) if k]
+    se = slope_stderr(xs, rsd)
+    rng_m = (max(xs) - min(xs)) if xs else 0.0
+    if math.isfinite(se) and se <= a.tol_slope:
+        out.append(f"  회귀: 기울기 {sl:+.4f} ± {se:.4f}  절편 {ic * 100:+.2f} cm  "
+                   f"R² {r2:.5f}  잔차 sd {rsd * 100:.2f} cm")
+        out.append("    (절편은 기준점 정의 차이 — 줄자를 카메라 렌즈면이 아닌 곳에서 "
+                   "재면 여기 상수로 나타난다. 스케일 판정은 기울기로 본다.)")
+    else:
+        out.append(f"  회귀는 생략한다 — 줄자 거리 범위가 {rng_m * 100:.1f} cm 뿐이라 "
+                   f"기울기 표준오차가 {'무한' if not math.isfinite(se) else format(se * 100, '.0f') + '%'} 다. "
+                   f"이 범위에서 나온 기울기·절편은 잡음을 적합한 값이므로 스케일 추정치로 "
+                   f"읽으면 안 된다. **비(ratio) 가 유효한 추정치다.**")
+        out.append(f"    거리 회귀까지 원하면 배치 거리를 크게 바꿔(예 1.5m / 3m / 4.5m) "
+                   f"몇 점 더 재야 한다 — 그러면 스케일과 절편을 분리할 수 있다.")
+    return out
+
+
 # ════════════════════════════════════════════════════════════════
 # 기록
 # ════════════════════════════════════════════════════════════════
@@ -215,22 +363,49 @@ def _fmt(v, spec, scale=1.0):
     return format(v * scale, spec)
 
 
-def write_stations(path, stations):
+def write_stations(path, stations, fit=None, use_3d=False):
+    """줄자 실측과 마커 계산값을 나란히 저장한다.
+
+    lat_diff_cm 은 마커 − 줄자(상대) 이고, 부호 규약이 뒤집혀 있으면(기울기 음수)
+    줄자 쪽에 부호를 맞춘 뒤 뺀다 — 그러지 않으면 차이가 2배로 보인다.
+    어떤 부호를 썼는지 tape_sign_used 컬럼에 남긴다.
+    """
     import csv
+    sign = -1.0 if (fit is not None and fit[0] < 0) else 1.0
+    rel = tape_lat_rel_cm(stations)
     with open(path, "w", newline="") as f:
         w = csv.writer(f)
-        w.writerow(["station_idx", "tape_cm", "dlat_cm", "dlat_frame_sd_cm",
+        w.writerow(["station_idx",
+                    "tape_lat_cm", "tape_lat_rel_cm", "marker_lat_cm", "lat_diff_cm",
+                    "tape_sign_used",
+                    "tape_dist_m", "marker_dist_3d_m", "marker_dist_horiz_m",
+                    "dist_diff_cm", "dist_ratio",
+                    "marker_lat_frame_sd_cm",
                     "n_attempt", "n_detect", "detect_rate", "n_used_in_avg",
-                    "dist_to_marker_m", "forward_m", "is_reference"])
+                    "forward_m", "is_reference"])
         for i, s in enumerate(stations):
+            ml = s["dlat_m"]
+            lat_diff = ""
+            if ml is not None and math.isfinite(ml):
+                lat_diff = f"{ml * 100 - sign * rel[i]:.3f}"
+            td = s.get("tape_dist_m")
+            md = marker_dist_of(s, use_3d)
+            dist_diff = dist_ratio = ""
+            if td is not None and math.isfinite(td) and td > 1e-6 and math.isfinite(md):
+                dist_diff = f"{(md - td) * 100:.2f}"
+                dist_ratio = f"{md / td:.5f}"
             w.writerow([
-                i, f"{s['tape_cm']:.2f}",
-                _fmt(s["dlat_m"], ".3f", 100.0),
+                i,
+                f"{s['tape_lat_cm']:.2f}", f"{rel[i]:.2f}",
+                _fmt(ml, ".3f", 100.0), lat_diff,
+                f"{sign:+.0f}",
+                "" if td is None else f"{td:.3f}",
+                _fmt(s["dist_m"], ".3f"), _fmt(s["horiz_dist_m"], ".3f"),
+                dist_diff, dist_ratio,
                 _fmt(s["dlat_frame_sd_m"], ".3f", 100.0),
                 s["n_attempt"], s["n_detect"],
                 f"{s['n_detect'] / s['n_attempt']:.4f}" if s["n_attempt"] else "",
                 s["n_used"],
-                _fmt(s["dist_m"], ".3f"),
                 _fmt(s["forward_m"], ".4f"),
                 int(s["is_reference"]),
             ])
@@ -263,9 +438,14 @@ def write_summary(path, stations, fit, a, tracker_src, note="", yaw_deg=None):
     if note:
         L.append(f"비고: {note}")
     L.append("")
-    L.append("station 별 결과 (tape = 줄자 실측, dlat = 마커가 낸 값)")
-    L.append(f"{'#':>2} {'tape(cm)':>9} {'dlat(cm)':>10} {'프레임sd':>9} "
-             f"{'검출률':>7} {'거리(m)':>8} {'잔차(cm)':>9}")
+    sign = -1.0 if (fit is not None and fit[0] < 0) else 1.0
+    rel = tape_lat_rel_cm(stations)
+    L.append("횡 — 줄자 실측 vs 마커 계산 (station 0 기준 상대값으로 비교한다)")
+    if sign < 0:
+        L.append("  * 기울기가 음수라 줄자 부호를 뒤집어(×−1) 차이를 냈다 — "
+                 "안 뒤집으면 차이가 2배로 보인다.")
+    L.append(f"{'#':>2} {'줄자(cm)':>9} {'줄자상대':>9} {'마커(cm)':>10} "
+             f"{'차이(cm)':>9} {'프레임sd':>9} {'검출률':>7} {'적합잔차':>9}")
 
     resid_by_idx = {}
     if fit is not None:
@@ -275,19 +455,44 @@ def write_summary(path, stations, fit, a, tracker_src, note="", yaw_deg=None):
             resid_by_idx[i] = float(r)
 
     for i, s in enumerate(stations):
-        dl = _fmt(s["dlat_m"], ">10.3f", 100.0) or "     미검출"
+        ml = s["dlat_m"]
+        dl = _fmt(ml, ">10.3f", 100.0) or "     미검출"
+        diff = ("        -" if ml is None or not math.isfinite(ml)
+                else format(ml * 100 - sign * rel[i], ">9.3f"))
         fsd = _fmt(s["dlat_frame_sd_m"], ">9.3f", 100.0) or "        -"
         rate = (s["n_detect"] / s["n_attempt"] * 100.0) if s["n_attempt"] else float("nan")
-        dist = _fmt(s["dist_m"], ">8.3f") or "       -"
         res = format(resid_by_idx[i] * 100, ">9.3f") if i in resid_by_idx else "        -"
-        L.append(f"{i:>2} {s['tape_cm']:>9.2f} {dl} {fsd} {rate:>6.1f}% {dist} {res}"
+        L.append(f"{i:>2} {s['tape_lat_cm']:>9.2f} {rel[i]:>9.2f} {dl} {diff} "
+                 f"{fsd} {rate:>6.1f}% {res}"
                  + ("   ← 기준선" if s["is_reference"] else ""))
     L.append("")
+    dl_lines = distance_lines(stations, a)
+    if dl_lines:
+        L.extend(dl_lines)
+        L.append("")
+    else:
+        L.append("거리 비교: 줄자 거리를 입력하지 않아 생략했다.")
+        L.append("  (거리는 횡보다 예민한 스케일 검사다 — 태그 크기 오차는 둘을 같은 비율로")
+        L.append("   스케일하는데 레버가 4m 대 10cm 로 40배 길고, 원점이 실재해서 station")
+        L.append("   하나로도 비(ratio)가 나온다. 다음 실행 때 넣으면 공짜로 얻는다.)")
+        L.append("")
 
     if fit is not None:
         slope, intercept, r2, resid_sd, _ = fit
+        rel_m = [None if not math.isfinite(v) else v / 100.0 for v in rel]
+        se = slope_stderr([rm for rm, st_ in zip(rel_m, stations)
+                           if st_["dlat_m"] is not None and math.isfinite(st_["dlat_m"])],
+                          resid_sd)
         L.append("회귀 (x = 줄자 − 줄자[station 0], y = d_lateral)")
-        L.append(f"  기울기   = {slope:+.4f}   (1.0 이면 스케일 정확)")
+        L.append(f"  기울기   = {slope:+.4f} ± {se:.4f}   (1.0 이면 스케일 정확)")
+        if math.isfinite(se):
+            if se > a.tol_slope:
+                L.append(f"    ⚠ 표준오차 {se * 100:.1f}% 가 허용 ±{a.tol_slope * 100:.0f}% "
+                         f"보다 크다 — 이 데이터로는 스케일을 판정할 검정력이 없다. "
+                         f"횡 offset 폭을 넓히거나 station 을 늘릴 것.")
+            elif se > a.tol_slope / 2:
+                L.append(f"    표준오차 {se * 100:.1f}% — 허용 폭의 절반을 넘는다. "
+                         f"±20cm 까지 넣으면 눈에 띄게 좁아진다.")
         L.append(f"  절편     = {intercept * 100:+.3f} cm")
         L.append(f"  R²       = {r2:.5f}")
         L.append(f"  잔차 sd  = {resid_sd * 100:.3f} cm   ← 보고에 쓸 오차 값")
@@ -350,6 +555,7 @@ def _synth_run(T, a, tape_cm_list, dist, noise_m, rng, tape_sign=1.0):
     tr.reset_for_new_episode(0)
     stations = []
     n_fr = max(3, int(a.hz * a.seconds))
+    p0f = h0f = None
     for i, tape_cm in enumerate(tape_cm_list):
         tr.start_collecting("init" if i == 0 else "step")
         per_frame = []
@@ -363,15 +569,22 @@ def _synth_run(T, a, tape_cm_list, dist, noise_m, rng, tape_sign=1.0):
         if i == 0:
             if not tr.finalize_reference_line():
                 return None, None
-            dl, fwd, dist_m, n_used = 0.0, 0.0, float("nan"), n_fr
+            p0f, h0f = tr.get_reference()
+            # 기준 station 의 거리는 기준점 자체다 — get_step_stats 를 안 거치므로 직접 낸다
+            dl, fwd, n_used = 0.0, 0.0, n_fr
+            dist_m = float(np.linalg.norm(p0f))
+            hd = float(np.linalg.norm([p0f[0], p0f[2]]))
         else:
             dl, fwd, dist_m, n_used = tr.get_step_stats()
+            hd = horiz_dist_m(p0f, h0f, dl, fwd)
+        # 합성에서는 y=0 이라 참 거리 = sqrt(x²+dist²). 줄자가 정확한 경우를 흉내낸다.
+        true_d = math.sqrt((tape_sign * tape_cm / 100.0) ** 2 + dist ** 2)
         stations.append(dict(
-            tape_cm=float(tape_cm), dlat_m=dl,
+            tape_lat_cm=float(tape_cm), tape_dist_m=true_d, dlat_m=dl,
             dlat_frame_sd_m=(float(np.std(per_frame, ddof=1)) if len(per_frame) > 1 else None),
             n_attempt=n_fr, n_detect=n_fr, n_used=n_used,
-            dist_m=dist_m, forward_m=fwd, is_reference=(i == 0)))
-    fit = fit_scale([s["tape_cm"] / 100.0 for s in stations],
+            dist_m=dist_m, horiz_dist_m=hd, forward_m=fwd, is_reference=(i == 0)))
+    fit = fit_scale([s["tape_lat_cm"] / 100.0 for s in stations],
                     [s["dlat_m"] for s in stations])
     return stations, fit
 
@@ -448,7 +661,7 @@ def run_selftest(a):
     if last:
         import tempfile
         with tempfile.TemporaryDirectory() as td:
-            write_stations(os.path.join(td, "stations.csv"), last[1])
+            write_stations(os.path.join(td, "stations.csv"), last[1], last[2], a.tape_dist_3d)
             txt = write_summary(os.path.join(td, "summary.txt"), last[1], last[2],
                                 a, src, note="selftest")
         need = ["기울기", "잔차 sd", "판정", "허용값 근거"]
@@ -458,16 +671,44 @@ def run_selftest(a):
             fails.append("summary 내용 누락")
         # 미검출 station 이 섞여도 기록이 깨지지 않아야 한다
         mixed = list(last[1])
-        mixed.insert(2, dict(tape_cm=7.0, dlat_m=float("nan"), dlat_frame_sd_m=None,
+        mixed.insert(2, dict(tape_lat_cm=7.0, tape_dist_m=None, dlat_m=float("nan"),
+                             dlat_frame_sd_m=None,
                              n_attempt=40, n_detect=0, n_used=0,
-                             dist_m=float("nan"), forward_m=float("nan"),
-                             is_reference=False))
-        fit_mixed = fit_scale([s["tape_cm"] / 100.0 for s in mixed],
+                             dist_m=float("nan"), horiz_dist_m=float("nan"),
+                             forward_m=float("nan"), is_reference=False))
+        fit_mixed = fit_scale([s["tape_lat_cm"] / 100.0 for s in mixed],
                               [s["dlat_m"] for s in mixed])
         with tempfile.TemporaryDirectory() as td:
-            write_stations(os.path.join(td, "stations.csv"), mixed)
+            write_stations(os.path.join(td, "stations.csv"), mixed, fit_mixed, a.tape_dist_3d)
             write_summary(os.path.join(td, "summary.txt"), mixed, fit_mixed, a, src)
         print("  OK   미검출 station 이 섞여도 기록·회귀 정상")
+
+    # 거리 섹션: 넣으면 비 ≈ 1, 하나도 안 넣으면 통째로 생략돼야 한다
+    if last:
+        dl = distance_lines(last[1], a)
+        if not dl:
+            fails.append("줄자 거리를 넣었는데 거리 섹션이 안 나왔다")
+        else:
+            import re as _re
+            m = _re.search(r"스케일 비 중앙값 = ([0-9.]+)", "\n".join(dl))
+            if m and abs(float(m.group(1)) - 1.0) < 1e-4:
+                print(f"  OK   거리 섹션 — 스케일 비 {m.group(1)} (합성 참값 대비)")
+            else:
+                fails.append(f"거리 스케일 비가 1 이 아니다: {dl}")
+        none_dist = [dict(st, tape_dist_m=None) for st in last[1]]
+        if distance_lines(none_dist, a):
+            fails.append("줄자 거리가 없는데 거리 섹션이 나왔다")
+        else:
+            print("  OK   줄자 거리 미입력 시 거리 섹션 생략")
+        # 요약에 두 값이 나란히 들어가는지
+        import tempfile as _tf
+        with _tf.TemporaryDirectory() as td2:
+            t2 = write_summary(os.path.join(td2, "s.txt"), last[1], last[2], a, src)
+        for key in ("줄자(cm)", "마커(cm)", "차이(cm)", "거리 비교"):
+            if key not in t2:
+                fails.append(f"요약에 '{key}' 컬럼이 없다")
+        if all(k in t2 for k in ("줄자(cm)", "마커(cm)", "차이(cm)", "거리 비교")):
+            print("  OK   요약에 줄자·마커·차이·거리 비교가 함께 들어간다")
 
     print()
     if fails:
@@ -548,11 +789,33 @@ def run_live(a):
     tracker.reset_for_new_episode(0)
     stations = []
     ref_yaw = None
+    p0f = h0f = None
     planned = None
     if a.stations:
-        planned = [float(s) for s in a.stations.split(",") if s.strip() != ""]
+        # "횡[:거리]" 형식. 예: "0,5,-5"  또는  "0:4.25,5:4.26,-5:4.26"
+        planned = []
+        for tok in a.stations.split(","):
+            tok = tok.strip()
+            if not tok:
+                continue
+            if ":" in tok:
+                lat_s, dist_s = tok.split(":", 1)
+                planned.append((float(lat_s), float(dist_s)))
+            else:
+                planned.append((float(tok), None))
 
-    def collect(tape_cm, is_ref):
+    def parse_station_input(ans):
+        """'횡' 또는 '횡 거리' 를 받는다. 횡은 cm, 거리는 m. 거리는 생략 가능."""
+        parts = ans.replace(",", " ").split()
+        lat = float(parts[0])
+        dist = None
+        if len(parts) >= 2:
+            dist = float(parts[1])
+            if dist <= 0:
+                raise ValueError("거리는 양수여야 한다")
+        return lat, dist
+
+    def collect(tape_cm, tape_dist, is_ref):
         """한 station 에서 --seconds 동안 모은다. 미검출 프레임도 분모에 남긴다."""
         tracker.start_collecting("init" if is_ref else "step")
         n_attempt = n_detect = 0
@@ -595,17 +858,27 @@ def run_live(a):
                   f"검출 {n_detect}/{n_attempt}", end="", flush=True)
         print()
 
+        nonlocal p0f, h0f
         if is_ref:
             if not tracker.finalize_reference_line():
                 return None, n_attempt, n_detect
-            dl, fwd, dist_m, n_used = 0.0, 0.0, float("nan"), n_detect
+            p0f, h0f = tracker.get_reference()
+            # 기준 station 의 거리는 기준점 자체다 — get_step_stats 를 안 거치므로 직접 낸다.
+            # 예전에는 NaN 으로 뒀는데, 거리 스케일 검사에서 가장 쓸모 있는 점이 여기다.
+            dl, fwd, n_used = 0.0, 0.0, n_detect
+            dist_m = float(np.linalg.norm(p0f))
+            hd = float(np.linalg.norm([p0f[0], p0f[2]]))
         else:
             dl, fwd, dist_m, n_used = tracker.get_step_stats()
-        return (dict(tape_cm=float(tape_cm), dlat_m=dl,
+            hd = horiz_dist_m(p0f, h0f, dl, fwd)
+        return (dict(tape_lat_cm=float(tape_cm),
+                     tape_dist_m=(None if tape_dist is None else float(tape_dist)),
+                     dlat_m=dl,
                      dlat_frame_sd_m=(float(np.std(per_frame, ddof=1))
                                       if len(per_frame) > 1 else None),
                      n_attempt=n_attempt, n_detect=n_detect, n_used=n_used,
-                     dist_m=dist_m, forward_m=fwd, is_reference=is_ref),
+                     dist_m=dist_m, horiz_dist_m=hd, forward_m=fwd,
+                     is_reference=is_ref),
                 n_attempt, n_detect)
 
     try:
@@ -615,23 +888,24 @@ def run_live(a):
             if planned is not None:
                 if idx >= len(planned):
                     break
-                tape_cm = planned[idx]
-                ans = input(f"[station {idx}] {role} — 줄자 {tape_cm:+.1f} cm 위치에 "
-                            f"세우고 Enter (q=종료): ").strip().lower()
+                tape_cm, tape_dist = planned[idx]
+                dtxt = "" if tape_dist is None else f", 거리 {tape_dist:.2f} m"
+                ans = input(f"[station {idx}] {role} — 줄자 {tape_cm:+.1f} cm{dtxt} "
+                            f"위치에 세우고 Enter (q=종료): ").strip().lower()
                 if ans == "q":
                     break
             else:
-                ans = input(f"[station {idx}] {role} — 줄자 실측 횡 offset(cm, 부호 포함) "
-                            f"입력 후 Enter (빈칸=종료): ").strip()
+                ans = input(f"[station {idx}] {role} — '횡cm [거리m]' 입력 후 Enter "
+                            f"(거리 생략 가능, 빈칸=종료): ").strip()
                 if ans == "":
                     break
                 try:
-                    tape_cm = float(ans)
-                except ValueError:
-                    print("  숫자를 넣어라 (예: -5.0)")
+                    tape_cm, tape_dist = parse_station_input(ans)
+                except (ValueError, IndexError):
+                    print("  형식: 횡cm [거리m]   예) -5.0   /   -5.0 4.26")
                     continue
 
-            st, n_att, n_det = collect(tape_cm, is_ref=(idx == 0))
+            st, n_att, n_det = collect(tape_cm, tape_dist, is_ref=(idx == 0))
             if st is None:
                 print(f"  기준선 확정 실패 — 검출 {n_det}/{n_att}. 마커가 보이는지 확인하고 "
                       "이 station 을 다시 한다.")
@@ -649,8 +923,17 @@ def run_live(a):
             if st["dlat_m"] is None or not math.isfinite(st["dlat_m"]):
                 print(f"  d_lateral 산출 실패 (검출률 {rate * 100:.1f}%)")
             else:
-                print(f"  tape {tape_cm:+.2f} cm → d_lateral {st['dlat_m'] * 100:+.3f} cm "
-                      f"(검출률 {rate * 100:.1f}%, 거리 {st['dist_m']:.2f} m)")
+                rel_now = tape_cm - stations[0]["tape_lat_cm"] if stations else 0.0
+                print(f"  횡: 줄자 {tape_cm:+.2f} cm (상대 {rel_now:+.2f}) "
+                      f"→ 마커 {st['dlat_m'] * 100:+.3f} cm    검출률 {rate * 100:.1f}%")
+                md = marker_dist_of(st, a.tape_dist_3d)
+                if st["tape_dist_m"] is not None and math.isfinite(md):
+                    print(f"  거리: 줄자 {st['tape_dist_m']:.3f} m → 마커 {md:.3f} m "
+                          f"(차이 {(md - st['tape_dist_m']) * 100:+.2f} cm, "
+                          f"비 {md / st['tape_dist_m']:.4f})")
+                else:
+                    print(f"  거리: 마커 {st['dist_m']:.3f} m (3D) / "
+                          f"{st['horiz_dist_m']:.3f} m (수평) — 줄자 미입력")
             if rate < a.min_detect_rate:
                 print(f"  ⚠ 검출률이 {a.min_detect_rate * 100:.0f}% 미만이다 — "
                       "이 station 값은 표본이 얇다.")
@@ -659,12 +942,11 @@ def run_live(a):
 
             # station 마다 즉시 기록 — pose 경로 크래시로 앞선 station 을 잃지 않는다
             tracker.flush_frame_log(frames_csv, append=True)
-            write_stations(stations_csv, stations)
-            write_summary(summary_txt, stations,
-                          fit_scale([s["tape_cm"] / 100.0 for s in stations],
-                                    [s["dlat_m"] for s in stations]),
-                          a, tracker_src, note="진행 중 (station 마다 갱신)",
-                          yaw_deg=ref_yaw)
+            fit_now = fit_scale([s["tape_lat_cm"] / 100.0 for s in stations],
+                                [s["dlat_m"] for s in stations])
+            write_stations(stations_csv, stations, fit_now, a.tape_dist_3d)
+            write_summary(summary_txt, stations, fit_now, a, tracker_src,
+                          note="진행 중 (station 마다 갱신)", yaw_deg=ref_yaw)
     except (KeyboardInterrupt, EOFError):
         print("\n중단 — 여기까지 기록한다.")
     finally:
@@ -675,9 +957,9 @@ def run_live(a):
     if node.enc_bad:
         print(f"경고: 처리 못한 인코딩 {node.enc_bad}")
 
-    fit = fit_scale([s["tape_cm"] / 100.0 for s in stations],
+    fit = fit_scale([s["tape_lat_cm"] / 100.0 for s in stations],
                     [s["dlat_m"] for s in stations])
-    write_stations(stations_csv, stations)
+    write_stations(stations_csv, stations, fit, a.tape_dist_3d)
     txt = write_summary(summary_txt, stations, fit, a, tracker_src, yaw_deg=ref_yaw)
     print()
     print(txt)
@@ -693,7 +975,10 @@ def main():
     ap = argparse.ArgumentParser(
         description="마커 d_lateral 스케일·선형성 검증 (횡 offset 계단 시험)")
     ap.add_argument("--stations", default=None,
-                    help="줄자값(cm) 목록, 쉼표 구분. 첫 값이 기준선. 예: 0,5,-5,10,-10")
+                    help="'횡cm[:거리m]' 목록, 쉼표 구분. 첫 값이 기준선. "
+                         "예: 0,5,-5,10,-10  또는  0:4.25,5:4.26,-5:4.26")
+    ap.add_argument("--tape-dist-3d", action="store_true",
+                    help="줄자 거리를 카메라→마커 직선(3D)으로 쟀을 때. 기본은 수평(바닥) 거리")
     ap.add_argument("--seconds", type=float, default=4.0,
                     help="station 당 수집 시간(s). 기본 4.0 = ss_ref_refresh_sec 와 같다")
     ap.add_argument("--hz", type=float, default=10.0,
