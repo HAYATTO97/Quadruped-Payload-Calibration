@@ -208,6 +208,23 @@ walk  → ss_walk_settle_sec
 stop  → ss_post_forward_settle_sec
 ```
 
+### 계측 검증 (세션 전)
+```bash
+# 검출 go/no-go — 여백(quiet zone) 셀 수. 배치 거리에서 볼 것
+~/torch_env/bin/python tools/marker_probe.py --seconds 10
+
+# d_lateral 스케일·선형성 — 줄자로 잰 횡 offset 계단에 회귀. 기울기 ≈ 1 이어야 한다
+~/torch_env/bin/python tools/marker_lateral_accuracy.py --stations 0,5,-5,10,-10
+~/torch_env/bin/python tools/marker_lateral_accuracy.py --selftest   # 하드웨어 없이
+```
+
+**프레임 표준편차를 오차로 보고하지 말 것.** 10Hz 프레임 간 오차는 독립이 아니어서
+(같은 태그 자세 모호성·내부 파라미터·조명·태그 기울기) σ/√N 로 줄지 않고, 계통 오차는
+표준편차에 아예 안 나타난다. 태그 크기나 초점거리가 어긋나 있으면 모든 프레임이 같은
+비율로 틀리고 표준편차는 작게 나온다. `marker_lateral_accuracy.py` 가 내는 **잔차 sd** 가
+보고에 쓸 값이고, **기울기**가 개선폭(−44% 등)의 스케일을 보증한다.
+`MarkerReferenceLineTracker` 를 직접 불러 쓰므로 재구현이 아니라 실제 계측 경로를 검증한다.
+
 ### 평가 분석
 ```bash
 # 프레임 단위 지표 (치우침·잔차sd·드리프트·종점·최대) — 06-12 데이터에도 소급 적용
