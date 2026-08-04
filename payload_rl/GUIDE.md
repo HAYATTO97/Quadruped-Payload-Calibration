@@ -149,7 +149,9 @@ marker_tracker, agent, buffer, twist 제어)를 그대로 가져다 쓴다.
 bash scripts/s2_zed.sh
 
 # 터미널 2 — SAC 메인 (fresh 정지 세션 시작)
-bash scripts/s2_sac.sh
+bash scripts/s2_sac.sh <param초> <walk초> <stop초>
+#   정착 시간 3종은 measure_settle.py 실측값 필수, 0 이하·비숫자면 실행 거부
+#   (수집에서 지배적인 값은 post_action — 짧으면 큰 액션일수록 과도분이 남아 보상이 치우친다)
 #   이어서: -p resume:=true 추가  /  야간 검출: -p detector_profile:=day
 
 # 터미널 3 — 마커 모니터 (배치 확인: 검출● / d≈4m / |y|<0.3 / |yaw|<3°)
@@ -194,7 +196,16 @@ bash scripts/s2_eval.sh B   # GP θ̂  (0, -0.03, 9.0)
 bash scripts/s2_eval.sh C   # SAC clean82 actor (deterministic)
 
 # RCB 방식 — trial 마다 조건을 바꿔 시간 효과를 블록으로 흡수 (권장)
-bash scripts/s2_eval_rcb.sh <정착대기초>   # 실측값 필수, 0 이하면 실행 거부
+bash scripts/s2_eval_rcb.sh <param초> <walk초> <stop초>   # 실측값 필수, 0 이하면 실행 거부
+```
+
+정착 시간 인자 셋은 수집·평가가 `scripts/_settle_args.sh` 로 공유한다. 출처는
+`tools/measure_settle.py` 의 세 모드다:
+
+```
+param → ss_pre_standstill_settle_sec, ss_post_action_settle_sec
+walk  → ss_walk_settle_sec
+stop  → ss_post_forward_settle_sec
 ```
 
 ### 평가 분석

@@ -1,27 +1,19 @@
 #!/bin/bash
 # 3-way 재평가 — 무작위 완전블록(RCB) 세션. 조건을 trial 마다 바꿔서 시간 효과를 상쇄한다.
 #
-# 사용: bash s2_eval_rcb.sh <정착대기초>
-#   예: bash s2_eval_rcb.sh 3.0
+# 사용: bash s2_eval_rcb.sh <param초> <walk초> <stop초>
+#   예: bash s2_eval_rcb.sh 3.0 1.4 0.9
 #
-# 정착대기초는 반드시 tools/measure_settle.py 로 실측한 값을 넣는다. 이 값이 0 이면
+# 정착 시간 셋은 반드시 tools/measure_settle.py 로 실측한 값을 넣는다. 이 값이 0 이면
 # 보정값을 바꾼 직후에 자세를 측정하게 되고, 그게 06-12 평가에서 각 세션 첫 trial 을
 # 오염시킨 원인이다. RCB 는 매 trial 조건이 바뀌므로 전 trial 이 그 상태가 된다.
+# 검증·인자 매핑은 _settle_args.sh 에 있다 (수집 스크립트와 공유).
 #
 # 설계·분석 계획: results/payload_rl/docs/payload_rl_eval_protocol_20260728.md
 set -euo pipefail
 
-SETTLE="${1:-}"
-if [ -z "$SETTLE" ]; then
-  echo "사용법: bash s2_eval_rcb.sh <정착대기초>"
-  echo "  먼저 실측: python3 tools/measure_settle.py --repeat 3 --dwell 20"
-  echo "  summary.txt 의 '권장 ss_pre_standstill_settle_sec' 값을 넣는다"
-  exit 1
-fi
-if [ "$(echo "$SETTLE <= 0" | bc -l)" = "1" ]; then
-  echo "정착대기초가 0 이하다 ($SETTLE). 실측값을 넣어야 한다 — 위 주석 참고."
-  exit 1
-fi
+SETTLE_USAGE_NAME="s2_eval_rcb.sh"
+source "$(dirname "$0")/_settle_args.sh" "$@"
 
 source ~/torch_env/bin/activate
 source ~/chamdog_ws/install/setup.bash
@@ -44,7 +36,8 @@ SCHED="B,A,C,B,A,C,B,C,A,B,A,C,C,A,B,A,C,B,B,C,A,A,C,B,C,A,B,C,B,A,C,B,A,B,C,A,C
 # warm-up 5 trial 은 A,B,C,A,B 로 순환한다 — 스케줄을 소비하지 않고 분석에서도 빠지지만
 #   (warmup=1) 조건 전환·정착 대기·C 정책 호출·신규 CSV 컬럼을 실기에서 점검하는 구간이다.
 #   여기서 로그를 보고 이상이 없을 때만 본 세션으로 넘어간다.
-echo "[eval RCB] 54 trial (18 블록) + warm-up 5 (A,B,C,A,B), 정착 대기 ${SETTLE}s"
+echo "[eval RCB] 54 trial (18 블록) + warm-up 5 (A,B,C,A,B)"
+echo "           정착 대기: param ${SETTLE_PARAM}s / walk ${SETTLE_WALK}s / stop ${SETTLE_STOP}s"
 exec ros2 run payload_rl sac_calibrator --ros-args \
   --params-file "$(ros2 pkg prefix payload_rl)/share/payload_rl/config/sac_stationary_config.yaml" \
   -p mode:=stationary -p lateral_source:=marker -p enable_marker:=true \
@@ -53,12 +46,14 @@ exec ros2 run payload_rl sac_calibrator --ros-args \
   -p eval_ckpt_path:="$CKPT" \
   -p ss_n_trials:=90 \
   -p ss_warmup_trials:=5 \
-  -p ss_pre_standstill_settle_sec:="$SETTLE" \
-  -p ss_post_action_settle_sec:="$SETTLE" \
+  -p ss_pre_standstill_settle_sec:="$SETTLE_PARAM" \
+  -p ss_post_action_settle_sec:="$SETTLE_PARAM" \
+  -p ss_walk_settle_sec:="$SETTLE_WALK" \
+  -p ss_post_forward_settle_sec:="$SETTLE_STOP" \
   -p ss_eval_schedule:="$SCHED" \
   -p ss_eval_offsets_a:="[0.0, 0.0, 8.0]" \
   -p ss_eval_offsets_b:="[0.0, -0.03, 9.0]" \
-  -p ss_walk_settle_sec:=1.0 \
   -p ss_ref_refresh_sec:=4.0 \
   -p ss_ref_refresh_min_frames:=5 \
-  -p ss_ref_discard_on_low:=true
+  -p ss_ref_discard_on_low:=true \
+  "${SETTLE_REST[@]}"
