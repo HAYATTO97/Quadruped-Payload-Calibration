@@ -187,6 +187,67 @@ def plot_online(rows, session, src, out_dir, warmup_steps=32):
     return p
 
 
+def plot_online_learning(rows, session, src, out_dir,
+                         warmup_steps=32, batch_size=16):
+    """온라인 학습 자체의 곡선 — critic/actor loss 와 엔트로피 온도 alpha.
+
+    성능 그림(plot_online)과 다른 것을 본다. 저쪽은 "로봇이 얼마나 똑바로 걸었나",
+    이쪽은 "학습기가 어떻게 움직였나" 다.
+
+    **경계가 두 개다.** 하나로 착각하기 쉬워서 둘 다 그린다:
+      episode = batch_size  그래디언트 갱신 시작 (버퍼가 batch 만큼 모인 시점)
+      episode = warmup_steps + 1  정책이 액션을 내기 시작 (그 전엔 랜덤)
+    그 사이 구간은 **행동은 랜덤인데 학습은 돌아가는** 구간이다.
+    """
+    ep = np.array([_f(r, "episode") for r in rows])
+    critic = np.array([_f(r, "critic_loss") for r in rows])
+    actor = np.array([_f(r, "actor_loss") for r in rows])
+    alpha = np.array([_f(r, "alpha") for r in rows])
+
+    # 갱신 전 구간은 0 이 기록된다 — 측정값이 아니라 "아직 안 했음" 이므로
+    # 로그 축에서 빼야 한다. 0 을 그대로 두면 로그 축이 그 점을 버리면서
+    # 선이 조용히 끊기거나 축 범위가 무너진다.
+    started = ep >= batch_size
+    critic_m = np.where(started & (critic > 0), critic, np.nan)
+    actor_m = np.where(started, actor, np.nan)
+
+    fig, axes = plt.subplots(1, 3, figsize=(14.5, 3.8))
+    panels = [
+        (axes[0], critic_m, "critic loss", "Critic loss (TD error)", True),
+        (axes[1], actor_m, "actor loss", "Actor loss (policy objective)", False),
+        (axes[2], alpha, "alpha", "Entropy temperature (alpha)", False),
+    ]
+    for i, (ax, y, ylab, title, logy) in enumerate(panels):
+        ax.plot(ep, y, color=SERIES[i], lw=2.0, zorder=4)
+        # 두 경계. 색이 아니라 선 모양으로 구분한다 — 계열색이 아니라 주석이다.
+        ax.axvline(batch_size, color=INK2, lw=1.0, ls=":", zorder=2)
+        ax.axvline(warmup_steps + 1, color=INK2, lw=1.0, ls="--", zorder=2)
+        if logy:
+            ax.set_yscale("log")
+        ax.set_xlabel("episode")
+        ax.set_ylabel(ylab)
+        ax.set_title(title, color=INK, loc="left")
+        ax.grid(True, which="major", axis="y", zorder=0)
+        ax.set_axisbelow(True)
+        for s in ("top", "right"):
+            ax.spines[s].set_visible(False)
+
+    # 경계 설명은 패널 안이 아니라 캡션에 한 번만 둔다. 패널마다 쓰면 곡선과 겹치고,
+    # 세 번 쓰면 잉크만 늘고 알려주는 건 같다.
+    fig.suptitle(f"Online RL — learning dynamics   session {session}   "
+                 f"n={len(rows)}", x=0.006, ha="left", fontsize=10, color=INK)
+    fig.text(0.006, -0.03,
+             f"source: {os.path.basename(src)}     "
+             f"dotted line = updates start (buffer reaches batch {batch_size})     "
+             f"dashed line = policy actions start (after {warmup_steps} random)",
+             fontsize=7.5, color=INK2)
+    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    p = os.path.join(out_dir, f"online_learning_{session}.png")
+    fig.savefig(p, dpi=140, bbox_inches="tight")
+    plt.close(fig)
+    return p
+
+
 def find_offline_logs(tags):
     """태그별 최신 offline 로그. 태그를 안 주면 최신 2개 실행을 고른다."""
     all_logs = sorted(glob.glob(f"{BASE}/offline_logs/*.csv"),
@@ -264,6 +325,8 @@ def main():
                     help="오프라인 학습 태그 쉼표 구분 (생략 시 최신 2개)")
     ap.add_argument("--warmup-steps", type=int, default=32,
                     help="랜덤 탐색 구간 (config warmup_steps 와 같게)")
+    ap.add_argument("--batch-size", type=int, default=16,
+                    help="온라인 갱신이 시작되는 버퍼 크기 (config batch_size 와 같게)")
     ap.add_argument("--out", default="")
     args = ap.parse_args()
 
@@ -278,6 +341,8 @@ def main():
         src, rows = load_session(session)
         print(f"[online]  세션 {session}  {os.path.basename(src)}  n={len(rows)}")
         made.append(plot_online(rows, session, src, out_dir, args.warmup_steps))
+        made.append(plot_online_learning(rows, session, src, out_dir,
+                                         args.warmup_steps, args.batch_size))
 
     if args.mode in ("offline", "both"):
         tags = [t.strip() for t in args.tags.split(",") if t.strip()]
