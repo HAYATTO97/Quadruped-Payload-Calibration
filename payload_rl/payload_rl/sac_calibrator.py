@@ -284,14 +284,22 @@ class SACCalibratorNode(Node):
         # ═══════════════════════════════════════
         # Callback groups (MultiThreadedExecutor 전제)
         # ═══════════════════════════════════════
-        # IMU / marker image 는 fall 감지·마커 갱신용이라 다른 콜백이 블로킹돼도
-        # 독립적으로 돌아야 한다 → ReentrantCallbackGroup (다른 thread 에서 동시 실행).
+        # IMU 는 fall 감지용이라 다른 콜백이 블로킹돼도 독립적으로 돌아야 한다
+        # → ReentrantCallbackGroup (다른 thread 에서 동시 실행).
         # set_param service client 도 async future 를 다른 thread 에서 완료시켜야 하므로
         # ReentrantCallbackGroup. 그 외 (timer·service server·느린 subscription) 는
         # MutuallyExclusive (default) 로 FSM race 를 막는다.
         self._sensor_cb_group = ReentrantCallbackGroup()
         self._svc_cb_group = ReentrantCallbackGroup()
         self._default_cb_group = MutuallyExclusiveCallbackGroup()
+        # marker image 는 전용 MutuallyExclusive 그룹이다 — Reentrant 면 안 된다.
+        # pupil_apriltags 의 Detector 는 thread-safe 가 아니라서 여러 thread 가 하나뿐인
+        # C detector 에 동시 진입하면 힙이 깨지고 프로세스가 SIGSEGV 로 죽는다.
+        # (2026-08-04 재현: 3개 thread 가 동시에 bindings.py:477 detect 안에 있었다.
+        #  06-12 trial 43 SIGABRT 도 같은 원인으로 보인다. nthreads=1 은 AprilTag *내부*
+        #  스레드만 막을 뿐 콜백 병렬성은 그대로다.)
+        # IMU 와는 별도 그룹이라 마커 검출이 느려도 fall 감지는 계속 돈다.
+        self._marker_cb_group = MutuallyExclusiveCallbackGroup()
 
         # /set_param service client (V60 payload 파라미터 반영용)
         self._set_param_client = None
@@ -319,6 +327,8 @@ class SACCalibratorNode(Node):
         self._marker_camera_params = None
         self._marker_last_detect_t = 0.0
         self._marker_consec_lost = 0
+        # detector 동시 진입 방지 (SIGSEGV). 자세한 근거는 _marker_img_cb 주석.
+        self._marker_detect_lock = threading.Lock()
         # 시각화 전용 EMA (학습에는 영향 없음) — 노이즈 스무딩
         self._viz_robot_pos_ema = None       # np.array (3,)
         self._viz_robot_hdg_ema = None       # np.array (3,)
@@ -373,7 +383,9 @@ class SACCalibratorNode(Node):
             Image, "/zed/zed_node/depth/depth_registered",
             self._depth_cb, depth_qos)
 
-        # Marker image 구독 (marker mode 일 때만) — sensor group 으로 블로킹 회피
+        # Marker image 구독 (marker mode 일 때만).
+        # 전용 MutuallyExclusive 그룹 — detector 가 thread-safe 가 아니다 (위 주석 참조).
+        # QoS depth=1 + BEST_EFFORT 라 검출이 밀리면 오래된 프레임은 미들웨어가 버린다.
         if self._marker_use:
             marker_topic = str(self._p("marker_topic"))
             img_qos = QoSProfile(
@@ -381,7 +393,7 @@ class SACCalibratorNode(Node):
                 history=HistoryPolicy.KEEP_LAST, depth=1)
             self.create_subscription(
                 Image, marker_topic, self._marker_img_cb, img_qos,
-                callback_group=self._sensor_cb_group)
+                callback_group=self._marker_cb_group)
             self.get_logger().info(f"Marker image 구독: {marker_topic}")
 
         # ═══════════════════════════════════════
@@ -779,9 +791,25 @@ class SACCalibratorNode(Node):
         return cv2.cvtColor(img, code)
 
     def _marker_img_cb(self, msg: Image):
-        """ZED rectified raw image → AprilTag 검출 → marker_tracker 갱신."""
+        """ZED rectified raw image → AprilTag 검출 → marker_tracker 갱신.
+
+        detector 직렬화는 구독의 MutuallyExclusiveCallbackGroup 이 보장한다. 이 lock 은
+        그 불변식이 깨져도(그룹 설정 변경·다른 경로에서 호출) 프로세스가 죽지 않게 하는
+        2차 방어다 — detector 동시 진입은 예외가 아니라 SIGSEGV 라 복구가 안 된다.
+        이미 검출 중이면 이 프레임은 버린다. 어차피 marker_detect_hz 로 솎아내는
+        데이터라, 기다렸다 처리하면 오래된 프레임만 쌓인다.
+        """
         if self._marker_detector is None:
             return
+        if not self._marker_detect_lock.acquire(blocking=False):
+            return
+        try:
+            self._marker_img_cb_locked(msg)
+        finally:
+            self._marker_detect_lock.release()
+
+    def _marker_img_cb_locked(self, msg: Image):
+        """_marker_img_cb 의 본문. 반드시 _marker_detect_lock 을 쥔 채 호출한다."""
         now = time.time()
         hz = float(self._p("marker_detect_hz"))
         if hz > 0 and (now - self._marker_last_detect_t) < (1.0 / hz):
