@@ -1,25 +1,48 @@
 #!/bin/bash
 # 3-way 재평가 — 무작위 완전블록(RCB) 세션. 조건을 trial 마다 바꿔서 시간 효과를 상쇄한다.
 #
-# 사용: bash s2_eval_rcb.sh <param초> <walk초> <stop초>
-#   예: bash s2_eval_rcb.sh 3.0 1.4 0.9
+# 사용: bash s2_eval_rcb.sh [<param초> <walk초> <stop초>]
+#   예: bash s2_eval_rcb.sh 3.0 1.4 0.9   /  bash s2_eval_rcb.sh   (config 값으로)
 #
-# 정착 시간 셋은 반드시 tools/measure_settle.py 로 실측한 값을 넣는다. 이 값이 0 이면
-# 보정값을 바꾼 직후에 자세를 측정하게 되고, 그게 06-12 평가에서 각 세션 첫 trial 을
-# 오염시킨 원인이다. RCB 는 매 trial 조건이 바뀌므로 전 trial 이 그 상태가 된다.
-# 검증·인자 매핑은 _settle_args.sh 에 있다 (수집 스크립트와 공유).
+# 정착 시간 셋은 tools/measure_settle.py 로 실측한 값을 쓴다. 생략하면 params-file 값으로
+# 돌고 그 값이 화면에 찍힌다. 이 값이 0 이면 보정값을 바꾼 직후에 자세를 측정하게 되고,
+# 그게 06-12 평가에서 각 세션 첫 trial 을 오염시킨 원인이다. RCB 는 매 trial 조건이
+# 바뀌므로 전 trial 이 그 상태가 된다 — 평가에서는 특히 실측값을 쓸 것.
+# 인자 매핑은 _settle_args.sh 에 있다 (수집 스크립트와 공유).
 #
 # 설계·분석 계획: results/payload_rl/docs/payload_rl_eval_protocol_20260728.md
 set -euo pipefail
 
 SETTLE_USAGE_NAME="s2_eval_rcb.sh"
 source "$(dirname "$0")/_settle_args.sh" "$@"
+source "$(dirname "$0")/_artifacts.sh"
 
+# colcon 의 setup.bash 는 COLCON_TRACE 를 미정의 상태로 참조한다 — set -u 아래서는
+# "unbound variable" 로 죽는다. source 구간만 -u 를 끈다.
+set +u
 source ~/torch_env/bin/activate
 source ~/chamdog_ws/install/setup.bash
+set -u
 export PYTHONFAULTHANDLER=1
 
-CKPT=~/chamdog_ws/results/payload_rl_stationary/offline_ckpts/clean82_20260612_163535_best.pt
+CFG="$(ros2 pkg prefix payload_rl)/share/payload_rl/config/sac_stationary_config.yaml"
+BASE="$(artifacts_results_dir "$CFG" "${SETTLE_REST[@]}")"
+
+# 평가할 정책 — 기본은 offline_ckpts 의 최신 *_best.pt (= 방금 재학습한 것).
+# 특정 ckpt 로 평가하려면 EVAL_CKPT 로 지정한다:
+#   EVAL_CKPT=$BASE/offline_ckpts/clean82_20260612_163535_best.pt bash scripts/s2_eval_rcb.sh 3.0 1.4 0.9
+# 06-12 3-way 와 같은 정책은 clean82_20260612_163535_best.pt 다. 최신으로 돌리면
+# 그때 결과와 직접 비교할 수 없다 — 조건 C 의 정책이 바뀌기 때문이다.
+CKPT="${EVAL_CKPT:-$(artifacts_latest_ckpt "$BASE" || true)}"
+if [ -z "$CKPT" ]; then
+  echo "평가할 체크포인트가 없다: $BASE/offline_ckpts/ 가 비었다." >&2
+  echo "  먼저 오프라인 학습을 돌리거나 EVAL_CKPT=<경로> 로 지정할 것." >&2
+  exit 1
+fi
+if [ ! -f "$CKPT" ]; then
+  echo "체크포인트 파일이 없다: $CKPT" >&2
+  exit 1
+fi
 
 # 시드 20260728 으로 생성한 확정 스케줄 (18 블록 × 3 조건 = 54 trial).
 # 6가지 순열을 각 3회씩 배치해 블록 내 위치가 완전 균형(각 조건 1st/2nd/3rd 정확히 6회)이다.
@@ -37,23 +60,21 @@ SCHED="B,A,C,B,A,C,B,C,A,B,A,C,C,A,B,A,C,B,B,C,A,A,C,B,C,A,B,C,B,A,C,B,A,B,C,A,C
 #   (warmup=1) 조건 전환·정착 대기·C 정책 호출·신규 CSV 컬럼을 실기에서 점검하는 구간이다.
 #   여기서 로그를 보고 이상이 없을 때만 본 세션으로 넘어간다.
 echo "[eval RCB] 54 trial (18 블록) + warm-up 5 (A,B,C,A,B)"
-echo "           정착 대기: param ${SETTLE_PARAM}s / walk ${SETTLE_WALK}s / stop ${SETTLE_STOP}s"
+echo "           정책 ckpt: $CKPT${EVAL_CKPT:+  (EVAL_CKPT 지정)}"
+settle_report "$CFG"
 exec ros2 run payload_rl sac_calibrator --ros-args \
-  --params-file "$(ros2 pkg prefix payload_rl)/share/payload_rl/config/sac_stationary_config.yaml" \
+  --params-file "$CFG" \
   -p mode:=stationary -p lateral_source:=marker -p enable_marker:=true \
   -p auto_continue:=false -p eval_mode:=true -p resume:=true -p rich_display:=false \
   -p init_offset_x:=0.0 -p init_offset_y:=0.0 -p payload_mass:=8.0 \
   -p eval_ckpt_path:="$CKPT" \
   -p ss_n_trials:=90 \
   -p ss_warmup_trials:=5 \
-  -p ss_pre_standstill_settle_sec:="$SETTLE_PARAM" \
-  -p ss_post_action_settle_sec:="$SETTLE_PARAM" \
-  -p ss_walk_settle_sec:="$SETTLE_WALK" \
-  -p ss_post_forward_settle_sec:="$SETTLE_STOP" \
   -p ss_eval_schedule:="$SCHED" \
   -p ss_eval_offsets_a:="[0.0, 0.0, 8.0]" \
   -p ss_eval_offsets_b:="[0.0, -0.03, 9.0]" \
   -p ss_ref_refresh_sec:=4.0 \
   -p ss_ref_refresh_min_frames:=5 \
   -p ss_ref_discard_on_low:=true \
+  "${SETTLE_ROS_ARGS[@]}" \
   "${SETTLE_REST[@]}"

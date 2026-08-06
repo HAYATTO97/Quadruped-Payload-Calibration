@@ -1773,6 +1773,15 @@ class SACCalibratorNode(Node):
     # ═══════════════════════════════════════════
 
     def _save_checkpoint(self):
+        # 평가 세션은 아무것도 저장하지 않는다.
+        # eval_mode 는 학습을 안 하고(_do_sac_updates skip) buffer/meta 도 안 읽으므로,
+        # 여기서 저장하면 빈 버퍼(=수집분 소멸)와 episodes=0 짜리 meta.json 을 쓰는
+        # 순수 파괴 동작이 된다. 06-12 저녁 평가 세션이 그렇게 buffer/replay_buffer.npz
+        # 를 1,154 B 로, checkpoints/ 를 ep_0000.pt + latest.pt 로 갈아치웠다.
+        # 평가 쪽 산출물은 _save_eval_meta() 와 세션 state 파일이 따로 남긴다.
+        if self._p("eval_mode"):
+            return
+
         ckpt_path = f"{self._ckpt_dir}/latest.pt"
         self.agent.save(ckpt_path)
         self.buffer.save(self._buffer_path)

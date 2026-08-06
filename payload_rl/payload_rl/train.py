@@ -13,8 +13,11 @@ Modes:
   - Action coverage 진단: policy action 이 buffer 분포 안에 들어오는지
   - buffer 3종 중 선택 (원본 / strict / relaxed)
 
+버퍼 선택은 기본이 **가장 최근 세션**이다 (--buffer-dir 미지정 시 _resolve_buffer_dir()).
+예전 세션으로 학습하려면 --buffer-dir 로 보관 폴더를, 또는 --buffer 로 파일을 직접 준다.
+
 Usage:
-  # Offline SAC on strict-filtered buffer
+  # Offline SAC on strict-filtered buffer (최신 세션)
   python3 -m payload_rl.train --mode offline_sac --buffer-variant strict \
       --steps 20000 --gamma 0.0 --out-tag strict_sac
 
@@ -22,13 +25,18 @@ Usage:
   python3 -m payload_rl.train --mode bc --buffer-variant original \
       --steps 10000 --out-tag orig_bc
 
+  # 예전 세션 버퍼로 (보관 폴더 지정)
+  python3 -m payload_rl.train --buffer-dir ~/chamdog_ws/results/payload_rl_stationary/buffer_20260612_210200
+
   # 경로 직접 지정
   python3 -m payload_rl.train --mode bc --buffer ~/custom/buf.npz
 """
 
 import argparse
+import glob
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime
@@ -47,17 +55,49 @@ from payload_rl.mdp import OBS_DIM, ACTION_DIM
 from payload_rl.agent import SACAgent, GaussianPolicy, TD3BCAgent, CQLAgent
 
 BASE = os.path.expanduser("~/chamdog_ws/results/payload_rl_stationary")
+
+# variant → 버퍼 폴더 안의 파일 이름. 폴더는 _resolve_buffer_dir() 이 고른다.
+# (예전에는 절대 경로를 박아 뒀는데, 수집 스크립트가 이전 세션 버퍼를
+#  buffer_YYYYMMDD_HHMMSS/ 로 보관하게 되면서 폴더가 여러 개가 됐다.)
 BUFFER_VARIANTS = {
-    "original":     f"{BASE}/buffer/replay_buffer.npz",
-    "strict":       f"{BASE}/buffer/buffer_filtered_strict.npz",
-    "relaxed":      f"{BASE}/buffer/buffer_filtered_relaxed.npz",
-    "1f_warmup":    f"{BASE}/buffer/buffer_filtered_1f_warmup.npz",
-    "1f_nowarmup":  f"{BASE}/buffer/buffer_filtered_1f_nowarmup.npz",
-    "1s_nowarmup":  f"{BASE}/buffer/buffer_filtered_1s_nowarmup.npz",
-    "2s_nowarmup":  f"{BASE}/buffer/buffer_filtered_2s_nowarmup.npz",
-    "3s_nowarmup":  f"{BASE}/buffer/buffer_filtered_3s_nowarmup.npz",
-    "marker_lost":  f"{BASE}/buffer/buffer_filtered_marker_lost.npz",
+    "original":     "replay_buffer.npz",
+    "strict":       "buffer_filtered_strict.npz",
+    "relaxed":      "buffer_filtered_relaxed.npz",
+    "1f_warmup":    "buffer_filtered_1f_warmup.npz",
+    "1f_nowarmup":  "buffer_filtered_1f_nowarmup.npz",
+    "1s_nowarmup":  "buffer_filtered_1s_nowarmup.npz",
+    "2s_nowarmup":  "buffer_filtered_2s_nowarmup.npz",
+    "3s_nowarmup":  "buffer_filtered_3s_nowarmup.npz",
+    "marker_lost":  "buffer_filtered_marker_lost.npz",
 }
+
+
+def _resolve_buffer_dir(base: str = "") -> str:
+    """가장 최근 버퍼 폴더.
+
+    수집 중/직후에는 live `buffer/` 가 최신이다. 그게 없거나 비어 있으면
+    (수집 전에 보관만 해둔 상태) 보관된 `buffer_YYYYMMDD_HHMMSS/` 중 stamp 가 가장 큰
+    것을 쓴다. mtime 이 아니라 이름으로 고르는 이유는 resume 복원이 cp 로 이뤄져서
+    폴더 mtime 이 '복사한 시각' 으로 바뀌기 때문이다 — 이름의 stamp 는 접두사가 같아
+    사전순이 곧 시간순이다. stamp 형식이 아닌 이름(buffer_session1_20260612 처럼 손으로
+    만든 것)만 있으면 사전순이 무의미하므로 mtime 으로 넘어간다.
+    (scripts/_artifacts.sh 의 _artifacts_newest_archive() 와 같은 규칙)
+
+    보관은 scripts/_artifacts.sh 의 artifacts_archive() 가 수집 시작 전에 한다.
+    """
+    base = base or BASE
+    live = os.path.join(base, "buffer")
+    if os.path.isdir(live) and any(f.endswith(".npz") for f in os.listdir(live)):
+        return live
+    archived = [d for d in glob.glob(os.path.join(base, "buffer_*"))
+                if os.path.isdir(d)]
+    if not archived:
+        return live          # 없으면 live 경로 그대로 — 아래에서 파일 없음으로 잡힌다
+    stamped = [d for d in archived
+               if re.fullmatch(r"buffer_\d{8}_\d{6}", os.path.basename(d))]
+    if stamped:
+        return max(stamped)          # 사전순 = 시간순
+    return max(archived, key=os.path.getmtime)
 
 
 # ────────────────────────────────────────────────────────────────
@@ -355,10 +395,20 @@ def _write_log_header(path: str, cols):
 
 def _resolve_buffer(args) -> str:
     if args.buffer:
-        return args.buffer
-    if args.buffer_variant in BUFFER_VARIANTS:
-        return BUFFER_VARIANTS[args.buffer_variant]
-    raise ValueError(f"unknown buffer-variant: {args.buffer_variant}")
+        return os.path.expanduser(args.buffer)
+    if args.buffer_variant not in BUFFER_VARIANTS:
+        raise ValueError(f"unknown buffer-variant: {args.buffer_variant}")
+    bdir = (os.path.expanduser(args.buffer_dir) if args.buffer_dir
+            else _resolve_buffer_dir())
+    path = os.path.join(bdir, BUFFER_VARIANTS[args.buffer_variant])
+    if not os.path.exists(path):
+        raise FileNotFoundError(
+            f"버퍼가 없다: {path}\n"
+            f"  버퍼 폴더: {bdir} "
+            f"({'지정' if args.buffer_dir else '자동=최신'})\n"
+            f"  다른 세션 것을 쓰려면 --buffer-dir 또는 --buffer 로 지정할 것. "
+            f"후보: {sorted(os.path.basename(d) for d in glob.glob(f'{BASE}/buffer*') if os.path.isdir(d))}")
+    return path
 
 
 # ────────────────────────────────────────────────────────────────
@@ -372,8 +422,11 @@ def parse_args():
                    default="offline_sac")
     p.add_argument("--buffer-variant", choices=list(BUFFER_VARIANTS.keys()),
                    default="strict")
+    p.add_argument("--buffer-dir", default="",
+                   help="버퍼 폴더 지정 (기본: 최신 — live buffer/, 없으면 "
+                        "보관된 buffer_YYYYMMDD_HHMMSS/ 중 최신)")
     p.add_argument("--buffer", default="",
-                   help="경로를 직접 주면 buffer-variant 는 무시")
+                   help="파일 경로를 직접 주면 buffer-variant/buffer-dir 는 무시")
     p.add_argument("--out-tag", default="",
                    help="출력 파일명 prefix (비우면 mode_variant 사용)")
 
