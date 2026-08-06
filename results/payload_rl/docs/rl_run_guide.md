@@ -160,8 +160,13 @@ step 500 짜리가 best 로 남았다. **train loss 는 133 → 15 로 정상 �
 
 - **정착 시간 미검증** — 페이로드를 달고 `measure_settle --mode param` 을 돌려야 한다.
   판정선은 3.87s (액션→전진 최소 간격 실측). 08-05 데이터는 이 전제 미검증 상태로 쓴다.
-- **d_lateral 스케일 미검증** — `marker_lateral_accuracy.py` 계단 시험이 station 0 에서
-  멈춰 있다(NO-GO). 개선폭 cm 값 자체의 눈금이 확인 안 됐다.
+- **d_lateral 4m 잔차 sd** — 스케일 **자체는 검증됐다**: 06-09 격자(19점, [2,3,4,5]m ×
+  5횡편차) 재분석 결과 pooled 기울기 0.9684 ± 0.0186 (−3.2%, 1과 t=−1.70 으로 구별 안 됨,
+  허용 ±5% 안). 남은 건 **4 m 잔차 sd 2.63 cm** 하나다 — 다른 거리(0.35~0.96 cm)의 6~7배고,
+  B vs C 차이 0.9~1.8 cm 보다 크다. 06-09 은 흰 여백 수정(08-03) 전이고 그때 4~4.5 m
+  검출률이 36%(현재 100%)였으므로 검출 품질 탓으로 보인다.
+  **검증 명령** (4 m 한 거리, 횡 5점, 10분 — 06-09 과 같은 도구라 전후 비교가 깨끗하다):
+  `ros2 launch payload_rl marker_accuracy.launch.py`
 - **검출 3.55 Hz vs 벤치마크 5.7 fps** — 62%. ZED 발행율인지 노드 내 부하인지 미확인.
   ZED 켜질 때 `ros2 topic hz /zed/zed_node/rgb/image_rect_color` 로 갈린다.
 - **GP 입력 ≠ SAC 입력** — GP 는 세션 폴더의 stats 전부(짧게 죽은 세션 포함)를 읽어
@@ -183,6 +188,11 @@ step 500 짜리가 best 로 남았다. **train loss 는 133 → 15 로 정상 �
 **경로가 코드에 박혀 있는지 본다** — `gp_estimate.py` 는 `20260612` 가 하드코딩돼 있어
 새 데이터를 모아도 조용히 옛 결과를 냈다(08-06 수정). `plot_offline.py`(ws 전용)는
 아직 4월 variant 목록이 박혀 있다 — 쓰지 말고 `plot_learning.py` 를 쓴다.
+
+**선행 측정을 찾을 때 ws 결과 폴더도 훑는다** — 저장소 `results/payload_rl/` 에만 있는 게
+아니다. 실제로 08-06 에 "마커 스케일 검증이 없다" 고 하루 종일 말했는데, 06-09 격자 측정
+19점이 `~/chamdog_ws/results/payload_rl_stationary/marker_accuracy/` 에 그래프까지 있었다.
+도구(`marker_accuracy_eval.py`)도 ws 전용이라 저장소 grep 으로는 안 잡힌다.
 
 ---
 
