@@ -1,0 +1,193 @@
+# 강화학습 실행 가이드 (온라인 · 오프라인 · 그래프)
+
+**마지막 실측 검증: 2026-08-06**
+
+이 문서는 날짜 스탬프 없이 계속 갱신한다. 날짜별 경위는 `worklog/` 에 있다.
+
+---
+
+## 1. 전체 그림
+
+| 단계 | 무엇 | 로봇 | 산출물 | 명령 |
+|---|---|---|---|---|
+| 온라인 RL | 걸으면서 trial 마다 정책 갱신 | **필요** | `buffer/replay_buffer.npz` | `bash scripts/s2_sac.sh` |
+| 필터 | pose flip 오측 제거 | 불필요 | `buffer_filtered_pose_flip.npz` | `s3_offline.sh` 안에 포함 |
+| 오프라인 RL | 버퍼로 정책 재학습 → **조건 C** | 불필요 | `offline_ckpts/*_best.pt` | `bash scripts/s3_offline.sh` |
+| GP 적합 | 곡면 최저점 θ̂ → **조건 B** | 불필요 | 표준출력 | `s3_offline.sh` 안에 포함 |
+| 그래프 | 성능 곡선 | 불필요 | `results/payload_rl/learning_curves/` | `python3 tools/plot_learning.py` |
+| 3-way 평가 | A/B/C 비교 | **필요** | `stats/training_stats_*.csv` | `bash scripts/s2_eval_rcb.sh` |
+
+노트북으로 2~5단계를 한 번에: `notebooks/rl_run_and_plot.ipynb`
+
+---
+
+## 2. 파이썬 환경이 셋으로 갈린다
+
+**검증 명령**
+```bash
+~/torch_env/bin/python3 -c "import torch, matplotlib; print('ok')"
+~/yolo_env/bin/python3  -c "import sklearn; print(sklearn.__version__)"
+python3 -c "import scipy"        # 실패하는 게 정상이다
+```
+
+| 용도 | 인터프리터 | 이유 |
+|---|---|---|
+| 온라인/오프라인 RL, 그래프 | `~/torch_env` | torch + matplotlib |
+| GP 적합 | `~/yolo_env` | sklearn 1.7.2 (torch_env 에 없음) |
+| 시스템 `python3` | **쓰지 말 것** | numpy 2.2.6 vs scipy 불일치 → `numpy.core.multiarray failed to import` |
+
+`scripts/s3_offline.sh` 가 단계별로 맞는 인터프리터를 골라 부르므로, 스크립트를 쓰면
+신경 안 써도 된다. 노트북 커널은 `torch_env` 로 띄운다.
+
+---
+
+## 3. 온라인 RL
+
+```bash
+bash scripts/s2_zed.sh        # 터미널 1: ZED
+bash scripts/s2_sac.sh        # 터미널 2: 수집 + 학습
+bash scripts/s2_monitor.sh    # 터미널 3: 모니터 (선택)
+```
+
+**시작 전 확인 — 페이로드가 물리적으로 실려 있는가.** 파라미터 `PAYLOAD_MASS=8` 이
+읽혀도 그건 값이지 실물이 아니다. 2026-08-06 에 페이로드 없이 정착 시간을 재다가
+측정 2건을 통째로 버렸다.
+
+**검증 명령** (파라미터가 실제 반영됐는지 — 서비스 수락만으로는 부족하다)
+```bash
+ros2 service call /set_param ghost_manager_interfaces/srv/SetParam \
+  "{param: {planner: false, name: 'PC_PEXTB_Y', val: []}}"    # val:[] = 읽기
+```
+
+**trial 안에서 일어나는 일** (`stationary_fsm.py`)
+```
+보정값 초기화 (init_offset_y = −0.02)
+  ↓ ss_pre_standstill_settle_sec
+standstill 관측 → 정책이 액션 결정 → /set_param 적용
+  ↓ ss_post_action_settle_sec        0.8s
+_ensure_walk_mode()                  1.0s (stand 0.5 + walk 0.5)
+  ↓ ss_walk_settle_sec               1.0s
+기준선 수집 (min_frames 5, 최대 4.0s)   ← 여기까지 실측 4.1s
+  ↓
+전진 (twist) → 마커로 횡편차 측정 → 보상 → 버퍼 + SAC 갱신
+```
+**기준선은 walk 모드이되 twist 전에 잡힌다** — 로봇이 발을 떼기 전이다.
+
+`warmup_steps`(32)까지는 랜덤 액션이다. 밴딧이라 온라인/오프라인 trial 비율보다
+**액션 공간 커버리지**가 중요하다 (GP 씨앗이 된다).
+
+---
+
+## 4. 오프라인 RL + GP
+
+```bash
+bash scripts/s3_offline.sh                            # 필터 + SAC + GP
+bash scripts/s3_offline.sh --no-filter --tag raw100   # 비교군
+bash scripts/s3_offline.sh --gp-only --session 20260612
+```
+
+### 필터가 무엇을 왜 빼는가
+
+AprilTag pose ambiguity 는 **검출에 성공한 프레임에서 확신을 갖고 틀린 자세**를 낸다.
+검출률 100% 여도 값이 옳다는 뜻이 아니다. 판정은 물리로 한다 — 한계 초과 프레임의
+횡방향 변화 속도가 `--max-jump-rate`(기본 2.0 m/s)를 넘으면 오측이다. 전진이 0.3 m/s 다.
+
+**검증 명령**
+```bash
+cd payload_rl && ~/torch_env/bin/python3 -m payload_rl.filter_buffer \
+  --mode pose_flip --dry-run
+```
+08-05 실측 분포: 진짜 초과 20건 0.11~0.68 m/s / flip 1건 5.51 m/s. 임계가 8배 빈 구간에 있다.
+
+제외한 것뿐 아니라 **검사한 전부**가 `buffer_filtered_pose_flip.json` 에 남는다 —
+임계를 바꿀 때 원 데이터를 다시 훑지 않아도 된다.
+
+### GP 출력을 조건 B 에 넣을 때 주의
+
+**격자 argmin 을 그대로 붙여넣지 말 것.** 그 축이 평평하면 최저점이 박스 경계에
+아무렇게나 찍힌다. 판단은 `θ̂ 위치 불확실성` 블록의 사후 분포로 한다 — 표준편차가
+박스 폭만큼 큰 축은 데이터로 정해지지 않은 것이므로 0 으로 두는 편이 낫다.
+
+08-06 적합 결과: `offset_y` 만 식별(ARD length scale 1.28 vs x·mass 는 상한 100).
+θ̂_y ≈ −0.025~−0.035 로 기존 조건 B(−0.03)와 일치.
+
+---
+
+## 5. 그래프
+
+```bash
+~/torch_env/bin/python3 tools/plot_learning.py
+~/torch_env/bin/python3 tools/plot_learning.py --tags full99,raw100
+~/torch_env/bin/python3 tools/plot_learning.py --mode online --session 20260805
+```
+
+**y 축을 두 개 쓰지 않는다.** 단위가 다른 두 양은 패널을 나눈다 — 한 축에 겹치면
+눈금 배치만으로 아무 상관관계나 만들어 보인다. 라벨은 영어다 (CJK 폰트 없는 환경 대비).
+
+### validation 패널이 핵심이다
+
+`best @ N` 이 **실제로 저장된 정책**이다. early stopping 이 이 곡선을 보고 멈춘다.
+
+| 모양 | 뜻 |
+|---|---|
+| 내려갔다 올라감 | 정상적인 과적합 곡선. 최저점이 좋은 지점 |
+| 계속 내려감 | 아직 덜 학습. step 을 늘려볼 만함 |
+| **평평함** | 학습이 안 된 게 아니라 **지표가 망가진 것**을 의심 |
+
+08-06 실례: 보상 −132.29 짜리 오측 표본 하나가 검증셋에 들어가 val MSE 의 **90.3%** 를
+혼자 차지했다(빼면 900.9 → 92.2). 훈련에서 본 최악이 −23.88 이라 모델은 그 값을
+영원히 못 맞히고, 그 오차는 줄지 않는 상수가 된다. 나머지 19개의 개선이 묻혀
+step 500 짜리가 best 로 남았다. **train loss 는 133 → 15 로 정상 감소했다** — 망가진 건
+학습이 아니라 심판이다.
+
+---
+
+## 6. 영향 매트릭스 — 이걸 바꾸면 저기가 깨진다
+
+| 바꾸는 것 | 깨지는 곳 |
+|---|---|
+| `init_offset_y`, `randomize_init_offset` | 액션 변화량과 결과 offset 이 완전 공선이 되어 **과도분 편향을 데이터로 판별 불가**. 지금 그 상태다 |
+| `max_d_lateral_m`, `ss_dlat_limit_consec_frames` | 필터 임계의 근거(0.5m)와 가드 지연(3프레임 = 0.85s @ 3.5Hz)이 함께 바뀐다 |
+| `marker_nthreads` | **올리면 안 된다** — pupil_apriltags heap 손상. 검출률이 아니라 프로세스가 죽는다 |
+| `marker_quad_decimate`, 해상도 | 코너 정밀도 → d_lateral 정확도 직격. 검출 속도와 맞바꾸는 것 |
+| `warmup_steps` | 액션 커버리지 → **GP(조건 B)가 먼저 나빠진다**. 정책보다 GP 가 민감하다 |
+| `buffer/` 경로·이름 | `train.py:_resolve_buffer_dir`, `scripts/_artifacts.sh` 둘 다 같은 규칙을 쓴다. 한쪽만 고치면 조용히 갈린다 |
+| stats CSV 컬럼명 | `filter_buffer`, `gp_estimate`, `plot_learning`, `stats_eval_rcb` 가 전부 이름으로 읽는다 |
+
+---
+
+## 7. 미해결
+
+- **정착 시간 미검증** — 페이로드를 달고 `measure_settle --mode param` 을 돌려야 한다.
+  판정선은 3.87s (액션→전진 최소 간격 실측). 08-05 데이터는 이 전제 미검증 상태로 쓴다.
+- **d_lateral 스케일 미검증** — `marker_lateral_accuracy.py` 계단 시험이 station 0 에서
+  멈춰 있다(NO-GO). 개선폭 cm 값 자체의 눈금이 확인 안 됐다.
+- **검출 3.55 Hz vs 벤치마크 5.7 fps** — 62%. ZED 발행율인지 노드 내 부하인지 미확인.
+  ZED 켜질 때 `ros2 topic hz /zed/zed_node/rgb/image_rect_color` 로 갈린다.
+- **GP 입력 ≠ SAC 입력** — GP 는 세션 폴더의 stats 전부(짧게 죽은 세션 포함)를 읽어
+  n 이 버퍼보다 크다 (08-05: GP 105 vs 버퍼 100).
+
+---
+
+## 8. 자주 밟는 함정
+
+**서로 다른 키를 조인한다** — 오늘 두 번 밟았다. 둘 다 **에러 없이 그럴듯한 답**을 낸다.
+- `marker_frames_*.csv` 의 `episode_id` 는 `trial`(1~100)이 아니라 **`uid`**(75~175).
+  범위가 겹치는 구간에서 우연히 매칭돼 25건이 조인됐다.
+- 버퍼 인덱스(`buffer_size-1`)는 **그 버퍼를 만든 세션 안에서만** 유효하다. 전체 세션을
+  훑었더니 04-23 의 idx=63 이 08-05 버퍼의 63번으로 잡혔다.
+
+**액션값은 컬럼이 아니라 문자열에 있다** — stats 의 `delta_*` 컬럼은 비어 있고, 값은
+로그 `detail` 의 `dx=… dy=… dm=…` 에 들어 있다.
+
+**경로가 코드에 박혀 있는지 본다** — `gp_estimate.py` 는 `20260612` 가 하드코딩돼 있어
+새 데이터를 모아도 조용히 옛 결과를 냈다(08-06 수정). `plot_offline.py`(ws 전용)는
+아직 4월 variant 목록이 박혀 있다 — 쓰지 말고 `plot_learning.py` 를 쓴다.
+
+---
+
+## 변경 이력
+
+| 날짜 | 내용 |
+|---|---|
+| 2026-08-06 | 최초 작성. `s3_offline.sh`·`plot_learning.py`·노트북 신설, `gp_estimate` 경로 인자화, pose flip 필터 추가, d_lat 가드를 프레임 기준으로 수정 |
