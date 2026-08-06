@@ -8,9 +8,11 @@ curse 를 피하기 위함이다.
 입력 θ=(offset_x, offset_y, mass), 타깃은 d_lat_mean(평균 |횡편차|, ≥0).
 marker_lost(19) 는 d_lat 이 0.5 placeholder 라 물리 추정을 오염시켜 제외한다.
 """
+import argparse
 import csv
 import glob
 import os
+import re
 import numpy as np
 from sklearn.gaussian_process import GaussianProcessRegressor
 from sklearn.gaussian_process.kernels import Matern, WhiteKernel, ConstantKernel
@@ -19,12 +21,35 @@ AXES = ["offset_x", "offset_y", "mass"]
 # 탐색 박스 (config: ±0.08 offset, mass 8.0±1.0)
 BOX = [(-0.08, 0.08), (-0.08, 0.08), (7.0, 9.0)]
 
+BASE = os.path.expanduser("~/chamdog_ws/results/payload_rl_stationary")
 
-def load_data(reasons=("success", "d_lateral_limit")):
+
+def resolve_session(session: str = "") -> str:
+    """적합에 쓸 세션 폴더(YYYYMMDD). 기본은 **가장 최근 세션**이다.
+
+    예전에는 "20260612" 가 코드에 박혀 있었다. 새 세션을 수집해도 이 스크립트는
+    조용히 옛 데이터로 재적합해서 옛 결과를 내놓았다 — 틀린 답을 에러 없이 낸다.
+    train.py 의 _resolve_buffer_dir() 과 같은 규칙(기본=최신)으로 맞춘다.
+    """
+    if session:
+        return session
+    days = [d for d in os.listdir(BASE)
+            if re.fullmatch(r"\d{8}", d)
+            and os.path.isdir(os.path.join(BASE, d, "stats"))]
+    if not days:
+        raise FileNotFoundError(f"세션 폴더가 없다: {BASE}/YYYYMMDD/stats/")
+    return max(days)          # 이름이 날짜라 사전순 = 시간순
+
+
+def load_data(reasons=("success", "d_lateral_limit"), session: str = "",
+              stats_glob: str = ""):
+    pat = (os.path.expanduser(stats_glob) if stats_glob else
+           f"{BASE}/{resolve_session(session)}/stats/training_stats_*.csv")
+    files = sorted(glob.glob(pat))
+    if not files:
+        raise FileNotFoundError(f"stats CSV 가 없다: {pat}")
     X, y = [], []
-    for f in sorted(glob.glob(os.path.expanduser(
-            "~/chamdog_ws/results/payload_rl_stationary/"
-            "20260612/stats/training_stats_*.csv"))):
+    for f in files:
         for r in csv.DictReader(open(f)):
             if r.get("reason") not in reasons:
                 continue
@@ -34,14 +59,26 @@ def load_data(reasons=("success", "d_lateral_limit")):
                 y.append(float(r["d_lat_mean"]))
             except (KeyError, ValueError):
                 continue
-    return np.array(X), np.array(y)
+    return np.array(X), np.array(y), files
 
 
 def main():
-    import sys
-    success_only = "--success-only" in sys.argv
-    reasons = ("success",) if success_only else ("success", "d_lateral_limit")
-    X, y = load_data(reasons)
+    ap = argparse.ArgumentParser(
+        description="수집 데이터에 GP 를 적합해 보정 파라미터 θ̂ 를 추정한다.")
+    ap.add_argument("--session", default="",
+                    help="세션 폴더 이름 (YYYYMMDD). 생략하면 최신 세션.")
+    ap.add_argument("--stats-glob", default="",
+                    help="stats CSV glob 을 직접 지정 (--session 보다 우선).")
+    ap.add_argument("--success-only", action="store_true",
+                    help="reason=success 만 사용 (기본은 d_lateral_limit 도 포함).")
+    args = ap.parse_args()
+
+    reasons = ("success",) if args.success_only else ("success", "d_lateral_limit")
+    X, y, files = load_data(reasons, args.session, args.stats_glob)
+    # 어느 데이터로 적합했는지 반드시 찍는다 — 경로가 조용히 갈리면 결과 해석이 틀어진다.
+    print(f"[입력] {len(files)}개 파일")
+    for f in files:
+        print(f"       {f}")
     print(f"[data] n={len(X)}  reasons={reasons}")
     print(f"       d_lat_mean: min={y.min():.4f} max={y.max():.4f} "
           f"mean={y.mean():.4f}")

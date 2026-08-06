@@ -69,6 +69,10 @@ BUFFER_VARIANTS = {
     "2s_nowarmup":  "buffer_filtered_2s_nowarmup.npz",
     "3s_nowarmup":  "buffer_filtered_3s_nowarmup.npz",
     "marker_lost":  "buffer_filtered_marker_lost.npz",
+    # 단일 프레임 pose flip 으로 잘못 종료된 trial 제거 (filter_buffer --mode pose_flip).
+    # 그런 표본은 보상이 −132 급으로 튀어서, train 에 들어가면 Q 곡면에 가짜 구덩이를
+    # 파고 val 에 들어가면 val MSE 의 90% 를 혼자 차지해 early stopping 을 눈멀게 한다.
+    "pose_flip":    "buffer_filtered_pose_flip.npz",
 }
 
 

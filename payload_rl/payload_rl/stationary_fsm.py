@@ -93,6 +93,7 @@ class StationarySession:
         self._forward_poll_timer = None
         self._marker_lost_count = 0        # 전진 중 마커 연속 미검출 카운터
         self._dlat_over_count = 0          # d_lat 한계 연속 초과 카운터 (outlier 가드)
+        self._dlat_last_det_t = 0.0        # 위 카운터가 마지막으로 센 검출 프레임의 시각
         self._last_dlat_log: float = 0.0   # 1Hz 진단 로그 타임스탬프
         # Trial 시작 시 offset snapshot — fall 시 revert 용
         self._pre_trial_offset = (0.0, 0.0, 0.0)
@@ -922,6 +923,7 @@ class StationarySession:
             return
         self._marker_lost_count = 0
         self._dlat_over_count = 0
+        self._dlat_last_det_t = 0.0
         lin_x = float(self.node._p("ss_forward_lin_x"))
 
         # 1. Walk mode 진입 (1s 정도 걸리고, 자세 보정으로 marker frame 위치가 바뀜)
@@ -984,21 +986,37 @@ class StationarySession:
             self._abort_forward_with_penalty("marker_lost", d_lat=NAN)
             return
 
-        # 실시간 d_lateral 한계 체크. 연속 N프레임 초과일 때만 발동한다.
+        # 실시간 d_lateral 한계 체크. 연속 N *프레임* 초과일 때만 발동한다.
         # AprilTag pose ambiguity flip 같은 단발 outlier 가 0.5m 급 점프를
         # 만들 수 있어서, 1프레임만으로 발동하면 false abort 위험이 있다.
+        #
+        # [2026-08-06] 예전에는 이 카운터를 poll 마다 올렸다. 이 poll 은 10Hz 인데
+        # 마커 검출은 ~3.5Hz(0.28s 간격)라, get_current_d_lateral() 이 **같은 프레임의
+        # 같은 값**을 약 2.8회 돌려준다. 그래서 나쁜 검출 **하나**가 혼자 3 poll 을
+        # 채워 가드를 통과했다 — consec=3 이 사실상 consec=1 이었다.
+        # 08-05 세션 uid=93 이 이렇게 죽었다: d_lat 이 +0.22 → −1.25 → +0.30 으로
+        # 한 프레임만 튀었는데(횡 5.5m/s, 전진 속도의 18배로 물리적으로 불가능)
+        # trial 이 종료되고 보상 −132 를 받았다. 나머지 20건은 진짜 초과였다.
+        # → 프레임 타임스탬프가 바뀔 때만 센다. 검출/poll Hz 가 어떻게 바뀌어도
+        #   "서로 다른 관측 N개" 라는 의미가 유지된다.
         d_lat_now = self.node.marker_tracker.get_current_d_lateral()
         max_d = float(self.node._p("max_d_lateral_m"))
         if not math.isnan(d_lat_now):
+            det_t = self.node.marker_tracker.get_last_detection_time()
+            is_new_frame = det_t != self._dlat_last_det_t
             if abs(d_lat_now) > max_d:
-                self._dlat_over_count += 1
+                if is_new_frame:
+                    self._dlat_over_count += 1
+                    self._dlat_last_det_t = det_t
             else:
+                # 한계 아래로 돌아오면 즉시 초기화한다 (같은 프레임이어도 무해).
                 self._dlat_over_count = 0
+                self._dlat_last_det_t = det_t
             consec = int(self.node._p("ss_dlat_limit_consec_frames"))
             if self._dlat_over_count >= consec:
                 self.node.get_logger().warn(
                     f"d_lateral={d_lat_now:+.3f}m > limit {max_d}m "
-                    f"(연속 {self._dlat_over_count} polls) — trial 종료")
+                    f"(연속 {self._dlat_over_count} 프레임) — trial 종료")
                 self._abort_forward_with_penalty("d_lateral_limit", d_lat=d_lat_now)
                 return
         # NaN(일시 미검출) 프레임은 카운터를 유지한다. lost 처리는 위 grace 가 담당.

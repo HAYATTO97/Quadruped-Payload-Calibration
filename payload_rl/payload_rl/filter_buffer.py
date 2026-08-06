@@ -203,9 +203,14 @@ def extract_forward_blocks(marker_path: str) -> List[dict]:
     못 잡아 forward 가 길게 늘어지므로, block 의 실제 길이는 d_lat_raw 가
     처음 임계(0.5m)에 닿은 frame_idx 로 추정한다.
 
-    Returns: [{start_ts, n_rows, duration, frames_to_limit, max_d_lat}, ...]
+    Returns: [{start_ts, n_rows, duration, frames_to_limit, max_d_lat,
+               limit_jump_rate, limit_prev_dlat, limit_dlat}, ...]
       frames_to_limit: abs(d_lat_raw)>0.5 가 처음 발생한 frame_idx_in_phase.
                        끝까지 안 닿으면 None (success 또는 marker_lost).
+      limit_jump_rate: 그 프레임의 **횡방향 변화 속도** |Δd_lat|/Δt (m/s).
+                       직전 검출 프레임이 없으면 None.
+                       AprilTag pose ambiguity flip 은 한 프레임 만에 d_lat 이
+                       1m 넘게 튀므로 이 값이 진짜 drift 와 자릿수로 갈린다.
     """
     blocks: List[dict] = []
     cur: List[Tuple[float, int, float]] = []
@@ -215,20 +220,32 @@ def extract_forward_blocks(marker_path: str) -> List[dict]:
             return None
         ftl = None
         max_dlat = 0.0
+        jump_rate = prev_dlat = limit_dlat = None
+        prev = None                      # 직전 *검출* 프레임 (ts, dlat)
         for ts, fidx, dlat in rows:
             if dlat is None:
-                continue
+                continue                 # 미검출 행은 이웃 관계에서 건너뛴다
             ad = abs(dlat)
             if ad > max_dlat:
                 max_dlat = ad
             if ftl is None and ad > D_LAT_LIMIT_M:
                 ftl = fidx
+                limit_dlat = dlat
+                if prev is not None:
+                    dt = ts - prev[0]
+                    if dt > 0:
+                        jump_rate = abs(dlat - prev[1]) / dt
+                        prev_dlat = prev[1]
+            prev = (ts, dlat)
         return {
             "start_ts": rows[0][0],
             "n_rows": len(rows),
             "duration": rows[-1][0] - rows[0][0],
             "frames_to_limit": ftl,
             "max_d_lat": max_dlat,
+            "limit_jump_rate": jump_rate,
+            "limit_prev_dlat": prev_dlat,
+            "limit_dlat": limit_dlat,
         }
 
     # marker_frames CSV 일부 파일에 NUL byte 가 섞여 있다 (logging fsync 이슈)
@@ -432,6 +449,149 @@ def apply_marker_filter(buffer_path: str, out_dir: str, stats_root: str,
             "exclude": exclude_idx, "preserved": preserved}
 
 
+POSE_FLIP_RULE_VERSION = "2026-08-06.v1"
+# 횡방향 변화 속도 임계 (m/s). 이보다 빠르면 로봇이 움직인 게 아니라 pose 추정이 튄 것.
+# 근거: 전진 명령이 0.3 m/s 이고 횡방향은 그 부산물이라 더 느리다. 08-05 세션 실측에서
+# 진짜 한계 초과 20건의 점프율은 0.1~0.68 m/s 였고, pose flip 1건은 5.51 m/s 였다.
+# 2.0 은 진짜쪽 최대의 약 3배, flip 의 약 1/3 로 두 무리 사이의 넓은 빈 구간에 있다.
+DEFAULT_MAX_JUMP_RATE = 2.0
+
+
+def resolve_latest_session(stats_root: str) -> str:
+    """stats_root 아래 가장 최근 세션 폴더 이름(YYYYMMDD)."""
+    days = [d for d in os.listdir(stats_root)
+            if re.fullmatch(r"\d{8}", d)
+            and os.path.isdir(os.path.join(stats_root, d, "stats"))]
+    if not days:
+        raise FileNotFoundError(f"세션 폴더가 없다: {stats_root}/YYYYMMDD/stats/")
+    return max(days)
+
+
+def scan_pose_flip(stats_root: str, max_jump_rate: float, session: str
+                   ) -> Tuple[list, list]:
+    """단일 프레임 pose flip 으로 잘못 종료된 d_lateral_limit trial 을 찾는다.
+
+    `scan_short_forward` 와 다른 것을 본다. 저쪽은 "전진이 너무 짧았나"(프레임 수)를
+    보는데, 그건 진짜 한계 초과와 구분이 안 된다 — 어느 쪽이든 한계에 닿는 순간
+    trial 이 끝나서 초과 프레임은 항상 1개다. 여기서는 **그 값이 물리적으로 가능한
+    변화였는지**(직전 검출 대비 횡방향 속도)를 본다.
+
+    Returns:
+      hits: [(buf_idx, episode, jump_rate, prev_dlat, dlat, src), ...]
+      inspected: 판정에 쓴 모든 d_lateral_limit trial (분석·근거용, 같은 형식)
+
+    **한 세션만 훑는다.** 버퍼 인덱스는 `buffer_size - 1` 로 얻는데 그 번호는 그
+    버퍼를 만든 세션 안에서만 의미가 있다. 여러 세션을 한꺼번에 훑으면 예전 세션의
+    번호가 지금 버퍼의 다른 표본을 가리켜 **엉뚱한 표본이 조용히 지워진다**
+    (실제로 04-23 세션의 idx=63 이 08-05 버퍼의 63번으로 잡혔다).
+    """
+    pattern = os.path.join(stats_root, session, "stats/training_stats_*.csv")
+    csv_files = [p for p in sorted(glob.glob(pattern)) if "buggy_ref" not in p]
+
+    hits, inspected = [], []
+    for stats_path in csv_files:
+        base = os.path.basename(stats_path).replace(
+            "training_stats_", "").replace(".csv", "")
+        date_dir = os.path.dirname(os.path.dirname(stats_path))
+        marker_path = os.path.join(date_dir, "log", f"marker_frames_{base}.csv")
+        if not os.path.isfile(marker_path):
+            continue
+        blocks = extract_forward_blocks(marker_path)
+        with open(stats_path, "r") as f:
+            rows = list(csv.DictReader(f))
+        for i in range(min(len(rows), len(blocks))):
+            row, block = rows[i], blocks[i]
+            if row.get("reason") != "d_lateral_limit":
+                continue
+            try:
+                buf_idx = int(row["buffer_size"]) - 1
+                episode = int(row["episode"])
+            except (KeyError, ValueError):
+                continue
+            rate = block.get("limit_jump_rate")
+            entry = (buf_idx, episode, rate, block.get("limit_prev_dlat"),
+                     block.get("limit_dlat"), base)
+            inspected.append(entry)
+            # rate None = 직전 검출이 없어 판정 불가 → 보존한다 (의심만으로 안 버린다)
+            if rate is not None and rate > max_jump_rate:
+                hits.append(entry)
+    return hits, inspected
+
+
+def apply_pose_flip_filter(buffer_path: str, out_dir: str, stats_root: str,
+                           max_jump_rate: float = DEFAULT_MAX_JUMP_RATE,
+                           session: str = "",
+                           dry_run: bool = False) -> dict:
+    """pose flip 으로 판정된 transition 을 제외하고 buffer 저장."""
+    os.makedirs(out_dir, exist_ok=True)
+    data = np.load(buffer_path)
+    n = int(len(data["rewards"]))
+    session = session or resolve_latest_session(stats_root)
+    print(f"\n[mode=pose_flip] load {buffer_path} (n={n}) "
+          f"max_jump_rate={max_jump_rate} m/s")
+    print(f"[scan] 세션 {session} 만 훑는다 "
+          f"(버퍼 인덱스는 세션 안에서만 유효)")
+
+    hits, inspected = scan_pose_flip(stats_root, max_jump_rate, session)
+    rates = [e[2] for e in inspected if e[2] is not None]
+    print(f"[scan] d_lateral_limit trial {len(inspected)}건 검사 "
+          f"(점프율 산출 가능 {len(rates)}건)")
+    if rates:
+        rs = sorted(rates)
+        print(f"       점프율 m/s: 최소 {rs[0]:.2f}  중앙 {rs[len(rs)//2]:.2f}  "
+              f"최대 {rs[-1]:.2f}")
+
+    seen = {}
+    for h in hits:
+        if 0 <= h[0] < n and h[0] not in seen:
+            seen[h[0]] = h
+    exclude_idx = sorted(seen)
+    print(f"[scan] 제외 {len(exclude_idx)}건")
+    for idx in exclude_idx:
+        _, ep, rate, prev, dlat, src = seen[idx]
+        print(f"   idx={idx:3d} ep={ep:3d} d_lat {prev:+.3f} → {dlat:+.3f} "
+              f"({rate:.2f} m/s) src={src}")
+
+    if dry_run:
+        return {"exclude": exclude_idx, "inspected": len(inspected)}
+
+    keep = np.ones(n, dtype=bool)
+    keep[exclude_idx] = False
+    m = int(keep.sum())
+    npz_path = os.path.join(out_dir, "buffer_filtered_pose_flip.npz")
+    json_path = os.path.join(out_dir, "buffer_filtered_pose_flip.json")
+    np.savez_compressed(npz_path, **{k: data[k][keep] for k in data.files})
+    meta = {
+        "source_buffer": os.path.abspath(buffer_path),
+        "source_sha256": sha256_of(buffer_path),
+        "source_size": n,
+        "filter_rule_version": POSE_FLIP_RULE_VERSION,
+        "mode": "pose_flip",
+        "session": session,
+        "max_jump_rate_m_s": max_jump_rate,
+        "filtered_size": m,
+        "excluded_count": len(exclude_idx),
+        "stats_root": os.path.abspath(stats_root),
+        "timestamp": datetime.now().isoformat(timespec="seconds"),
+        # 제외한 것뿐 아니라 **검사한 전부**를 남긴다. 임계를 바꿔야 할 때
+        # 원 데이터를 다시 훑지 않고 이 파일만 보면 된다.
+        "inspected": [
+            {"idx": int(e[0]), "episode": int(e[1]),
+             "jump_rate_m_s": (None if e[2] is None else float(e[2])),
+             "prev_d_lat": (None if e[3] is None else float(e[3])),
+             "d_lat": (None if e[4] is None else float(e[4])),
+             "source_session": e[5],
+             "excluded": e[0] in seen}
+            for e in inspected
+        ],
+    }
+    with open(json_path, "w") as f:
+        json.dump(meta, f, indent=2, ensure_ascii=False)
+    print(f"[save] {npz_path} (n={m}, 제외 {len(exclude_idx)})")
+    print(f"[save] {json_path}")
+    return {"npz": npz_path, "json": json_path, "exclude": exclude_idx}
+
+
 import re
 
 MARKER_LOST_SNAP_RE = re.compile(
@@ -544,19 +704,29 @@ def main():
                    help="필터된 buffer 저장 위치")
     p.add_argument("--mode", default="csv",
                    choices=(["csv"] + list(MARKER_MODES.keys())
-                            + ["all_marker", "marker_lost"]),
+                            + ["all_marker", "marker_lost", "pose_flip"]),
                    help="csv=legacy strict+relaxed, all_marker=marker 모드 모두, "
-                        "marker_lost=marker_lost 재분류(drift만 보존)")
+                        "marker_lost=marker_lost 재분류(drift만 보존), "
+                        "pose_flip=단일 프레임 pose 튐으로 인한 false limit 제거")
     p.add_argument("--drift-dlat", type=float, default=0.25,
                    help="marker_lost drift 판정 횡편차 임계")
     p.add_argument("--near-dist", type=float, default=2.0,
                    help="marker_lost 근거리 제외 거리 임계")
+    p.add_argument("--max-jump-rate", type=float, default=DEFAULT_MAX_JUMP_RATE,
+                   help="pose_flip 판정 횡방향 변화 속도 임계 (m/s)")
+    p.add_argument("--session", default="",
+                   help="pose_flip 이 훑을 세션 폴더 (YYYYMMDD). 생략하면 최신.")
     p.add_argument("--dry-run", action="store_true")
     args = p.parse_args()
 
     if args.mode == "csv":
         apply_filter(args.buffer, args.out_dir, args.stats_root,
                      dry_run=args.dry_run)
+    elif args.mode == "pose_flip":
+        apply_pose_flip_filter(args.buffer, args.out_dir, args.stats_root,
+                               max_jump_rate=args.max_jump_rate,
+                               session=args.session,
+                               dry_run=args.dry_run)
     elif args.mode == "marker_lost":
         apply_marker_lost_filter(args.buffer, args.out_dir, args.stats_root,
                                  drift_dlat=args.drift_dlat,

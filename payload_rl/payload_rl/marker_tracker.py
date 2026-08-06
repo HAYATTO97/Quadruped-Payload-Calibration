@@ -432,6 +432,17 @@ class MarkerReferenceLineTracker:
                 return 1e9
             return time.time() - self._last_detection_time
 
+    def get_last_detection_time(self) -> float:
+        """최근 검출 프레임의 타임스탬프. 검출 이력이 없으면 0.0.
+
+        같은 프레임을 두 번 세지 않으려는 쪽에서 쓴다. get_detection_age() 는
+        호출할 때마다 값이 달라져서 "새 프레임인가" 를 판별할 수 없다 —
+        get_current_* 계열은 새 검출이 올 때까지 같은 값을 계속 돌려주므로,
+        그걸 폴링해서 세면 폴링 주기만큼 중복 계수가 된다.
+        """
+        with self._lock:
+            return float(self._last_detection_time)
+
     def get_last_valid_snapshot(self) -> dict:
         """마지막 *유효 검출* 시점의 상태. age 게이트가 없다 (lost 사후 분석용).
 
