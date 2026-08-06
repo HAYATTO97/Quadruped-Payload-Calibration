@@ -689,6 +689,16 @@ class SACCalibratorNode(Node):
         D("tau", 0.005)
         D("init_alpha", 0.2)
         D("batch_size", 256)
+        # 그래디언트 갱신을 시작할 최소 버퍼 크기. **문턱이 두 개라는 걸 드러내려고 만든
+        # 파라미터다.**
+        #   warmup_steps   = 언제부터 정책이 *행동*하나 (그 전엔 랜덤 액션)
+        #   learning_starts = 언제부터 *학습*하나
+        # 예전에는 후자가 이름이 없었고 batch_size 의 그림자였다 — _do_sac_updates 가
+        # `n < batch_size` 면 그냥 return 했기 때문이다. 그래서 batch_size 를 안정성이나
+        # 메모리 때문에 올리면 학습 시작 시점이 조용히 같이 밀렸다. batch_size 를
+        # warmup_steps 보다 크게 잡으면 **학습된 적 없는 정책이 행동을 시작한다.**
+        # 0 = batch_size 를 그대로 쓴다(기존 동작). 실효값은 max(batch_size, learning_starts).
+        D("learning_starts", 0)
         D("warmup_steps", 500)          # 랜덤 action step 수 (step 기반)
         D("warmup_episodes", 0)          # 0 이면 warmup_steps 사용, >0 이면 에피소드 기반 (backward compat)
         D("updates_per_step", 1)
@@ -1706,17 +1716,44 @@ class SACCalibratorNode(Node):
         self._payload_mass += dm
         return self._apply_offset(self._offset_x, self._offset_y, self._payload_mass)
 
+    def _learning_starts(self) -> int:
+        """그래디언트 갱신이 시작되는 버퍼 크기.
+
+        batch_size 미만이면 배치를 못 만드므로 그게 하한이다. learning_starts 로
+        더 늦출 수는 있어도 앞당길 수는 없다.
+        """
+        return max(int(self._p("batch_size")), int(self._p("learning_starts")))
+
+    def _warn_if_policy_acts_untrained(self) -> None:
+        """정책이 학습 전에 행동하게 되는 설정이면 기동 시 경고한다.
+
+        문턱 두 개(행동/학습)가 독립이라 순서가 뒤집힐 수 있는데, 뒤집혀도 아무 데서도
+        티가 안 났다. batch_size 를 올린 사람은 배치 크기만 바꿨다고 생각한다.
+        """
+        ls = self._learning_starts()
+        warm = int(self._p("warmup_steps"))
+        if ls > warm:
+            self.get_logger().warn(
+                f"학습 시작({ls} 표본) 이 랜덤 탐색 종료({warm} step) 보다 늦다 — "
+                f"trial {warm + 1}~{ls} 은 **학습된 적 없는 정책**이 행동한다. "
+                f"batch_size({self._p('batch_size')}) 또는 "
+                f"learning_starts({self._p('learning_starts')}) 를 "
+                f"warmup_steps 이하로 두거나, warmup_steps 를 늘릴 것.")
+
     def _do_sac_updates(self):
         batch_size = int(self._p("batch_size"))
         n_updates = int(self._p("updates_per_step"))
         n = len(self.buffer)
-        if n < batch_size:
+        if n < self._learning_starts():
             return
         # val transition 을 train 에서 제외 — _evaluate_val_critic_mse 와
         # 동일한 mask 사용 (data leakage 방지).
         train_idx = np.where(~self._val_split_mask[:n])[0]
-        # 초기엔 train 표본이 batch_size 미만일 수 있음 — 그 동안만 전체에서 sample
-        # (warmup 직후 1~2 update 한정). 이후엔 val 제외하고 학습.
+        # train 표본이 batch_size 를 못 채우는 동안만 전체(=val 포함)에서 sample 한다.
+        # val 이 20% 라 그 구간은 buffer 가 batch_size/0.8 에 닿을 때까지다 —
+        # batch_size 16 이면 buffer 16~18 의 3 episode, updates_per_step 30 이면
+        # 90 updates 다. (예전 주석은 "warmup 직후 1~2 update 한정" 이라고 했는데
+        # 둘 다 틀렸다: warmup 직후가 아니라 학습 시작 직후이고, 개수도 훨씬 많다.)
         sample_idx = train_idx if len(train_idx) >= batch_size else None
         for _ in range(n_updates):
             batch = self.buffer.sample(batch_size, indices=sample_idx)
@@ -2768,7 +2805,12 @@ class SACCalibratorNode(Node):
             ("  lr",                  f"{self._p('lr')}"),
             ("  gamma / tau",         f"{self.mdp.gamma} / {self._p('tau')}"),
             ("  batch_size",          f"{self._p('batch_size')}"),
-            ("  warmup_steps",        f"{self._p('warmup_steps')}"),
+            # 문턱 두 개를 나란히 찍는다 — 어느 쪽이 먼저인지가 이 줄에서 바로 보여야 한다.
+            ("  learning starts",     f"buffer {self._learning_starts()} "
+                                      f"(batch_size {self._p('batch_size')}, "
+                                      f"learning_starts {self._p('learning_starts')})"),
+            ("  policy acts from",    f"step {int(self._p('warmup_steps')) + 1}  "
+                                      f"(warmup_steps {self._p('warmup_steps')})"),
             ("  warmup_episodes",     f"{self._p('warmup_episodes')}  (0=step기반)"),
             ("  updates_per_step",    f"{self._p('updates_per_step')}"),
             ("Training",    ""),
@@ -2799,6 +2841,8 @@ class SACCalibratorNode(Node):
             else:
                 print(f"    {name:.<30s} {val}")
         print(f"{'=' * W}")
+        # 배너를 다 찍은 뒤에 경고한다 — 위에서 찍으면 설정 더미에 묻힌다.
+        self._warn_if_policy_acts_untrained()
 
     def _print_menu(self):
         auto_s = "ON" if self._auto_continue else "OFF"

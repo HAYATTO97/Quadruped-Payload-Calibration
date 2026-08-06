@@ -72,11 +72,20 @@ sac_calibrator:
     init_alpha: 0.3                      # bandit이라 exploration을 조금 더 길게
     # 고UTD로 전환: bandit(γ=0, 모든 transition이 terminal)이라 critic 학습이 곧 순수 reward
     #   회귀라서 bootstrap 자기참조 폭주가 구조적으로 없다. 그래서 UTD(trial당 update 수)를 공격적으로
-    #   올려 표본효율을 챙겼다 (REDQ/DroQ/RLPD의 UTD=20 관행을 따름). 학습 시작은 max(warmup, batch)
-    #   = 32, 즉 trial 33부터 policy action을 쓰고 trial마다 30번 update한다. 부작용은 발산이 아니라
+    #   올려 표본효율을 챙겼다 (REDQ/DroQ/RLPD의 UTD=20 관행을 따름). 부작용은 발산이 아니라
     #   초기 소버퍼 과적합(primacy bias)이므로 critic_loss와 action 분포를 모니터한다.
-    batch_size: 16                       # 64 → 16 (buffer가 16개 모이면 update 시작)
-    warmup_steps: 32                     # 16 → 32 (재중심 이후 random 탐색의 가치가 커졌다 — θ̂ 주변을 고르게 덮는 게 GP 씨앗으로 가장 좋다. 학습 시작 = trial 33)
+    #   (2026-08-06 정정: 여기 "학습 시작은 max(warmup, batch) = 32" 라고 적혀 있었으나
+    #    코드는 batch 만 본다 — 실측하니 갱신은 trial 16 부터였다. 아래 문턱 설명 참조.)
+    # ── 문턱이 두 개다. 헷갈리기 쉬우니 나란히 둔다 ──
+    #   learning_starts (실효 = max(batch_size, learning_starts)) : 언제부터 *학습*하나
+    #   warmup_steps                                             : 언제부터 정책이 *행동*하나
+    # 지금 설정은 16 < 32 라 "먼저 배우고 나중에 행동" 이다. 그 사이 trial 16~32 는
+    # **행동은 랜덤인데 학습은 돌아가는** 구간이다.
+    # batch_size 를 warmup_steps 보다 크게 올리면 순서가 뒤집혀 **학습된 적 없는 정책이
+    # 행동을 시작한다** — 그 경우 노드가 기동 시 경고한다.
+    batch_size: 16                       # 64 → 16 (batch 를 채울 최소 표본 수이자 학습 시작 하한)
+    learning_starts: 0                   # 0 = batch_size 를 그대로 씀. 학습을 더 늦추고 싶을 때만 올린다
+    warmup_steps: 32                     # 16 → 32 (재중심 이후 random 탐색의 가치가 커졌다 — θ̂ 주변을 고르게 덮는 게 GP 씨앗으로 가장 좋다). trial 33부터 정책이 행동한다
     warmup_episodes: 0
     updates_per_step: 30                 # 3 → 30 (고UTD)
 
