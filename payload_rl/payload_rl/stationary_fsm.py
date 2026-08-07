@@ -453,6 +453,32 @@ class StationarySession:
                     f"({ox0:+.3f}, {oy0:+.3f}, {m0:.2f}kg)")
         self._state = SS_WAIT_RETURN
 
+        # 조작자 차례다. 로그가 계속 흐르는 터미널에서 이 순간을 놓치면 세션이 그냥
+        # 멈춰 있게 되므로, 다른 줄과 확실히 구별되게 찍는다. 다음 조건도 같이 보여
+        # 복귀시키는 동안 준비를 겹칠 수 있게 한다.
+        nxt = self._next_condition_preview()
+        sched = self._schedule()
+        if nxt and sched:
+            mark = {"A": "■", "B": "▲", "C": "●"}.get(nxt, "?")
+            what = {"A": "무보정", "B": "고정 보정", "C": "RL 보정"}.get(nxt, "")
+            ox, oy, om = self._condition_offsets(nxt)
+            done, tot = min(self._sched_pos, len(sched)), len(sched)
+            nxt_warm = (self._trial_idx + 1) <= int(
+                self.node._p("ss_warmup_trials"))
+            self.node.get_logger().info(
+                f"\n{'═' * 68}\n"
+                f"  ▶ 조작자 차례 — 로봇을 출발점으로 복귀시킨 뒤 [f] 또는 Enter\n"
+                f"     다음: {mark} 조건 {nxt} ({what})"
+                f"{'  · WARM-UP' if nxt_warm else ''}"
+                f"   출발 ({ox:+.3f}, {oy:+.3f}) {om:.1f}kg\n"
+                f"     스케줄 {done}/{tot} 완료   남은 {tot - done}칸\n"
+                f"{'═' * 68}")
+        else:
+            self.node.get_logger().info(
+                f"\n{'═' * 68}\n"
+                f"  ▶ 조작자 차례 — 로봇을 출발점으로 복귀시킨 뒤 [f] 또는 Enter\n"
+                f"{'═' * 68}")
+
     # ═══════════════════════════════════════════
     # 세션 진행 상태 저장/복원 (노드 재시작 대비)
     # ═══════════════════════════════════════════
@@ -563,6 +589,25 @@ class StationarySession:
         if sched:
             return sched[self._sched_pos % len(sched)]
         return fixed
+
+    def _next_condition_preview(self) -> str:
+        """다음 trial 의 조건 라벨을 상태를 바꾸지 않고 미리 본다 ("" = 알 수 없음).
+
+        복귀 대기 화면에 "다음은 무슨 조건인지" 를 띄우기 위한 것이다. 조작자는 그
+        사이에 로봇을 옮기므로, 다음 조건을 미리 알면 준비를 겹쳐서 할 수 있다.
+
+        폐기된 trial 은 `_sched_pos` 를 올리지 않으므로 같은 조건이 다시 나온다 —
+        이 함수는 그 경우도 자연히 맞는다 (같은 칸을 다시 읽는다).
+        """
+        sched = self._schedule()
+        if not sched:
+            return str(self.node._p("ss_eval_condition")).strip().upper()
+        nxt = self._trial_idx + 1
+        if nxt <= int(self.node._p("ss_warmup_trials")):
+            return ("A", "B", "C")[(nxt - 1) % 3]
+        if self._sched_pos >= len(sched):
+            return ""          # 스케줄 소진 — 다음 호출에서 세션이 끝난다
+        return sched[self._sched_pos]
 
     def _condition_offsets(self, cond: str):
         """조건별 trial 시작 보정값 (offset_x, offset_y, mass).
@@ -675,18 +720,33 @@ class StationarySession:
 
         duration = float(self.node._p("ss_standstill_duration_sec"))
         self._state = SS_STANDSTILL
-        tag = ""
         if self._condition:
-            tag = f" [조건 {self._condition}"
+            # 조작자가 로그 스크롤 중에도 조건을 놓치지 않게 한 줄을 통째로 쓴다.
+            # 기호는 모니터(marker_monitor.COND_STYLE)와 같은 것을 쓴다 — 두 화면을
+            # 번갈아 보므로 표기가 다르면 대조에 부담이 된다.
+            mark = {"A": "■", "B": "▲", "C": "●"}.get(self._condition, "?")
+            what = {"A": "무보정", "B": "고정 보정",
+                    "C": "RL 보정"}.get(self._condition, "")
+            ox, oy, om = self._condition_offsets(self._condition)
             if self._is_warmup:
-                tag += " warm-up"
-            if self._block_idx > 0:
-                tag += f" block {self._block_idx}"
-            tag += "]"
-        self.node.get_logger().info(
-            f"\n>>> [STATIONARY] Trial #{self._trial_idx}/{self._session_trials}"
-            f"(uid {self.node._trial_uid}){tag} — "
-            f"standstill {duration}s (obs 평균 + 마커 기준선 수집)")
+                where = "WARM-UP (분석 제외)"
+            elif self._schedule():
+                where = (f"블록 {self._block_idx}/{len(self._schedule()) // 3}"
+                         f" · 스케줄 {self._sched_pos}/{len(self._schedule())}")
+            else:
+                where = ""
+            self.node.get_logger().info(
+                f"\n{'━' * 68}\n"
+                f"  {mark} 조건 {self._condition} ({what})   {where}\n"
+                f"     trial #{self._trial_idx} (uid {self.node._trial_uid})"
+                f"   출발 offset=({ox:+.3f}, {oy:+.3f}) mass={om:.1f}kg\n"
+                f"{'━' * 68}\n"
+                f"  standstill {duration}s (obs 평균 + 마커 기준선 수집)")
+        else:
+            self.node.get_logger().info(
+                f"\n>>> [STATIONARY] Trial #{self._trial_idx}/{self._session_trials}"
+                f"(uid {self.node._trial_uid}) — "
+                f"standstill {duration}s (obs 평균 + 마커 기준선 수집)")
         self.node._log_event("SS_TRIAL_START",
             f"trial={self._trial_idx}/{self._session_trials} "
             f"uid={self.node._trial_uid} cond={self._condition or '-'} "
