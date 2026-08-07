@@ -31,7 +31,11 @@ sac_calibrator:
     ss_fall_reward: -50.0                # fall 감지 시 buffer에 push 할 penalty reward
     ss_marker_forward_max_age: 0.5       # 전진 중 마커 검출 허용 지연 (s, 이보다 오래되면 lost로 카운트)
     ss_marker_grace_frames: 10           # 전진 중 연속 lost 허용 poll 수 (10Hz × 10 = 1s)
-    ss_dlat_limit_consec_frames: 3       # d_lat 한계 연속 초과 poll 수 — 단발 pose-flip outlier로 인한 false abort 방지
+    # 08-06(09c4340) 이후 poll 이 아니라 **검출 프레임**을 센다 (주석이 poll 이라 적혀 있었다).
+    # poll 10Hz vs 검출 ~3.5Hz 라 나쁜 검출 하나가 약 2.8 poll 을 채워 consec=3 이 사실상
+    # consec=1 이었다. 프레임 기준이면 Hz 가 변해도 "서로 다른 관측 N개" 뜻이 유지된다.
+    # 대가: 3프레임 확인에 0.85s(옛 0.3s) → 한계 초과 후 약 0.25m 더 진행 후 종료.
+    ss_dlat_limit_consec_frames: 3       # d_lat 한계 연속 초과 검출 프레임 수 — 단발 pose-flip outlier로 인한 false abort 방지
     # Issue 1 (학습 가능성)을 먼저 검증하는 단계라 true one-shot bandit으로 둔다.
     #   trial 시작마다 offset을 init 값으로 되돌린다 (sample efficiency↑, clipping 제거).
     #   Issue 1을 통과해 contextual bandit으로 확장할 때 false로 바꾼다.
