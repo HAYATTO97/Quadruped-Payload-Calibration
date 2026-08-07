@@ -1,0 +1,19 @@
+정착 시간 측정 [walk] — 2026-08-06T15:57:46
+tol=0.1° dwell=20.0s pre=5.0s ref_window=5.0s repeat=2 walk_win=1.0s
+샘플 1334개, 중단여부=False
+
+rep  전환   정착(s)  최대이탈(°)  정착roll(°)  노이즈(±°)
+  1  stand→walk     0.00       0.017      +0.081      0.002
+  2  stand→walk     0.00       0.005      +0.075      0.001
+
+walk 정상 상태 sway (과도분이 아니라 계속 남는 흔들림)
+  1  sd 0.002°  p2p 0.014°  보폭주기 0.12s  창잔류 0.002°
+  2  sd 0.001°  p2p 0.003°  보폭주기 0.12s  창잔류 0.001°
+  이 sway 는 정착으로 사라지지 않는다. 기준선은 프레임을 충분히 모아 평균으로 지운다 (ss_ref_refresh_min_frames).
+
+전환별 정착 시간 (s)
+  stand→walk: 평균 0.00  최대 0.00  n=2
+
+최악 전환 정착 시간 = 0.00s
+→ 권장 ss_walk_settle_sec = 0.0s (최악값 × 1.5 안전마진). 현재 1.0s 는 임시값이고 scripts/s2_eval_rcb.sh:61 에 하드코딩돼 있다
+  주의: 이 측정은 stand 를 --pre 만큼 충분히 정착시킨 뒤 walk 로 갔다. 실제 FSM 은 stand 후 0.5s 만에 walk 로 가므로(_ensure_walk_mode) 시작 자세가 덜 정착돼 있을 수 있다. 보수적으로 보려면 --pre 0.5 로 한 번 더 잴 것.
