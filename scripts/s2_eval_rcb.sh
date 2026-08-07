@@ -52,7 +52,21 @@ SCHED="B,A,C,B,A,C,B,C,A,B,A,C,C,A,B,A,C,B,B,C,A,A,C,B,C,A,B,C,B,A,C,B,A,B,C,A,C
 # 조건 C 설정으로 노드를 띄운다 (delta range 기본값 + ckpt 로드).
 #   ss_delta_xy_range 는 노드 기동 시 MDP·actor scale 에 고정돼 런타임 변경이 안 되므로,
 #   A/B 는 정책 호출을 건너뛰는 방식으로 구현했다 (stationary_fsm._do_decide).
-#   init_offset_*/payload_mass = C 의 출발점. 06-12 C 와 동일하게 (0, 0, 8.0) 으로 맞춘다.
+#   init_offset_*/payload_mass = C 의 출발점. **정책이 학습된 지점과 같아야 한다.**
+#     2026-08-07 정정: (0, 0, 8.0) → (0, -0.02, 9.0).
+#     옛 값은 06-12 의 1차 평가 설정이었고 그때는 맞았다 — 1차 정책 clean82 가 (0,0,8.0)
+#     에서 학습됐기 때문이다. 그런데 06-12 저녁에 GP 결과로 탐색 상자를 **재중심**했다
+#     (init_offset_y 0→-0.02, payload_mass 8→9. 근거: GP y* CI 가 0 배제, mass 경계포화).
+#     07-31 에 새로 쓴 이 스크립트가 1차 설정을 그대로 가져오는 바람에, 2차 설계로 학습된
+#     정책을 학습 분포 밖에서 평가하게 됐다.
+#     08-05 버퍼 99 표본의 offset_y·payload_mass 는 **고유값이 하나씩**이다
+#     (randomize_init_offset: false). 그 점을 벗어나면 전부 외삽이다.
+#     실측 결과(폐기 세션 discarded_20260807_114928_c_ood): C 액션이 사실상 0 이 되어
+#     (dy=+0.0006~+0.0018) 조건 A 와 같은 지점에 섰다. 1시간을 돌려도 "RL 효과 없음"
+#     이라는 인공 결론만 나온다.
+#   한계(논문에 명시할 것): 그래서 C 는 A(0,0,8.0)와 **다른 지점에서 출발한다.**
+#     C vs A 는 "RL 단독" 이 아니라 "재중심 init + RL" 을 잰다. 출발점까지 맞추려면
+#     randomize_init_offset: true 로 재수집해야 하고 그건 별도 일정이다.
 # ss_n_trials 는 폐기 trial 재시행 여유. 스케줄 54칸을 다 소비하면 세션이 스스로 끝난다.
 # 기준선 재고정 파라미터를 여기서도 명시한다 — params-file 은 install/share 의 사본이라
 #   colcon build 를 빼먹으면 옛 값(1.0s 고정 sleep = 재고정 65% 실패)이 그대로 살아 있다.
@@ -61,12 +75,17 @@ SCHED="B,A,C,B,A,C,B,C,A,B,A,C,C,A,B,A,C,B,B,C,A,A,C,B,C,A,B,C,B,A,C,B,A,B,C,A,C
 #   여기서 로그를 보고 이상이 없을 때만 본 세션으로 넘어간다.
 echo "[eval RCB] 54 trial (18 블록) + warm-up 5 (A,B,C,A,B)"
 echo "           정책 ckpt: $CKPT${EVAL_CKPT:+  (EVAL_CKPT 지정)}"
+echo "           조건별 출발점 — A ( 0.000,  0.000, 8.0kg) 무보정"
+echo "                          B ( 0.000, -0.030, 9.0kg) 고정 보정"
+echo "                          C ( 0.000, -0.020, 9.0kg) RL 출발점 = 학습 분포"
+echo "           ※ C 의 첫 warm-up trial 에서 적용 offset 을 확인할 것 —"
+echo "             dy 가 0 근처면 정책이 죽은 것이니 즉시 중단 (08-07 폐기 사례)"
 settle_report "$CFG"
 exec ros2 run payload_rl sac_calibrator --ros-args \
   --params-file "$CFG" \
   -p mode:=stationary -p lateral_source:=marker -p enable_marker:=true \
   -p auto_continue:=false -p eval_mode:=true -p resume:=true -p rich_display:=false \
-  -p init_offset_x:=0.0 -p init_offset_y:=0.0 -p payload_mass:=8.0 \
+  -p init_offset_x:=0.0 -p init_offset_y:=-0.02 -p payload_mass:=9.0 \
   -p eval_ckpt_path:="$CKPT" \
   -p ss_n_trials:=90 \
   -p ss_warmup_trials:=5 \
