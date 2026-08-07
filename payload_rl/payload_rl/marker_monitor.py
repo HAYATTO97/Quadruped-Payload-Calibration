@@ -75,6 +75,16 @@ class MarkerMonitorNode(Node):
             return time.time() - self._latest_recv_t
 
 
+# 조건 표시 — (색, 기호, 설명). 기호를 두는 이유는 색만으로 구분하면 색각 이상이나
+# 흑백 캡쳐에서 A/B/C 가 같아 보이기 때문이다. 세 기호는 모양이 서로 뚜렷이 다르다.
+# calibrator 로그도 같은 기호를 쓴다 (stationary_fsm) — 두 화면을 번갈아 보므로.
+COND_STYLE = {
+    "A": ("red",    "■", "무보정"),
+    "B": ("yellow", "▲", "고정 보정"),
+    "C": ("green",  "●", "RL 보정"),
+}
+
+
 def render(state: Optional[dict], recv_age: float,
            topic: str = "/marker_accuracy/state") -> Panel:
     """state dict 를 rich.Panel 로 변환."""
@@ -91,6 +101,43 @@ def render(state: Optional[dict], recv_age: float,
 
     table = Table(show_header=False, box=None, expand=False)
 
+    # ── 평가 세션 헤더: 몇 번째 trial 이고 어떤 조건인지 ──
+    cond = state.get("cond")
+    if cond:
+        style, mark, what = COND_STYLE.get(cond, ("white", "?", ""))
+        warm = state.get("warmup")
+        blk, nblk = state.get("block", -1), state.get("n_blocks", 0)
+        where = ("[bold magenta]WARM-UP[/] (분석 제외)" if warm
+                 else (f"블록 {blk}/{nblk}" if blk > 0 else ""))
+        table.add_row(
+            "[bold]조건[/]",
+            f"[bold {style}]{mark} {cond}[/]  {what}"
+            + (f"    {where}" if where else ""))
+        done, tot = state.get("sched_done", 0), state.get("sched_total", 0)
+        if tot:
+            fill = int(24 * done / tot)
+            bar = "█" * fill + "░" * (24 - fill)
+            table.add_row(
+                "  진행",
+                f"[{style}]{bar}[/]  스케줄 [bold]{done}/{tot}[/]"
+                f"   (시도 {state.get('trial', '?')})")
+        off = state.get("cond_offsets")
+        if off and len(off) == 3:
+            table.add_row(
+                "  출발 보정값",
+                f"x [bold]{off[0]:+.3f}[/] m   y [bold]{off[1]:+.3f}[/] m   "
+                f"mass [bold]{off[2]:.1f}[/] kg")
+        table.add_row("", "")
+
+    # ── 다음 trial 대기: 조작자가 움직여야 하는 순간이라 가장 크게 띄운다 ──
+    # rich 는 대괄호를 마크업으로 읽는다 — 키 이름 [f] 는 반드시 \[ 로 escape 한다.
+    # (escape 를 빼면 태그로 해석돼 화면에서 그냥 사라진다. 실제로 한 번 사라졌다.)
+    if state.get("awaiting_operator"):
+        table.add_row(
+            "[bold reverse green] 다음 차례 [/]",
+            "[bold green]▶ 로봇을 출발점으로 복귀시킨 뒤 \\[f] 또는 Enter[/]")
+        table.add_row("", "")
+
     # ── 이동 목표: 지금 로봇을 어디로 옮겨야 하는지 ──
     target_d = state.get("target_d")
     target_y = state.get("target_y")
@@ -102,10 +149,13 @@ def render(state: Optional[dict], recv_age: float,
         side = "정면" if abs(target_y) < 1e-6 else (
             f"오른쪽 {abs(target_y):.2f}m" if target_y > 0
             else f"왼쪽 {abs(target_y):.2f}m")
-        table.add_row(
-            "[bold]이동 목표[/]",
-            f"[bold green]진행 {idx}/{tot}[/]   "
-            f"완료 {done} · 남은 {rem if rem is not None else '?'}")
+        # 평가 세션에서는 위 헤더가 이미 진행바로 같은 것을 보여준다 — 두 번 쓰면
+        # 화면만 길어지고 어느 쪽이 진짜인지 헷갈린다. 마커 정확도 도구에서만 쓴다.
+        if not cond:
+            table.add_row(
+                "[bold]이동 목표[/]",
+                f"[bold green]진행 {idx}/{tot}[/]   "
+                f"완료 {done} · 남은 {rem if rem is not None else '?'}")
         table.add_row(
             "  목표 위치",
             f"거리 d = [bold]{target_d:.2f}[/] m   "
@@ -198,11 +248,18 @@ def render(state: Optional[dict], recv_age: float,
             "[yellow]state 수신 지연[/]",
             f"{recv_age:.1f}s  ← 메인 노드 응답 없음")
 
-    border = "cyan" if ui_state == "CAPTURING" else "yellow"
-    if ui_state == "CAPTURING":
-        title = "[bold cyan]MARKER MONITOR — CAPTURING[/]"
+    # 테두리는 "지금 사람이 움직여야 하는가" 를 가장 먼저 알린다.
+    # 대기(초록) > 캡쳐 중(청록) > 그 외(노랑). 조건 색은 본문·제목에서 쓰고 테두리엔
+    # 안 쓴다 — 테두리까지 조건 색이면 "내 차례인가" 와 "무슨 조건인가" 가 섞여 보인다.
+    if state.get("awaiting_operator"):
+        border, title = "green", "[bold reverse green] 다음 차례 — 복귀 후 \\[f] [/]"
+    elif ui_state == "CAPTURING":
+        border, title = "cyan", "[bold cyan]MARKER MONITOR — CAPTURING[/]"
     else:
-        title = "[bold yellow]MARKER MONITOR[/]"
+        border, title = "yellow", "[bold yellow]MARKER MONITOR[/]"
+    if cond:
+        style, mark, _ = COND_STYLE.get(cond, ("white", "?", ""))
+        title += f"   [bold {style}]{mark} 조건 {cond}[/]"
     return Panel(table, title=title, border_style=border)
 
 

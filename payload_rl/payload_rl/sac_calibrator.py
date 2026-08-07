@@ -2531,6 +2531,65 @@ class SACCalibratorNode(Node):
     # Terminal Output
     # ═══════════════════════════════════════════
 
+    def _schedule_progress(self):
+        """평가 세션의 진행도. 스케줄이 없으면 None (수집 세션).
+
+        **`_trial_idx`/`ss_n_trials` 를 진행도로 쓰면 안 된다.** 그 분수는 평가 설계와
+        분자·분모가 둘 다 다르다:
+          - 분모 `ss_n_trials`(90)은 **폐기 재시행 여유 상한**이지 설계 크기가 아니다.
+            설계 크기는 스케줄 길이(54)다.
+          - 분자 `_trial_idx` 는 warm-up 과 폐기 재시행까지 포함한 **총 시도 횟수**다.
+            폐기된 trial 은 스케줄을 소비하지 않으므로(stationary_fsm 의 `_sched_pos`)
+            시도 횟수와 완료 칸수가 벌어진다.
+        `done_count` 에 `_total_episodes` 를 쓰던 것도 같은 종류의 오류였다 —
+        `resume:=true` 인 평가 세션에서는 이전 수집 세션분까지 누적된 값이 찍힌다.
+        """
+        st = self._stationary
+        if st is None:
+            return None
+        try:
+            sched = st._schedule()
+        except Exception:
+            return None
+        if not sched:
+            return None
+
+        total = len(sched)
+        done = min(int(getattr(st, "_sched_pos", 0)), total)
+        trial = int(getattr(st, "_trial_idx", 0))
+        n_warm = int(self._p("ss_warmup_trials"))
+        cond = getattr(st, "_condition", None) or "-"
+
+        if bool(getattr(st, "_is_warmup", False)):
+            # warm-up 은 스케줄을 소비하지 않고 분석에서도 빠진다 — 따로 표시한다.
+            label = f"warm-up {trial}/{n_warm} · 조건 {cond}"
+        else:
+            blk = int(getattr(st, "_block_idx", -1))
+            blk_s = f"blk {blk}/{total // 3} · " if blk > 0 else ""
+            label = (f"{blk_s}조건 {cond} · 스케줄 {done}/{total}"
+                     f" (시도 {trial})")
+        return {"label": label, "done": done, "total": total,
+                "remaining": max(total - done, 0), "cond": cond, "trial": trial,
+                "warmup": bool(getattr(st, "_is_warmup", False)),
+                "block": int(getattr(st, "_block_idx", -1)),
+                "n_blocks": total // 3,
+                "offsets": self._condition_start_offsets(cond)}
+
+    def _condition_start_offsets(self, cond):
+        """조건의 trial 시작 보정값 (모니터 표시용). 알 수 없으면 None.
+
+        조작자가 화면에서 "지금 조건이 뭐고 어디서 출발하는지" 를 바로 봐야 한다 —
+        08-07 에 조건 C 가 학습 분포 밖 지점에서 출발하는 것을 15 trial 돌린 뒤에야
+        로그를 뒤져서 알았다.
+        """
+        st = self._stationary
+        if st is None or not cond or cond == "-":
+            return None
+        try:
+            return [round(float(v), 4) for v in st._condition_offsets(cond)]
+        except Exception:
+            return None
+
     def _publish_marker_state(self):
         """마커 라이브 상태 JSON 발행 (~2Hz) — 별도 터미널 모니터링용.
 
@@ -2547,11 +2606,15 @@ class SACCalibratorNode(Node):
 
         status = self.marker_tracker.get_live_status()
         pos = status["pos_marker"]
+        sched_prog = None
         if self._stationary is not None:
             ui_state = self._stationary._state
             total = int(getattr(self._stationary, "_session_trials", 0) or 0)
             trial = int(self._stationary._trial_idx)
             ui_label = f"trial {trial}/{total}"
+            sched_prog = self._schedule_progress()
+            if sched_prog is not None:
+                ui_label = sched_prog["label"]
         else:
             ui_state = self._fsm
             ui_label = f"ep {self._total_episodes}"
@@ -2564,17 +2627,42 @@ class SACCalibratorNode(Node):
             "last_z": -pos[2],         # 마커 정면 거리 (+가 마커 앞)
             "last_yaw": status["yaw_marker_deg"],  # 정면 0°, |yaw|<3° 권장
         }
+        if sched_prog is not None:
+            # 조작자가 매 trial 확인해야 하는 것 — 몇 번째인지, 어떤 조건인지, 어디서 출발하는지
+            state.update(
+                cond=sched_prog["cond"], trial=sched_prog["trial"],
+                warmup=sched_prog["warmup"], block=sched_prog["block"],
+                n_blocks=sched_prog["n_blocks"],
+                cond_offsets=sched_prog["offsets"],
+                sched_done=sched_prog["done"], sched_total=sched_prog["total"],
+            )
+        # 다음 trial 을 기다리는 중인지 — 모니터가 크게 띄운다
+        state["awaiting_operator"] = bool(
+            self._stationary is not None and ui_state == "SS_WAIT_RETURN")
         # 배치/복귀 대기 중에만 목표 위치 안내 (stationary: 정면 4m)
         if self._stationary is not None and ui_state in (
                 "SS_IDLE", "SS_WAIT_RETURN", "SS_DONE"):
-            state.update(
-                target_d=float(self._p("ss_placement_target_dist_m")),
-                target_y=0.0,
-                target_idx=trial,
-                target_total=total,
-                done_count=int(self._total_episodes),
-                remaining=max(total - trial, 0),
-            )
+            if sched_prog is not None:
+                # 평가 세션: 진행도는 스케줄 소비량이다 (아래 _schedule_progress 참조).
+                state.update(
+                    target_d=float(self._p("ss_placement_target_dist_m")),
+                    target_y=0.0,
+                    target_idx=min(sched_prog["done"] + 1, sched_prog["total"]),
+                    target_total=sched_prog["total"],
+                    done_count=sched_prog["done"],
+                    remaining=sched_prog["remaining"],
+                )
+            else:
+                state.update(
+                    target_d=float(self._p("ss_placement_target_dist_m")),
+                    target_y=0.0,
+                    target_idx=trial,
+                    target_total=total,
+                    # 수집 세션은 resume 시 _total_episodes 가 누적이라 세션 진행도가
+                    # 아니다. trial 이 이 세션에서 시작한 횟수이므로 그쪽을 쓴다.
+                    done_count=trial,
+                    remaining=max(total - trial, 0),
+                )
         try:
             self.pub_marker_state.publish(String(data=json.dumps(state)))
         except Exception:
