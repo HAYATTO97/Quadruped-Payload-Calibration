@@ -44,6 +44,17 @@ if [ ! -f "$CKPT" ]; then
   exit 1
 fi
 
+# 구정책 가드 (08-10): 자동 선택(mtime 최신)이 재학습 전에 full99 를 무는 사고 방지.
+# full99_20260806* 는 init (0,-0.02,9.0) 수집분으로 학습됐다 — 아래 출발점 (0,0,8.0)
+# 과 불일치라 08-07 폐기 세션과 같은 OOD 평가가 재현된다.
+case "$(basename "$CKPT")" in
+  *full99_20260806*)
+    echo "중단: $CKPT 는 (0,-0.02,9.0) 학습분 — C 출발점 (0,0,8.0) 과 불일치 (OOD)." >&2
+    echo "  (0,0,8.0) 재수집 → s3_offline.sh 재학습 후 실행할 것. 구분포 평가가 목적이면" >&2
+    echo "  이 스크립트의 출발점을 그 정책의 학습 지점으로 함께 되돌려야 한다." >&2
+    exit 1 ;;
+esac
+
 # 시드 20260728 으로 생성한 확정 스케줄 (18 블록 × 3 조건 = 54 trial).
 # 6가지 순열을 각 3회씩 배치해 블록 내 위치가 완전 균형(각 조건 1st/2nd/3rd 정확히 6회)이다.
 # 프로토콜 문서에 같은 값이 박혀 있다 — 수정하지 말 것.
@@ -53,20 +64,21 @@ SCHED="B,A,C,B,A,C,B,C,A,B,A,C,C,A,B,A,C,B,B,C,A,A,C,B,C,A,B,C,B,A,C,B,A,B,C,A,C
 #   ss_delta_xy_range 는 노드 기동 시 MDP·actor scale 에 고정돼 런타임 변경이 안 되므로,
 #   A/B 는 정책 호출을 건너뛰는 방식으로 구현했다 (stationary_fsm._do_decide).
 #   init_offset_*/payload_mass = C 의 출발점. **정책이 학습된 지점과 같아야 한다.**
-#     2026-08-07 정정: (0, 0, 8.0) → (0, -0.02, 9.0).
-#     옛 값은 06-12 의 1차 평가 설정이었고 그때는 맞았다 — 1차 정책 clean82 가 (0,0,8.0)
-#     에서 학습됐기 때문이다. 그런데 06-12 저녁에 GP 결과로 탐색 상자를 **재중심**했다
-#     (init_offset_y 0→-0.02, payload_mass 8→9. 근거: GP y* CI 가 0 배제, mass 경계포화).
-#     07-31 에 새로 쓴 이 스크립트가 1차 설정을 그대로 가져오는 바람에, 2차 설계로 학습된
-#     정책을 학습 분포 밖에서 평가하게 됐다.
-#     08-05 버퍼 99 표본의 offset_y·payload_mass 는 **고유값이 하나씩**이다
-#     (randomize_init_offset: false). 그 점을 벗어나면 전부 외삽이다.
-#     실측 결과(폐기 세션 discarded_20260807_114928_c_ood): C 액션이 사실상 0 이 되어
-#     (dy=+0.0006~+0.0018) 조건 A 와 같은 지점에 섰다. 1시간을 돌려도 "RL 효과 없음"
-#     이라는 인공 결론만 나온다.
-#   한계(논문에 명시할 것): 그래서 C 는 A(0,0,8.0)와 **다른 지점에서 출발한다.**
-#     C vs A 는 "RL 단독" 이 아니라 "재중심 init + RL" 을 잰다. 출발점까지 맞추려면
-#     randomize_init_offset: true 로 재수집해야 하고 그건 별도 일정이다.
+#     이 값은 정책을 따라다닌다 — 이력:
+#       06-12  (0,     0, 8.0)  clean82 의 학습 지점. 그때는 맞았다
+#       08-07  (0, -0.02, 9.0)  full99 의 학습 지점 (06-12 저녁 GP 재중심을 따라감)
+#       08-10  (0,     0, 8.0)  B안 재수집분의 학습 지점 (재중심 되돌림 — mass 경계포화는
+#                               평평한 축의 argmin 인공물로 판명. config 주석·worklog 08-10)
+#     2026-08-10 부터 C 출발점 = A 출발점 = (0,0,8.0) → C vs A 가 "RL 단독" 을 잰다.
+#     08-07 까지의 "재중심 init + RL" 한계는 사라졌다.
+#     08-05 교훈은 그대로다: 학습 표본의 offset_y·payload_mass 는 **고유값이 하나씩**
+#     (randomize_init_offset: false)이라 그 점을 벗어나면 전부 외삽이다. 실증 —
+#     폐기 세션 discarded_20260807_114928_c_ood 에서 C 를 학습 분포 밖에서 출발시키자
+#     액션이 사실상 0 (dy=+0.0006~+0.0018) = 조건 A 와 동일 지점 = 인공 "RL 효과 없음".
+#     그래서 아래에 구정책 가드가 있다 — 이 스크립트는 (0,0,8.0) 재수집분으로 재학습한
+#     ckpt 전용이고, full99 를 물리면 다시 학습 분포 밖 평가가 된다.
+#   ss_eval_offsets_b 는 06-12 GP 값이다. 08-10 결정: 라이다 상시 장착(CoG 미세 변경)
+#     + 재수집이므로 **B 는 새 버퍼 GP 재적합값으로 갱신한 뒤** 본 세션을 돌린다.
 # ss_n_trials 는 폐기 trial 재시행 여유. 스케줄 54칸을 다 소비하면 세션이 스스로 끝난다.
 # 기준선 재고정 파라미터를 여기서도 명시한다 — params-file 은 install/share 의 사본이라
 #   colcon build 를 빼먹으면 옛 값(1.0s 고정 sleep = 재고정 65% 실패)이 그대로 살아 있다.
@@ -76,8 +88,8 @@ SCHED="B,A,C,B,A,C,B,C,A,B,A,C,C,A,B,A,C,B,B,C,A,A,C,B,C,A,B,C,B,A,C,B,A,B,C,A,C
 echo "[eval RCB] 54 trial (18 블록) + warm-up 5 (A,B,C,A,B)"
 echo "           정책 ckpt: $CKPT${EVAL_CKPT:+  (EVAL_CKPT 지정)}"
 echo "           조건별 출발점 — A ( 0.000,  0.000, 8.0kg) 무보정"
-echo "                          B ( 0.000, -0.030, 9.0kg) 고정 보정"
-echo "                          C ( 0.000, -0.020, 9.0kg) RL 출발점 = 학습 분포"
+echo "                          B ( 0.000, -0.030, 9.0kg) 고정 보정 ※ 새 버퍼 GP 재적합 후 갱신(08-10)"
+echo "                          C ( 0.000,  0.000, 8.0kg) RL 출발점 = 학습 분포 = A 와 동일"
 echo "           ※ C 의 첫 warm-up trial 에서 적용 offset 을 확인할 것 —"
 echo "             dy 가 0 근처면 정책이 죽은 것이니 즉시 중단 (08-07 폐기 사례)"
 settle_report "$CFG"
@@ -85,7 +97,7 @@ exec ros2 run payload_rl sac_calibrator --ros-args \
   --params-file "$CFG" \
   -p mode:=stationary -p lateral_source:=marker -p enable_marker:=true \
   -p auto_continue:=false -p eval_mode:=true -p resume:=true -p rich_display:=false \
-  -p init_offset_x:=0.0 -p init_offset_y:=-0.02 -p payload_mass:=9.0 \
+  -p init_offset_x:=0.0 -p init_offset_y:=0.0 -p payload_mass:=8.0 \
   -p eval_ckpt_path:="$CKPT" \
   -p ss_n_trials:=90 \
   -p ss_warmup_trials:=5 \
