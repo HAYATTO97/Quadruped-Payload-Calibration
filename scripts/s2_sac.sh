@@ -1,6 +1,18 @@
 #!/bin/bash
 # 터미널 2: SAC 메인 (fresh 정지 세션 시작 — 학습 데이터 수집)
 #
+# ⚠ 페이로드·라이다 구성 (08-10 v2): 라이다(L2)는 **장착 + 드라이버 ON(모터 회전)** 으로
+#   수집한다 (`bash scripts/lidar_up.sh`) — 질량·CoG 만이 아니라 **회전 진동이 IMU(obs)에
+#   들어가므로**, 이후 라이다 캠페인과 관측 분포까지 맞추기 위해서다.
+#   lidar_room_node 도 같이 켜서 CSV 를 남긴다 (`lidar_room_up.sh --exclude auto --tag <세션명>`):
+#   ① 이 값은 A 장소에선 **계측으로 신뢰하지 않는다** — 기둥·물체로 벽 피팅이 오염된다.
+#      목적은 파이프라인 실증(1.3h 내구·CSV·조인) + 깨끗한 구간의 덤 표본. 보상은 마커.
+#   ② 라이다 스택은 ROS_DOMAIN_ID=123 격리라 **fsm_label 태깅·calibrator lidar_* 컬럼이
+#      안 붙는다** (실기 미확인이던 통합의 실제 구멍) → --tag 필수, 분석은 사후 시간
+#      조인(tools/join_marker_lidar.py — 원래 이 방식이 권위다).
+#   ③ 세션 초에 마커 Hz 확인 — 3.55Hz 에서 떨어지면 **room node 만** 죽인다 (드라이버는
+#      유지 = 진동 동일성 보존). worklog 2026-08-10.
+#
 # 사용: bash s2_sac.sh [<param초> <walk초> <stop초>] [추가 -p 인자...]
 #   예) 그냥: bash s2_sac.sh                       (config 의 정착 시간으로)
 #       이어서: bash s2_sac.sh -p resume:=true
@@ -49,8 +61,9 @@ if [ "$_sac_resume" = "true" ]; then
 fi
 unset _a
 
-# ss_checkpoint_every_trials=1 — 기본 5 면 AprilTag 크래시(간헐, 근본 수정 없음) 때 최대
-# 4 trial(≈15분)이 버퍼에서 사라진다. 표본 하나가 4분이니 매 trial 저장이 남는 장사다.
+# ss_checkpoint_every_trials=1 — 기본 5 면 AprilTag 크래시(간헐, 08-06 직렬화로 수정) 때
+# 최대 4 trial 이 버퍼에서 사라진다. 표본 하나가 ~43초(08-05 실측 101 trial 77분,
+# "4분/표본" 은 틀린 값이었다)라도 저장 비용이 사실상 0 이라 매 trial 저장이 남는 장사다.
 if [ "$_sac_resume" = "true" ]; then
   echo "[sac 수집] 이어서 (resume=true) — 기존 buffer/checkpoints 를 그대로 쓴다"
 else
