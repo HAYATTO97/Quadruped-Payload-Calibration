@@ -63,11 +63,15 @@ sac_calibrator:
     reward_boundary: 100.0
 
     # ── Robot ──
-    # 보정값 박스의 중심: 수집 데이터로 GP/BO가 추정한 θ̂ 에 맞춰 재중심했다.
+    # 보정값 박스의 중심. 06-12 에 GP θ̂ 로 재중심했다가(y −0.02, mass 9) 08-10 에 되돌렸다:
+    #   - y 재중심은 애초에 불필요 — y*≈−0.02~−0.03 은 delta range 0.08 의 24~38% 지점 (여유 4배)
+    #   - mass 8→9 의 근거였던 경계포화(argmin→9.0)는 평평한 축의 argmin 인공물
+    #     (08-06 GP 재적합: mass ARD length scale 상한 = 미식별. worklog 08-07 13:10)
+    #   - (0,0,8.0) = 평가 A/C 출발점 → C vs A 가 "RL 단독" 을 재는 깨끗한 대비가 된다
     init_offset_x: 0.0
-    init_offset_y: -0.02                 # eval A/B/C 드리프트율 회귀로 y*=-0.019를 정밀하게 잡음
-                                         # (GP success-only y*=-0.030±0.014 보다 정밀하고, B=-0.03은 실측상 과보정이었다)
-    payload_mass: 9.0                    # base, 박스 [8,10]. 1차에서 mass가 경계 포화(mass*≥9.0)됐고 실물 적재도 ~9kg로 실측
+    init_offset_y: 0.0                   # 08-10 되돌림 (B안 재수집용). 사유는 위 블록
+    payload_mass: 8.0                    # 08-10 되돌림. 실물 ~9kg 대비 선언 8.0 의 ~1kg 불일치는
+                                         # 06-12 부터 조건 A 로 반복 운용한 검증된 범위다
 
     # ── SAC Hyperparameters ──
     hidden_dim: 128                      # bandit이라 작게 잡았다 (state_dim=35, 과파라미터화 방지)
