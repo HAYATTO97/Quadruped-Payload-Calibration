@@ -25,7 +25,12 @@ sac_calibrator:
     #   그래서 0.15 → 0.08로 절반 줄였다 (moment 변화 0.72 kg·m). SNR 손실은 감수한다.
     #   payload가 가벼워지면 0.12~0.15로 다시 키울 수 있다 (Issue 1 학습 신호 확보용).
     ss_delta_xy_range: 0.08              # high payload: 0.15 → 0.08
-    ss_delta_mass_range: 1.0             # high payload: 2.0 → 1.0
+    ss_delta_mass_range: 2.0             # 08-10: 1.0 → 3.0 → 2.0 (사용자 확정, 참외 적재 대비)
+                                         #   box = 8.0±2.0 = [6,10]kg. 참외 총량 선언 추종 여유와
+                                         #   안전의 절충. ⚠ 선언-실측 불일치 검증 봉투는 ~1kg
+                                         #   (전도 이력 06-12 ep65) — 실물 ~9.2kg 에서 하한 6.0 선언
+                                         #   = 3.2kg 불일치. warm-up 랜덤 액션이 초반에 극단값을
+                                         #   찍을 수 있으니 초기 trial 의 자세를 지켜볼 것
     ss_checkpoint_every_trials: 5        # N trials 마다 checkpoint
     ss_min_marker_dist_m: 1.5            # 마커에 이만큼 가까워지면 전진 중지 (= 정지 지점, 권위 조건). 4m 출발 1.5m 도착. 4m baseline으로 heading 오차 증폭을 줄이고, 2.5m 이동으로 신호를 ~0.83배 유지한다. 1.5m는 근거리 lost 경계라 검출 신뢰성을 따로 확인해야 한다
     ss_fall_reward: -50.0                # fall 감지 시 buffer에 push 할 penalty reward
