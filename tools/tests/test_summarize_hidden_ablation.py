@@ -48,3 +48,38 @@ def test_rejects_effect_when_improvement_is_below_threshold():
                     hidden, value, f"{mode}-{hidden}-{seed}")
     summary = MOD.summarize(reports)
     assert summary["verdict"] == "SMALLER_HIDDEN_BENEFIT_NOT_ESTABLISHED"
+
+
+def test_reports_na_instead_of_degenerate_zero_when_h128_is_best():
+    """best 가 128 이면 improvement 0.0 / 0-of-3 은 퇴화값이다.
+
+    2026-08-24 C축 실행이 이 경우였고, Markdown 의 `0.00000 m` 과 `0/3` 이
+    "seed 가 불일치했다" 로 오독될 수 있었다. 비교 대상이 없다는 뜻이어야 한다.
+    """
+    reports = {}
+    for mode in MOD.STATE_MODES:
+        for hidden, value in ((16, 0.016), (32, 0.016), (128, 0.009)):
+            for seed in MOD.SEEDS:
+                reports[(hidden, seed, mode)] = _report(
+                    hidden, value, f"{mode}-{hidden}-{seed}")
+    summary = MOD.summarize(reports)
+    comp = summary["comparison_to_h128"]
+    assert comp["best_hidden_all"] == 128
+    assert comp["comparison_applicable"] is False
+    assert summary["verdict"] == "SMALLER_HIDDEN_BENEFIT_NOT_ESTABLISHED"
+    md = MOD.render_markdown(summary)
+    assert "`N/A` (best hidden 이 128 — 비교 대상 없음)" in md
+    assert "0.00000 m" not in md
+    assert "`0/3`" not in md
+
+
+def test_comparison_is_applicable_when_a_smaller_hidden_wins():
+    reports = {}
+    for mode in MOD.STATE_MODES:
+        for hidden, value in ((16, 0.004), (32, 0.010), (128, 0.012)):
+            for seed in MOD.SEEDS:
+                reports[(hidden, seed, mode)] = _report(
+                    hidden, value, f"{mode}-{hidden}-{seed}")
+    summary = MOD.summarize(reports)
+    assert summary["comparison_to_h128"]["comparison_applicable"] is True
+    assert "N/A" not in MOD.render_markdown(summary)

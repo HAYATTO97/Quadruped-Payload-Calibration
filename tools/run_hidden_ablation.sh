@@ -12,6 +12,12 @@ CHECK=0
 if [ "${1:-}" = "--check" ]; then CHECK=1; shift; fi
 OUT="$(realpath -m "${1:?출력 디렉토리를 주세요}")"
 
+# q_sweep 격자·box_edge_frac 의 기준 반폭. **명시적으로 고정한다** — 예전엔
+# eval_policy_response.py 의 기본값 0.04 에 암묵 의존했고, 그 값은 ckpt 실제 행동 상자
+# (±0.042743, `_action_bounds_from_data` margin 0.05 로 자료에서 유도)도 config 상자
+# (y ±0.06)도 아니다. 우연히 O100 수집 상자(절대 ±0.04)와 같아서 "정책이 수집 상자 경계에
+# 있다" 는 읽기가 성립했다. 값을 바꾸면 81553df 의 산출물과 비교할 수 없으므로 유지한다.
+BOX_HALF=0.04
 SPLIT_SEED=20260821
 SEEDS=(11 12 13)
 HIDDENS=(16 32 128)
@@ -29,12 +35,33 @@ grep -q 'automatic_policy_promotion.*False' "$PROJECT/tools/summarize_hidden_abl
 if [ "$CHECK" = "1" ]; then
   echo "[ok] frozen buffer·해석기·train/summarizer 계약 확인"
   echo "[ok] hidden ${HIDDENS[*]} / seeds ${SEEDS[*]} / steps $STEPS / normalized entropy"
-  echo "[ok] final checkpoint만 채점; _best.pt 자동 승격 없음"
+  echo "[ok] final checkpoint만 채점(tag 당 1개 아니면 hard fail); _best.pt 자동 승격 없음"
+  echo "[ok] box-half $BOX_HALF 명시 고정 (기본값 암묵 의존 없음)"
   echo "[--check] ROS·로봇·sync/build·출력 디렉토리 생성 없음"
   exit 0
 fi
 
 mkdir -p "$OUT/ckpt" "$OUT/logs" "$OUT/eval"
+
+# tag 의 final checkpoint(`_best.pt` 제외)를 돌려준다. 0개면 빈 문자열, 2개 이상이면 hard fail.
+# 주의: hard fail 은 command substitution 안의 `exit 1` 이 `set -e` 로 대입문을 실패시켜
+# 전파된다(실측 확인). 호출을 `if [ -n "$(pick_final ...)" ]` 처럼 조건문에 감싸면
+# 그 상태가 삼켜져 모호한 채로 계속 진행하므로, 반드시 단독 대입으로 호출할 것.
+pick_final() {
+  local tag="$1" n
+  local -a hits=()
+  while IFS= read -r f; do hits+=("$f"); done < <(
+    find "$OUT/ckpt" -maxdepth 1 -type f -name "${tag}_*.pt" ! -name "*_best.pt" | sort)
+  n=${#hits[@]}
+  if [ "$n" -eq 0 ]; then printf ''; return 0; fi
+  if [ "$n" -gt 1 ]; then
+    echo "[FAIL] $tag 의 final checkpoint 가 ${n}개다 — 어느 것을 채점할지 모호하다:" >&2
+    printf '        %s\n' "${hits[@]}" >&2
+    echo "        새 출력 디렉토리를 쓰거나 의도한 것 하나만 남기고 지울 것." >&2
+    exit 1
+  fi
+  printf '%s' "${hits[0]}"
+}
 
 echo "== C축 ablation: hidden x seed =="
 echo "   buffer $BUFFER"
@@ -47,10 +74,10 @@ for HIDDEN in "${HIDDENS[@]}"; do
     TAG="c_axis_h${HIDDEN}_seed${SEED}"
     echo
     echo "---- $TAG ----"
-    FINAL=""
-    if compgen -G "$OUT/ckpt/${TAG}_*.pt" > /dev/null; then
-      FINAL="$(find "$OUT/ckpt" -maxdepth 1 -type f -name "${TAG}_*.pt" ! -name "*_best.pt" | sort | head -1)"
-    fi
+    # final checkpoint 는 tag 당 정확히 1개여야 한다. 이름에 timestamp 가 들어가므로
+    # 같은 OUT 으로 재실행하면 2개가 생기고, 예전 구현(`sort | head -1`)은 그때 **더 오래된**
+    # 것을 조용히 채점하고 `[skip]` 이 그걸 영구 재사용했다. 모호하면 멈춘다.
+    FINAL="$(pick_final "$TAG")"
     if [ -n "$FINAL" ]; then
       echo "  [skip] 기존 final checkpoint 재사용: $FINAL"
     else
@@ -62,14 +89,14 @@ for HIDDEN in "${HIDDENS[@]}"; do
         --val-ratio 0.20 --val-split random --split-seed "$SPLIT_SEED" \
         --seed "$SEED" --gamma 0.0 --entropy-coords normalized \
         2>&1 | tee "$OUT/logs/${TAG}_train.txt"
-      FINAL="$(find "$OUT/ckpt" -maxdepth 1 -type f -name "${TAG}_*.pt" ! -name "*_best.pt" | sort | head -1)"
+      FINAL="$(pick_final "$TAG")"
     fi
     [ -n "$FINAL" ] || { echo "[FAIL] final checkpoint 없음: $TAG" >&2; exit 1; }
 
     for STATES in all temporal-val; do
       "$YOLO_PY" "$PROJECT/tools/eval_policy_response.py" \
         --ckpt "$FINAL" --buffer "$BUFFER" --states "$STATES" \
-        --sweep-xm buffer --label "${TAG}/${STATES}" \
+        --sweep-xm buffer --box-half "$BOX_HALF" --label "${TAG}/${STATES}" \
         --out-json "$OUT/eval/${TAG}_${STATES}.json" \
         2>&1 | tee -a "$OUT/eval/${TAG}_eval.txt"
     done

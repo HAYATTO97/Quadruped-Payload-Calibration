@@ -91,14 +91,20 @@ def summarize(reports: dict[tuple[int, int, str], dict]) -> dict:
         paired.append({"seed": seed, "improvement_m": float(delta)})
     paired_positive = sum(row["improvement_m"] > 0 for row in paired)
     temporal_best = int(modes["temporal-val"]["best_hidden"])
+    # best 가 128 이면 improvement 는 128 을 자신과 비교한 값(항상 0.0)이고
+    # paired_positive 도 항상 0 이다. 이 퇴화값을 그대로 찍으면 "seed 가 불일치했다" 로
+    # 오독된다 — 실제로는 비교할 후보가 없었다는 뜻이다. 명시적으로 구분한다.
+    comparison_applicable = best != 128
     established = bool(
-        best != 128
+        comparison_applicable
         and improvement >= MIN_IMPROVEMENT_M
         and paired_positive >= 2
         and temporal_best == best
     )
     return {
-        "schema": "payload_rl.hidden_ablation.v1",
+        # v2 (2026-08-24): comparison_applicable 추가 + best==128 일 때 Markdown 이
+        # 퇴화값 대신 N/A 를 찍는다. 수치·gate·verdict 는 v1 과 동일하다.
+        "schema": "payload_rl.hidden_ablation.v2",
         "contract": {
             "hiddens": list(HIDDENS), "seeds": list(SEEDS),
             "state_modes": list(STATE_MODES),
@@ -110,6 +116,7 @@ def summarize(reports: dict[tuple[int, int, str], dict]) -> dict:
             report["buffer_sha256"] for report in reports.values())),
         "modes": modes,
         "comparison_to_h128": {
+            "comparison_applicable": comparison_applicable,
             "best_hidden_all": best,
             "best_hidden_temporal_val": temporal_best,
             "median_improvement_m": float(improvement),
@@ -150,8 +157,12 @@ def render_markdown(summary: dict) -> str:
         "",
         f"- all-state best hidden: `{comp['best_hidden_all']}`",
         f"- temporal-val best hidden: `{comp['best_hidden_temporal_val']}`",
-        f"- h128 대비 중앙 개선: `{comp['median_improvement_m']:.5f} m`",
-        f"- seed별 개선 방향 일치: `{comp['positive_seed_count']}/3`",
+        (f"- h128 대비 중앙 개선: `{comp['median_improvement_m']:.5f} m`"
+         if comp["comparison_applicable"]
+         else "- h128 대비 중앙 개선: `N/A` (best hidden 이 128 — 비교 대상 없음)"),
+        (f"- seed별 개선 방향 일치: `{comp['positive_seed_count']}/3`"
+         if comp["comparison_applicable"]
+         else "- seed별 개선 방향 일치: `N/A` (비교 대상 없음)"),
         "- 판정 gate: 작은 hidden의 개선 >=0.005 m, 2/3 seed 같은 방향, temporal-val best 일치.",
         "",
     ]
