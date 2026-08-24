@@ -92,7 +92,8 @@ from payload_rl.mdp import (
     LATERAL_MARKER, make_stationary_mdp, STATIONARY_STATE_DIM,
 )
 from payload_rl.replay_buffer import ReplayBuffer
-from payload_rl.agent import SACAgent, BCPolicyWrapper
+from payload_rl.agent import SACAgent, BCPolicyWrapper, checkpoint_arch
+from payload_rl.session_contract import build_session_contract
 from payload_rl.marker_tracker import MarkerReferenceLineTracker
 
 # AprilTag (optional, only if lateral_source=="marker")
@@ -139,6 +140,11 @@ ST_EMERGENCY = "EMERGENCY"
 ST_QUITTING = "QUITTING"
 
 
+# ── 탐색 상자 상한 (2026-08-21, 단위 오입력 fail-closed) ────────────────────
+# 과거 최대 사용값이 0.15 m 였다. 그보다 큰 값은 단위 착오로 본다 (0.06 → 0.6).
+SS_DELTA_XY_MAX = 0.15      # m
+SS_DELTA_MASS_MAX = 5.0     # kg
+
 class SACCalibratorNode(Node):
 
     def __init__(self):
@@ -170,9 +176,11 @@ class SACCalibratorNode(Node):
         self._mode = str(self._p("mode"))
         if self._mode == "stationary":
             # Bandit (horizon=1), K=1, action scale 확대, gamma=0, marker lateral
+            dx, dy, dm = self._resolve_delta_ranges()
             self.mdp = make_stationary_mdp(
                 delta_xy_range=float(self._p("ss_delta_xy_range")),
-                delta_mass_range=float(self._p("ss_delta_mass_range")),
+                delta_x_range=dx, delta_y_range=dy,
+                delta_mass_range=dm,
                 alpha=float(self._p("reward_alpha")),
                 beta=float(self._p("reward_beta")),
                 soft_d_lateral_m=float(self._p("soft_d_lateral_m")),
@@ -182,9 +190,13 @@ class SACCalibratorNode(Node):
             state_dim = STATIONARY_STATE_DIM
             self.get_logger().info(
                 f"[MODE] stationary (bandit): state_dim={state_dim}, "
-                f"Δxy=±{self._p('ss_delta_xy_range')}m, "
+                f"Δx=±{dx}m, Δy=±{dy}m, Δmass=±{dm}kg, "
                 f"D={self._p('ss_forward_distance_m')}m, "
                 f"N_trials={self._p('ss_n_trials')}")
+            if dx != dy:
+                self.get_logger().info(
+                    f"[MODE] 축별 비대칭 탐색 상자: x ±{dx} / y ±{dy} "
+                    f"(ss_delta_x_range / ss_delta_y_range)")
         else:
             self._history_k = int(self._p("history_k"))
             self.mdp = CalibrationMDP(
@@ -625,12 +637,20 @@ class SACCalibratorNode(Node):
         D("ss_warmup_trials", 0)
         D("ss_forward_lin_x", 0.3)               # 전진 속도 (m/s)
         D("ss_forward_distance_m", 3.0)          # 전진 거리 백업 캡 (m). 5.0→4.0→3.0 으로 낮춤 (4m 출발 1.5m 도착 = 2.5m). 정상 정지는 ss_min_marker_dist_m=1.5 가 주도하고, odom 캡은 마커 lost 때만 발동
+        # brake_v3는 2026-08-14 이전 세션을 재생·진단하기 위한 legacy profile이다.
+        # old-protocol 41회에서 공식 효과값과 분리해 얻은 진단 초기값. Site-B 4m
+        # bridge에서 새 marker_matched_v1 자료로 반드시 재확인한다.
         D("ss_max_forward_sec", 30.0)            # 전진 안전 타임아웃 (마커 미검출·장애물 대응)
         D("ss_post_forward_settle_sec", 0.5)     # 전진 종료 후 d_lat 측정 안정화 대기
         D("ss_min_frames_forward", 20)           # 전진 중 최소 검출 프레임 (미달 시 trial 폐기)
         # high-payload 주의: config 에서 0.08 / 1.0 으로 override 한다.
         #    여기 declared default 는 일반 payload 기준. 실운용은 yaml 값 사용.
-        D("ss_delta_xy_range", 0.15)             # Δoffset one-shot 범위 (일반 payload 기준)
+        D("ss_delta_xy_range", 0.15)             # (구) 양축 공통 Δoffset half-range
+        # 2026-08-21: 축을 분리했다. -1 이면 위 구 파라미터를 그 축에 쓴다(기존 launcher 호환).
+        # y 만 넓히려는 설계 때문이다 — 08-10 실측에서 d_lateral_limit 4건이 전부
+        # y>=+0.0508 이고 음수쪽 실패는 0건이라 축·방향별 위험이 다르다.
+        D("ss_delta_x_range", -1.0)              # Δx half-range (m). -1 = ss_delta_xy_range
+        D("ss_delta_y_range", -1.0)              # Δy half-range (m). -1 = ss_delta_xy_range
         D("ss_delta_mass_range", 2.0)            # Δmass one-shot 범위 (일반 payload 기준)
         D("ss_checkpoint_every_trials", 5)       # N trials 마다 checkpoint
         D("ss_min_marker_dist_m", 1.5)           # 마커 근접 시 전진 중지 (= 정지 지점). 2.0→1.5 로 낮춤 (4m 출발 1.5m 도착)
@@ -1716,6 +1736,36 @@ class SACCalibratorNode(Node):
         self._payload_mass += dm
         return self._apply_offset(self._offset_x, self._offset_y, self._payload_mass)
 
+    def _resolve_delta_ranges(self):
+        """축별 Δ half-range 를 확정한다. (dx, dy, dmass)
+
+        `ss_delta_x_range`/`ss_delta_y_range` 가 양수면 그 값을, **음수**(-1 기본)면 구
+        `ss_delta_xy_range` 를 그 축에 쓴다 — 기존 launcher 와 과거 세션 재현을 깨지 않는다.
+        `0` 은 sentinel 이 아니라 잘못된 값이므로 거부한다.
+
+        **단위 fail-closed** (2026-08-21): 0.6 을 0.06 으로 잘못 적는 사고가 실제로 있었다
+        (사용자 발화 "y만 +-0.6"). 0.6 m 는 현행 0.04 m 의 15배이고 보행 폭을 넘는다.
+        그래서 상한 SS_DELTA_XY_MAX 를 넘거나 0 이하면 **기동을 거부**한다.
+        """
+        legacy = float(self._p("ss_delta_xy_range"))
+        vals = {}
+        for axis, key in (("x", "ss_delta_x_range"), ("y", "ss_delta_y_range")):
+            v = float(self._p(key))
+            # sentinel 은 **음수**(기본 -1)만이다. 0 은 폴백이 아니라 잘못된 값이므로
+            # 아래 범위 검사로 내려보내 거부한다 (2026-08-21 Codex 교차검증 지적).
+            vals[axis] = legacy if v < 0.0 else v
+        dm = float(self._p("ss_delta_mass_range"))
+        for axis, v in vals.items():
+            if not (0.0 < v <= SS_DELTA_XY_MAX):
+                raise ValueError(
+                    f"Δ{axis} half-range {v} m 가 허용 범위 (0, {SS_DELTA_XY_MAX}] 밖이다. "
+                    f"단위를 확인할 것 — 0.06 m 를 0.6 으로 적은 것이 아닌가? "
+                    f"(현행 Site-A 계약은 x ±0.04 / y ±0.06 m)")
+        if not (0.0 < dm <= SS_DELTA_MASS_MAX):
+            raise ValueError(
+                f"Δmass half-range {dm} kg 가 허용 범위 (0, {SS_DELTA_MASS_MAX}] 밖이다.")
+        return vals["x"], vals["y"], dm
+
     def _learning_starts(self) -> int:
         """그래디언트 갱신이 시작되는 버퍼 크기.
 
@@ -1823,6 +1873,16 @@ class SACCalibratorNode(Node):
         self.agent.save(ckpt_path)
         self.buffer.save(self._buffer_path)
 
+        # ── 계약 provenance (2026-08-24) ──────────────────────────────
+        # 조립은 `payload_rl.session_contract` 의 **순수 함수**가 한다 — ROS 의존이 없어야
+        # 계약 값을 실제로 검사하는 테스트를 쓸 수 있다(정적 문자열 검색으로는 2026-08-24
+        # 커밋 사고 같은 실제 깨짐을 못 잡는다).
+        try:
+            _ranges = self._resolve_delta_ranges()
+        except Exception:                     # 계약 위반이면 여기서 죽이지 않는다
+            _ranges = None
+        contract = build_session_contract(
+            self._p, _ranges, getattr(self.agent, "entropy_coords", None))
         meta = {
             "total_episodes": self._total_episodes,
             "total_steps": self._total_steps,
@@ -1830,6 +1890,7 @@ class SACCalibratorNode(Node):
             "offset_y": self._offset_y,
             "payload_mass": self._payload_mass,
             "timestamp": datetime.now().isoformat(),
+            "contract": contract,
         }
         import json
         with open(f"{self._ckpt_dir}/meta.json", "w") as f:
@@ -1935,8 +1996,10 @@ class SACCalibratorNode(Node):
         ckpt_path = eval_path if eval_path else f"{self._ckpt_dir}/latest.pt"
         is_eval = bool(self._p("eval_mode"))
         if not os.path.exists(ckpt_path):
-            self.get_logger().warn(
-                f"No checkpoint at {ckpt_path} — starting fresh")
+            self._fail_or_warn(
+                is_eval, f"체크포인트가 없다: {ckpt_path}",
+                "평가는 학습된 정책이 있어야 성립한다. EVAL_CKPT 로 경로를 주거나 "
+                "먼저 오프라인 학습을 돌릴 것.")
             return False
         try:
             # ckpt key 로 SAC vs BC 자동 감지
@@ -1953,11 +2016,29 @@ class SACCalibratorNode(Node):
                 self._eval_kind = "bc"
                 self.get_logger().info(f"BC ckpt loaded: {ckpt_path}")
             elif "actor" in ckpt_data:
-                self.agent.load(ckpt_path)
+                self._rebuild_agent_for_ckpt(ckpt_data, ckpt_path)
+                arch = self.agent.load(ckpt_path)
                 self._eval_kind = "sac"
                 self.get_logger().info(f"SAC ckpt loaded: {ckpt_path}")
+                # ── action scale: ckpt 값이 있으면 그것이 정답이다 ──
+                # 학습 때 tanh 출력을 실제 단위로 되돌린 배율이라, 평가에서 다른 값을 쓰면
+                # 정책이 낸 크기가 그대로 틀어진다.
+                if self.agent.apply_ckpt_action_scale(arch):
+                    self.get_logger().info(
+                        "[AGENT] action scale ← ckpt: "
+                        f"scale={np.round(arch['action_scale'], 5).tolist()} "
+                        f"bias={np.round(arch['action_bias'], 5).tolist()}")
+                else:
+                    self.get_logger().warn(
+                        "[AGENT] 이 ckpt 에는 action scale 이 없다 (구 형식) — "
+                        "config 의 delta range 를 쓴다. 학습 때 쓴 배율은 버퍼 min/max "
+                        "기반이라 다를 수 있고, 그만큼 정책 출력 크기가 어긋난다. "
+                        "정확히 하려면 재학습할 것 (scripts/s3_offline.sh).")
             else:
                 raise KeyError(f"Unknown ckpt format keys={list(ckpt_data.keys())}")
+
+            # 어느 모드든 "무엇을 물었는지" 는 남긴다 (기동 배너·eval meta 가 함께 읽는다)
+            self._eval_loaded_ckpt_path = os.path.abspath(ckpt_path)
 
             # buffer / meta 는 평가 시 의미 없으므로 skip
             if not is_eval:
@@ -1978,13 +2059,87 @@ class SACCalibratorNode(Node):
             else:
                 # 평가 모드: 메타 저장은 init 끝에서 deferred 호출
                 # (이 시점에 self._stats_path/_marker_frames_csv 가 아직 정의 안 됨)
-                self._eval_loaded_ckpt_path = os.path.abspath(ckpt_path)
                 self._eval_meta_pending = True
             return True
         except Exception as e:
-            self.get_logger().error(
-                f"Checkpoint load failed: {e} — starting fresh")
+            self._fail_or_warn(is_eval, f"체크포인트 로드 실패: {e}",
+                               f"경로: {ckpt_path}")
             return False
+
+    def _fail_or_warn(self, is_eval: bool, msg: str, hint: str = "") -> None:
+        """평가 모드에서는 치명, 학습 모드에서는 경고.
+
+        예전에는 어느 쪽이든 "starting fresh" 로 넘어갔다. 학습이면 맞는 동작이지만
+        (처음엔 ckpt 가 없는 게 정상) **평가에서는 학습된 적 없는 무작위 정책으로 조용히
+        세션을 돌리게 된다.** 2026-08-11 에 이 경로로 06-12·08-07·08-11 세 평가가 전부
+        무효가 됐고, 로그에만 남아 아무도 못 봤다. 그래서 평가는 여기서 죽인다.
+        """
+        if is_eval:
+            raise RuntimeError(
+                f"{msg}\n  {hint}\n"
+                "  eval_mode 에서는 진행하지 않는다 — 무작위 정책으로 평가하면 "
+                "결과가 조용히 무효가 된다 (worklog 2026-08-11 17:40).")
+        self.get_logger().warn(f"{msg} — 학습 모드라 새로 시작한다. {hint}")
+
+    def _rebuild_agent_for_ckpt(self, ckpt_data: dict, ckpt_path: str) -> None:
+        """ckpt 구조가 config 로 지은 agent 와 다르면 **ckpt 구조로 다시 짓는다**.
+
+        노드는 config `hidden_dim` 으로 망을 짓는데 오프라인 학습(`train.py --hidden`)은
+        자기 기본값을 쓴다. 두 값이 어긋나면 load 가 size mismatch 로 죽는다 — 그걸
+        호출부가 삼켜서 생긴 사고가 위 `_fail_or_warn` 주석의 그 건이다.
+        ckpt 가 정답이므로 여기서 맞춘다 (config 값은 새로 학습할 때의 기본값일 뿐).
+        """
+        arch = checkpoint_arch(ckpt_data)
+
+        # ── 탐색 상자 불일치 경고 (2026-08-21, Codex 교차검증으로 위치 정정) ──
+        # **arch 가 같아도 검사해야 한다.** 아래 `if not diff: return` 이 조기 반환하므로
+        # 여기가 아니면 구 ckpt([0.04,0.04,2.0])와 새 MDP([0.04,0.06,2.0]) 불일치를
+        # 영원히 못 잡는다. 그리고 비교 대상은 **ckpt 의 scale** 이어야 한다 — 현재 agent 의
+        # scale 은 MDP 에서 유도된 값이라 MDP 와 항상 같고, 비교해도 아무것도 못 잡는다.
+        ck_scale = arch.get("action_scale")
+        if ck_scale is not None:
+            mdp_scale = np.array([
+                (self.mdp.delta_x_range[1] - self.mdp.delta_x_range[0]) / 2.0,
+                (self.mdp.delta_y_range[1] - self.mdp.delta_y_range[0]) / 2.0,
+                (self.mdp.delta_mass_range[1] - self.mdp.delta_mass_range[0]) / 2.0,
+            ], dtype=np.float64)
+            ck = np.asarray(ck_scale, dtype=np.float64).reshape(-1)
+            if ck.shape == mdp_scale.shape and not np.allclose(ck, mdp_scale, atol=1e-6):
+                self.get_logger().warn(
+                    f"[AGENT] ckpt action_scale {np.round(ck, 5).tolist()} 이 현재 MDP "
+                    f"탐색 상자 {np.round(mdp_scale, 5).tolist()} 와 다르다 "
+                    f"({os.path.basename(ckpt_path)}). 이 정책은 **다른 탐색 상자**에서 "
+                    f"학습됐다 — 평가·재개에 쓰면 행동 스케일이 어긋난다.")
+
+        cur = self.agent.arch() if hasattr(self.agent, "arch") else {}
+        diff = {k: (cur.get(k), arch.get(k)) for k in ("hidden", "state_dim", "action_dim")
+                if arch.get(k) is not None and cur.get(k) != arch.get(k)}
+        if not diff:
+            return
+        if arch.get("state_dim") not in (None, self.mdp.state_dim):
+            raise ValueError(
+                f"ckpt 의 state_dim {arch['state_dim']} 이 현재 MDP {self.mdp.state_dim} 과 "
+                f"다르다 ({os.path.basename(ckpt_path)}). observation 정의가 바뀐 ckpt 라 "
+                "그대로 쓸 수 없다 — 같은 obs 로 재학습할 것.")
+        self.get_logger().warn(
+            "[AGENT] ckpt 구조가 config 와 다르다 — ckpt 기준으로 agent 를 다시 짓는다: "
+            + ", ".join(f"{k} {a}→{b}" for k, (a, b) in diff.items()))
+        lo = self.agent.action_scale.detach().cpu().numpy() * -1 \
+            + self.agent.action_bias.detach().cpu().numpy()
+        hi = self.agent.action_scale.detach().cpu().numpy() \
+            + self.agent.action_bias.detach().cpu().numpy()
+        lr = float(self._p("lr"))
+        self.agent = SACAgent(
+            state_dim=arch.get("state_dim", self.mdp.state_dim),
+            action_dim=arch.get("action_dim", ACTION_DIM),
+            hidden=int(arch["hidden"]),
+            lr_actor=lr, lr_critic=lr, lr_alpha=lr,
+            gamma=self.mdp.gamma,
+            tau=float(self._p("tau")),
+            init_alpha=float(self._p("init_alpha")),
+            action_low=lo.astype(np.float32),
+            action_high=hi.astype(np.float32),
+        )
 
     # ═══════════════════════════════════════════
     # Visualization

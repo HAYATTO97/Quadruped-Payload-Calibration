@@ -185,18 +185,27 @@ def make_stationary_mdp(
     beta: float = 0.5,
     soft_d_lateral_m: float = 0.25,
     boundary_coeff: float = 100.0,
+    delta_x_range: float = None,
+    delta_y_range: float = None,
 ) -> CalibrationMDP:
     """Bandit 설정으로 초기화한 CalibrationMDP.
 
     주의: state_dim = OBS_DIM + ACTION_DIM (= 35), 즉 policy 네트워크의 input dim.
+
+    delta_x_range / delta_y_range (2026-08-21 추가): 주면 축별 half-range 를 따로 쓴다.
+    안 주면 `delta_xy_range` 를 양축에 적용한다(기존 동작). y 만 넓히는 설계를 위해서다 —
+    08-10 실측에서 `d_lateral_limit` 4건이 전부 y>=+0.0508 이었고 음수쪽 실패는 0건이라
+    축·방향별 위험이 다르다. x 를 같이 넓히면 회귀이므로 축을 분리한다.
     """
+    dx = delta_xy_range if delta_x_range is None else float(delta_x_range)
+    dy = delta_xy_range if delta_y_range is None else float(delta_y_range)
     return CalibrationMDP(
         obs_dim=OBS_DIM,
         action_dim=ACTION_DIM,
         history_k=1,
         state_dim=STATIONARY_STATE_DIM,
-        delta_x_range=(-delta_xy_range, delta_xy_range),
-        delta_y_range=(-delta_xy_range, delta_xy_range),
+        delta_x_range=(-dx, dx),
+        delta_y_range=(-dy, dy),
         delta_mass_range=(-delta_mass_range, delta_mass_range),
         alpha=alpha,
         beta=beta,
