@@ -1,5 +1,5 @@
 {
-  "schema": "payload_rl.hidden_ablation.v1",
+  "schema": "payload_rl.hidden_ablation.v2",
   "contract": {
     "hiddens": [
       16,
@@ -249,6 +249,7 @@
     }
   },
   "comparison_to_h128": {
+    "comparison_applicable": false,
     "best_hidden_all": 128,
     "best_hidden_temporal_val": 128,
     "median_improvement_m": 0.0,

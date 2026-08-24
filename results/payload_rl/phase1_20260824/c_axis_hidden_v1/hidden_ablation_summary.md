@@ -15,6 +15,6 @@
 
 - all-state best hidden: `128`
 - temporal-val best hidden: `128`
-- h128 대비 중앙 개선: `0.00000 m`
-- seed별 개선 방향 일치: `0/3`
+- h128 대비 중앙 개선: `N/A` (best hidden 이 128 — 비교 대상 없음)
+- seed별 개선 방향 일치: `N/A` (비교 대상 없음)
 - 판정 gate: 작은 hidden의 개선 >=0.005 m, 2/3 seed 같은 방향, temporal-val best 일치.
