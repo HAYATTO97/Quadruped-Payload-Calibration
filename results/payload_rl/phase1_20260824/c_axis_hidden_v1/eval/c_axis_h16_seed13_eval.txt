@@ -1,0 +1,14 @@
+[c_axis_h16_seed13/all] entropy_coords=normalized updates=15000 alpha=0.005562335718423128
+  상태 100개 (all) / det_dy 중앙 -0.04100 sd 0.00008
+  주 지표  median |det_dy - y*| = 0.01640   (y* -0.0246)
+  보조     예측 |bias| 중앙 = 0.04936   (y=0 이면 0.07374)
+  포화 [0.0, 0.0, 0.0]  support 내부 0.000  box 경계 1.000
+  Q sweep(buffer) argmax y=-0.0400 range 0.52098 ← box 경계
+  [json] /home/cv_test/payload_rl_project/results/payload_rl/phase1_20260824/c_axis_hidden_v1/eval/c_axis_h16_seed13_all.json
+[c_axis_h16_seed13/temporal-val] entropy_coords=normalized updates=15000 alpha=0.005562335718423128
+  상태 20개 (temporal-val) / det_dy 중앙 -0.04104 sd 0.00006
+  주 지표  median |det_dy - y*| = 0.01644   (y* -0.0246)
+  보조     예측 |bias| 중앙 = 0.04946   (y=0 이면 0.07374)
+  포화 [0.0, 0.0, 0.0]  support 내부 0.000  box 경계 1.000
+  Q sweep(buffer) argmax y=-0.0400 range 0.48417 ← box 경계
+  [json] /home/cv_test/payload_rl_project/results/payload_rl/phase1_20260824/c_axis_hidden_v1/eval/c_axis_h16_seed13_temporal-val.json
