@@ -1,0 +1,36 @@
+{
+  "schema": "payload_rl.checkpoint_manifest.v1",
+  "created_utc": "2026-08-21T06:13:27.840366+00:00",
+  "training": {
+    "seed": -1,
+    "hidden": 128,
+    "step_limit": 100,
+    "early_stop_step": null,
+    "checkpoint_updates": 2550
+  },
+  "buffer": {
+    "path": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/sitea_4.0m_o100_20260821_v1/buffer/replay_buffer.npz",
+    "sha256": "d10332e940f20ecd702aa046e9cb09471f4e2818b03ac9743470ab339ff22f70",
+    "sample_count": 100,
+    "state_dim": 35
+  },
+  "checkpoint": {
+    "path": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/sitea_4.0m_o100_20260821_v1/checkpoints/ep_0100.pt",
+    "sha256": "3f126ce16ad0f65015a7636b339e7ab9dee3c6a18ef7d259573b00df6dd54aeb",
+    "arch": {
+      "hidden": 128,
+      "state_dim": 35,
+      "action_dim": 3
+    },
+    "action_scale": [
+      0.04,
+      0.04,
+      2.0
+    ],
+    "action_bias": [
+      0.0,
+      0.0,
+      0.0
+    ]
+  }
+}

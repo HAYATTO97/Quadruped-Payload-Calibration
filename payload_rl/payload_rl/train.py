@@ -52,9 +52,33 @@ except ImportError:
     sys.exit(1)
 
 from payload_rl.mdp import OBS_DIM, ACTION_DIM
-from payload_rl.agent import SACAgent, GaussianPolicy, TD3BCAgent, CQLAgent
+from payload_rl.agent import (SACAgent, GaussianPolicy, TD3BCAgent, CQLAgent,
+                              ObsNorm)
 
 BASE = os.path.expanduser("~/chamdog_ws/results/payload_rl_stationary")
+
+# 노드가 망을 짓는 값과 같은 파일을 본다. 예전에는 config `hidden_dim: 128` 과
+# 여기 `--hidden` 기본값 256 이 따로 놀았고, 아무 데서도 티가 안 났다:
+#   (1) 평가 — 노드가 128 로 망을 짓고 256 ckpt 를 얹으려다 조용히 실패해서
+#       조건 C 가 **학습된 적 없는 무작위 정책**으로 돌았다 (06-12·08-07·08-11 무효)
+#   (2) 학습 — config 주석에 "bandit 이라 작게 잡았다, 과파라미터화 방지" 라고
+#       설계 의도가 적혀 있는데 오프라인 학습에는 한 번도 적용되지 않았다
+# 기본값을 두 곳에 두지 않는 것이 유일한 근본 대책이다.
+CONFIG_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "config", "sac_stationary_config.yaml")
+
+
+def config_hidden(path: str = "") -> Tuple[int, str]:
+    """config 의 hidden_dim 을 읽는다. 실패하면 (None, 사유) 를 준다."""
+    path = path or CONFIG_PATH
+    try:
+        import yaml
+        with open(path) as f:
+            v = yaml.safe_load(f)["sac_calibrator"]["ros__parameters"]["hidden_dim"]
+        return int(v), path
+    except Exception as e:                     # 파일 이동/키 변경도 조용히 넘기지 않는다
+        return None, f"{path} 읽기 실패: {type(e).__name__}: {e}"
 
 # variant → 버퍼 폴더 안의 파일 이름. 폴더는 _resolve_buffer_dir() 이 고른다.
 # (예전에는 절대 경로를 박아 뒀는데, 수집 스크립트가 이전 세션 버퍼를
@@ -114,14 +138,31 @@ def load_buffer(path: str) -> Dict[str, np.ndarray]:
 
 
 def train_val_split(data: Dict[str, np.ndarray],
-                    val_ratio: float, seed: int
+                    val_ratio: float, seed: int, mode: str = "random"
                     ) -> Tuple[Dict[str, np.ndarray], Dict[str, np.ndarray]]:
+    """train/val 분할.
+
+    mode="random"   기존 동작. 버퍼 순서를 섞는다.
+    mode="temporal" **뒤쪽** val_ratio 를 검증으로 쓴다 (수집 순서 = 시간 순서).
+
+    왜 temporal 이 필요한가 (2026-08-21) — 세션 안에서 응답이 표류한다
+    (O100 에서 `bias ~ y + time` 의 time 계수 t=+3.06, 83분에 y* 가 1.8 cm 이동).
+    무작위 분할은 시간 이웃을 학습에 넣으므로 "이후 시점에도 통하는가" 를 물을 수 없다.
+    O100 실측: 상수예측 기준선 MSE 가 무작위(seed 42) 0.4627 vs temporal 0.0935 로
+    5배 다르다 — 같은 R² 라도 "기준선을 이겼다" 의 의미가 전혀 다르다.
+    """
     n = len(data["rewards"])
-    rng = np.random.RandomState(seed)
-    perm = rng.permutation(n)
     n_val = max(1, int(n * val_ratio))
-    val_idx = perm[:n_val]
-    train_idx = perm[n_val:]
+    if mode == "temporal":
+        val_idx = np.arange(n - n_val, n)
+        train_idx = np.arange(0, n - n_val)
+    elif mode == "random":
+        rng = np.random.RandomState(seed)
+        perm = rng.permutation(n)
+        val_idx = perm[:n_val]
+        train_idx = perm[n_val:]
+    else:
+        raise ValueError(f"unknown val-split mode: {mode}")
 
     train = {k: v[train_idx] for k, v in data.items()}
     val = {k: v[val_idx] for k, v in data.items()}
@@ -206,19 +247,38 @@ def train_offline_sac(args, buffer_data, train_data, val_data):
         gamma=args.gamma, tau=args.tau,
         action_low=a_lo, action_high=a_hi,
     )
+    if args.weight_decay and args.mode == "offline_sac":
+        common["weight_decay"] = args.weight_decay
     if args.mode == "offline_sac":
-        agent = SACAgent(lr_alpha=args.lr, init_alpha=args.init_alpha, **common)
+        agent = SACAgent(lr_alpha=args.lr, init_alpha=args.init_alpha,
+                         entropy_coords=args.entropy_coords, **common)
     elif args.mode == "td3_bc":
         agent = TD3BCAgent(bc_alpha=args.bc_alpha, **common)
     elif args.mode == "cql":
         agent = CQLAgent(lr_alpha=args.lr, init_alpha=args.init_alpha,
                          cql_alpha=args.cql_alpha,
+                         entropy_coords=args.entropy_coords,
                          n_action_samples=args.cql_n_samples, **common)
     else:
         raise ValueError(f"unknown mode: {args.mode}")
 
+    agent.obs_norm = getattr(args, "_obs_norm", None)
+
+    # 상수예측 기준선: Q ≡ train reward 평균. γ=0 이라 target 은 곧 reward 이므로
+    # 이걸 못 이기면 critic 이 아무것도 배우지 않은 것이다. 08-19 Site-A 학습은
+    # best 로 뽑힌 ckpt 조차 이 기준선보다 나빴다 (37.81 vs 34.79).
+    baseline_mse = float(((val_data["rewards"] - train_data["rewards"].mean()) ** 2
+                          ).mean())
+
     tag = args.mode.upper()
-    print(f"  [{tag}] device={agent.device} γ={args.gamma} hidden={args.hidden}")
+    coords = getattr(agent, "entropy_coords", "n/a")
+    print(f"  [{tag}] device={agent.device} γ={args.gamma} hidden={args.hidden} "
+          f"entropy_coords={coords}")
+    if coords == "real":
+        print(f"  [{tag}] 경고: entropy_coords=real 은 2026-08-21 수정 이전 거동 재현용 "
+              f"ablation 이다. 결과를 정상 학습으로 서술하지 말 것")
+    print(f"  [{tag}] 상수예측 기준선 val MSE = {baseline_mse:.4f} "
+          f"(이걸 못 이기면 학습 실패)")
     print(f"  [{tag}] action bounds: low={a_lo} high={a_hi}")
     if args.mode == "td3_bc":
         print(f"  [{tag}] bc_alpha={args.bc_alpha}")
@@ -275,6 +335,18 @@ def train_offline_sac(args, buffer_data, train_data, val_data):
 
     agent.save(ckpt_path)
     print(f"  [done] steps={agent.update_count} elapsed={time.time()-start:.1f}s")
+
+    # ── 기준선 대조 (best ckpt 가 상수예측을 이겼는지) ──
+    r2 = 1.0 - best_val / baseline_mse if baseline_mse > 0 else float("nan")
+    verdict = "PASS" if best_val < baseline_mse else "FAIL"
+    print(f"  [select] best val MSE={best_val:.4f}  기준선={baseline_mse:.4f}  "
+          f"R²={r2:+.3f}  → {verdict}")
+    if verdict == "FAIL":
+        msg = ("best ckpt 가 상수예측보다 나쁘다 — critic 이 reward 를 배우지 못했다. "
+               "이 ckpt 를 조건 C 로 쓰면 사실상 학습되지 않은 정책을 평가하는 것이다.")
+        if args.require_beat_baseline:
+            sys.exit(f"ERROR: {msg}")
+        print(f"  [select] 경고: {msg}")
     return agent
 
 
@@ -449,14 +521,49 @@ def parse_args():
 
     # Split
     p.add_argument("--val-ratio", type=float, default=0.2)
-    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--seed", type=int, default=42,
+                   help="network init 과 batch 추출 seed")
+    # 2026-08-21: seed 하나가 분할·init·batch 추출을 전부 결정해서 "seed 민감도" 가
+    # 분할 운과 교락됐다. O100 은 보상 분산이 단일 표본에 30.2% 몰려 있어 상수예측
+    # 기준선 MSE 가 split seed 에 따라 5.4배(0.084~0.454) 흔들린다. 분할을 고정하고
+    # seed 만 바꿔야 학습의 seed 민감도를 잴 수 있다.
+    p.add_argument("--split-seed", type=int, default=-1,
+                   help="train/val 분할 전용 seed. -1 이면 --seed 를 쓴다(구 동작). "
+                        "ablation 에서는 이걸 고정하고 --seed 만 바꿀 것")
+    p.add_argument("--val-split", choices=["random", "temporal"], default="random",
+                   help="temporal = 뒤쪽 val_ratio 를 검증으로 (세션 내 표류 대응)")
+    p.add_argument("--entropy-coords", choices=["normalized", "real"],
+                   default="normalized",
+                   help="SAC/CQL 엔트로피 항의 좌표계. real 은 2026-08-21 수정 이전 "
+                        "거동을 재현하는 ablation 전용 (alpha 목표가 달성 불가해진다)")
+
+    # 데이터 전처리 (기본 off — 예전 산출물 재현을 깨지 않으려고 opt-in 이다)
+    p.add_argument("--reward-clip", type=float, default=0.0,
+                   help="reward 하한 클리핑 (예: -5.0). 0=off. d_lateral_limit 의 "
+                        "−23~−30 꼬리가 val MSE 를 지배하는 걸 막는다")
+    p.add_argument("--obs-whiten", action="store_true",
+                   help="상태를 train split 통계로 z-정규화하고 죽은 차원을 마스킹한다. "
+                        "ckpt 에는 가중치에 접어 넣어 저장하므로 평가 노드는 그대로 "
+                        "raw 상태를 넣으면 된다")
+    p.add_argument("--obs-dead-eps", type=float, default=1e-3,
+                   help="이 sd 이하인 상태 차원은 죽은 것으로 보고 0 으로 지운다")
+    p.add_argument("--require-beat-baseline", action="store_true",
+                   help="상수예측(train reward 평균) 보다 val MSE 가 나쁘면 실패 처리. "
+                        "'학습이 안 됐는데 best 로 뽑히는' 사고를 막는다")
 
     # SAC hyperparams
     p.add_argument("--lr", type=float, default=3e-4)
     p.add_argument("--gamma", type=float, default=0.0, help="bandit=0.0")
     p.add_argument("--tau", type=float, default=0.005)
-    p.add_argument("--hidden", type=int, default=256)
+    p.add_argument("--hidden", type=int, default=0,
+                   help="0 = config 의 hidden_dim 을 따른다 (기본). 노드가 망을 짓는 "
+                        "값과 어긋나면 평가 때 ckpt 로드가 실패한다")
+    p.add_argument("--config", default="",
+                   help=f"hidden_dim 을 읽을 config (기본: {CONFIG_PATH})")
     p.add_argument("--init-alpha", type=float, default=0.2)
+    p.add_argument("--weight-decay", type=float, default=0.0,
+                   help="actor/critic 정칙화 (AdamW). 상태 차원이 많고 표본이 적을 때 "
+                        "상태 경로를 0 으로 수축시켜 잡음 암기를 막는다")
 
     # TD3+BC / CQL hyperparams
     p.add_argument("--bc-alpha", type=float, default=2.5,
@@ -473,6 +580,18 @@ def main():
     np.random.seed(args.seed)
     torch.manual_seed(args.seed)
 
+    if args.hidden:
+        print(f"  [arch] hidden={args.hidden} (명령행 지정) — config 값과 다르면 "
+              f"평가 시 노드가 ckpt 를 못 얹는다. 진단용이 아니면 config 를 고칠 것")
+    else:
+        h, src = config_hidden(args.config)
+        if h is None:
+            sys.exit(f"ERROR: config 에서 hidden_dim 을 못 읽었다 — {src}\n"
+                     f"       --hidden 으로 직접 주거나 config 경로를 --config 로 지정할 것. "
+                     f"(임의 기본값으로 넘어가면 06-12~08-11 의 조건 C 무효화가 재발한다)")
+        args.hidden = h
+        print(f"  [arch] hidden={h} ← {src}")
+
     print(f"\n{'=' * 70}")
     print(f"  {args.mode.upper()} offline training")
     print(f"{'=' * 70}")
@@ -485,9 +604,41 @@ def main():
           f"reward [{data['rewards'].min():.2f}, {data['rewards'].max():.2f}] "
           f"mean={data['rewards'].mean():.2f}")
 
-    train, val = train_val_split(data, args.val_ratio, args.seed)
+    # ── reward 클리핑 ─────────────────────────────────────────────────────
+    # d_lateral_limit 종료는 terminal_reward −10 에 α·d² 가 겹쳐 −23~−30 이 된다.
+    # 나머지 96 표본은 −0.11~−2.5 라 4 표본이 분산의 87% 를 만든다. γ=0 밴딧에서
+    # critic 은 곧 reward 회귀이므로, 이 꼬리가 val MSE 를 지배해 model selection 이
+    # 무의미해진다 (08-19: 최적으로 뽑힌 ckpt 의 val MSE 37.8 > 상수예측 34.8).
+    # 순서를 보존하는 클리핑이라 "한계 초과가 훨씬 나쁘다" 는 신호는 남는다.
+    if args.reward_clip:
+        n_clipped = int((data["rewards"] < args.reward_clip).sum())
+        data["rewards"] = np.maximum(data["rewards"], args.reward_clip)
+        print(f"  [reward] clip at {args.reward_clip} → {n_clipped}/{n} 표본 절단, "
+              f"var {data['rewards'].var():.4f}")
+
+    split_seed = args.seed if args.split_seed < 0 else args.split_seed
+    train, val = train_val_split(data, args.val_ratio, split_seed,
+                                 mode=args.val_split)
     print(f"  [split] train={len(train['rewards'])} val={len(val['rewards'])} "
-          f"(seed={args.seed})")
+          f"mode={args.val_split} split_seed={split_seed} "
+          f"(init/batch seed={args.seed})")
+    if args.val_split == "random" and args.split_seed < 0:
+        print("  [split] 주의: 분할 seed 가 init seed 와 묶여 있다 — seed 민감도를 "
+              "재려면 --split-seed 를 고정할 것")
+
+    # ── 상태 whitening (train split 통계로만) ──────────────────────────────
+    obs_norm = None
+    if args.obs_whiten:
+        obs_norm = ObsNorm(train["states"].mean(axis=0), train["states"].std(axis=0),
+                           dead_eps=args.obs_dead_eps)
+        dead = obs_norm.dead_dims
+        print(f"  [obs] whiten on (train split 통계) — 죽은 차원 {len(dead)}/"
+              f"{data['states'].shape[1]}개 마스킹: {dead}")
+        for d in (data, train, val):
+            for k in ("states", "next_states"):
+                if k in d:
+                    d[k] = obs_norm.apply(d[k])
+    args._obs_norm = obs_norm
 
     if len(train["rewards"]) < args.batch_size:
         print(f"  [warn] train set ({len(train['rewards'])}) < batch_size "
