@@ -107,7 +107,16 @@ def main() -> int:
     ap.add_argument("--y-star", type=float, default=DEFAULT_Y_STAR)
     ap.add_argument("--intercept", type=float, default=DEFAULT_INTERCEPT)
     ap.add_argument("--slope", type=float, default=DEFAULT_SLOPE)
-    ap.add_argument("--box-half", type=float, default=0.04)
+    # **기본값은 음수 sentinel = ckpt `action_scale[1]`(y) 에서 읽는다** (2026-08-24).
+    # 예전 기본 0.04 는 **대칭 가정**이라 x±0.04/y±0.06 ckpt 를 평가하면 조용히 틀린다 —
+    # box_edge_frac 이 |dy|>0.04 를 경계로 오판하고 q_sweep 격자가 새로 넓힌
+    # [0.04, 0.06] 구간을 아예 안 훑는다. 기본이 옳아야 임의 평가가 안 틀린다.
+    # 과거 산출물 재현이 필요한 두 ablation 러너
+    # (run_hidden_ablation.sh / run_entropy_ablation.sh)는 0.04 를 **명시**로 넘긴다.
+    ap.add_argument("--box-half", type=float, default=-1.0,
+                    help="q_sweep 격자·box_edge_frac 의 기준 반폭(m). "
+                         "기본 음수 = ckpt action_scale[1](y) 에서 읽는다. "
+                         "과거 산출물 재현에는 0.04 를 명시로 줄 것")
     ap.add_argument("--sweep-xm", choices=["buffer", "policy", "none"],
                     default="buffer")
     ap.add_argument("--sweep-points", type=int, default=17)
@@ -115,11 +124,12 @@ def main() -> int:
     ap.add_argument("--out-json", default="")
     args = ap.parse_args()
 
-    # --box-half 는 물리 반폭(m)이다. 0 과 음수는 무의미하고, 0.15 초과는 단위 착오
-    # (cm 를 m 로 준 경우)로 본다 — mdp.py 의 탐색 상자 상한과 같은 문턱이다.
-    if not 0.0 < args.box_half <= 0.15:
+    # --box-half 는 물리 반폭(m)이다. **음수는 sentinel**(ckpt 에서 읽기), 0 은 무의미,
+    # 0.15 초과는 단위 착오(cm 를 m 로 준 경우)로 본다 — mdp.py 의 상한과 같은 문턱이다.
+    box_half_from_ckpt = args.box_half < 0.0
+    if not box_half_from_ckpt and not 0.0 < args.box_half <= 0.15:
         sys.exit(f"ERROR: --box-half 가 범위를 벗어났다: {args.box_half} "
-                 f"(0 < box_half <= 0.15 m)")
+                 f"(0 < box_half <= 0.15 m, 또는 음수=ckpt 에서 읽기)")
 
     with np.load(os.path.expanduser(args.buffer)) as data:
         states, actions = data["states"].copy(), data["actions"].copy()
@@ -130,6 +140,13 @@ def main() -> int:
 
     ck = torch.load(os.path.expanduser(args.ckpt), map_location="cpu",
                     weights_only=False)
+    if box_half_from_ckpt:
+        sc = np.asarray(ck["action_scale"]).reshape(-1)
+        args.box_half = float(sc[1])          # y 축 반폭
+        if not 0.0 < args.box_half <= 0.15:
+            sys.exit(f"ERROR: ckpt action_scale[1] 이 범위를 벗어났다: {args.box_half}")
+        print(f"[box-half] ckpt action_scale[1] = {args.box_half:.6f} m 를 쓴다 "
+              f"(x={sc[0]:.6f} / y={sc[1]:.6f})")
     det, norm = actor_forward(ck, states)
     dy = det[:, 1]
     dist = np.abs(dy - args.y_star)
@@ -151,6 +168,7 @@ def main() -> int:
         # box_edge_frac·q_sweep 이 쓴 기준 반폭을 산출물에 남긴다. ckpt 의 실제 행동 상자
         # (action_scale)와 다를 수 있으므로 둘을 함께 읽어야 한다.
         "box_half_m": float(args.box_half),
+        "box_half_source": "ckpt_action_scale_y" if box_half_from_ckpt else "cli",
         "response_model": {"intercept": args.intercept, "slope": args.slope,
                            "y_star": args.y_star},
         # ── 주 지표 ──

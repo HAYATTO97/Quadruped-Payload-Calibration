@@ -57,7 +57,7 @@ for COORDS in normalized real; do
     for STATES in all temporal-val; do
       "$YOLO_PY" "$PROJECT/tools/eval_policy_response.py" \
         --ckpt "$BEST" --buffer "$BUFFER" --states "$STATES" \
-        --sweep-xm buffer --label "${TAG}/${STATES}" \
+        --box-half 0.04 --sweep-xm buffer --label "${TAG}/${STATES}" \
         --out-json "$OUT/eval/${TAG}_${STATES}.json" \
         2>&1 | tee -a "$OUT/eval/${TAG}_eval.txt"
     done
