@@ -25,13 +25,19 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(ROOT), "payload_rl"))
 
 from payload_rl.session_contract import (           # noqa: E402
-    BEHAVIOR, BEST_PT_SELECTION, REWARD_INPUT, build_session_contract)
+    BEHAVIOR_MIXED, BEHAVIOR_UNIFORM_RANDOM, BEST_PT_SELECTION, REWARD_INPUT,
+    STAGE_OFFLINE_AFTER, STAGE_ONLINE_DURING, build_session_contract,
+    online_updates_enabled)
 
 FAILS: list[str] = []
 
+# R120 계약 (2026-08-24 사용자 결정): 120 trial 전량 무작위, 수집 중 학습 0회
 PARAMS = {
-    "warmup_steps": 32,
-    "ss_n_trials": 100,
+    "warmup_steps": 120,
+    "ss_n_trials": 120,
+    "batch_size": 16,
+    "learning_starts": 1000000,
+    "updates_per_step": 0,
     "ss_reset_offset_each_trial": True,
     "reward_alpha": 14.0,
     "reward_beta": 0.5,
@@ -42,7 +48,10 @@ PARAMS = {
 }
 EXPECTED_KEYS = {
     "delta_x_range_m", "delta_y_range_m", "delta_mass_range_kg",
-    "warmup_steps", "ss_n_trials", "reset_offset_each_trial", "behavior",
+    "warmup_steps", "ss_n_trials", "planned_valid_trials",
+    "reset_offset_each_trial", "collection_behavior", "behavior",
+    "batch_size", "learning_starts", "updates_per_step",
+    "online_updates_enabled", "training_stage",
     "reward_input", "reward_alpha", "reward_beta", "soft_d_lateral_m",
     "reward_boundary", "max_d_lateral_m", "lateral_source", "entropy_coords",
     "best_pt_selection",
@@ -77,15 +86,41 @@ def main() -> int:
         check(False, "세 축·entropy 가 None", f"예외 발생: {e}")
 
     print("\n3) 수집·보상 계약이 파라미터에서 온다")
-    check(c["warmup_steps"] == 32, "warmup_steps = 32 (2026-08-24 사용자 확정)")
-    check(c["ss_n_trials"] == 100, "ss_n_trials = 100")
+    check(c["warmup_steps"] == 120, "warmup_steps = 120 (R120)")
+    check(c["ss_n_trials"] == 120 and c["planned_valid_trials"] == 120,
+          "ss_n_trials = planned_valid_trials = 120")
     check(c["reset_offset_each_trial"] is True, "reset_offset_each_trial = True")
     check(c["reward_alpha"] == 14.0 and c["reward_beta"] == 0.5,
           "reward_alpha/beta = 14.0/0.5")
     check(c["max_d_lateral_m"] == 0.5, "max_d_lateral_m = 0.5")
     check(c["lateral_source"] == "marker", "lateral_source = marker")
-    check(c["behavior"] == BEHAVIOR and "warmup" in c["behavior"],
-          "behavior 가 warmup 경계를 명시한다", c["behavior"])
+    print("\n3b) behavior·학습단계가 **계산값**이다 (상수가 아니다)")
+    check(c["collection_behavior"] == BEHAVIOR_UNIFORM_RANDOM,
+          "warmup>=trials → collection_behavior = uniform_random", c["collection_behavior"])
+    check(c["online_updates_enabled"] is False,
+          "online_updates_enabled = False (updates_per_step=0 AND learning_starts>trials)")
+    check(c["training_stage"] == STAGE_OFFLINE_AFTER,
+          "training_stage = offline_after_collection", c["training_stage"])
+    check(c["behavior"] == c["collection_behavior"], "구 `behavior` 키가 계산값과 같다")
+
+    # 폐기된 O100 계약을 넣으면 **다르게** 나와야 한다 — 상수였다면 구분 못 한다
+    o100 = dict(PARAMS, warmup_steps=32, ss_n_trials=100,
+                learning_starts=0, updates_per_step=30)
+    c100 = build_session_contract(o100.__getitem__, (0.04, 0.06, 2.0), "normalized")
+    check(c100["collection_behavior"] == BEHAVIOR_MIXED,
+          "O100(warmup 32 < 100) → mixed behavior 로 구분된다")
+    check(c100["online_updates_enabled"] is True,
+          "O100 은 online_updates_enabled = True")
+    check(c100["training_stage"] == STAGE_ONLINE_DURING,
+          "O100 은 training_stage = online_during_collection")
+
+    print("\n3c) 학습 0회 판정의 두 레버가 각각 독립으로 작동한다")
+    check(online_updates_enabled(0, 0, 16, 120) is False, "updates_per_step=0 만으로도 False")
+    check(online_updates_enabled(30, 1000000, 16, 120) is False,
+          "learning_starts>trials 만으로도 False")
+    check(online_updates_enabled(30, 0, 16, 120) is True, "둘 다 풀리면 True")
+    check(online_updates_enabled(30, 0, 16, 8) is False,
+          "계획 시행수가 batch_size 미만이면 False")
 
     print("\n4) 보상 입력은 rms 다 (현행 유지 결정)")
     check(c["reward_input"] == REWARD_INPUT == "d_lat_rms", "reward_input = d_lat_rms")

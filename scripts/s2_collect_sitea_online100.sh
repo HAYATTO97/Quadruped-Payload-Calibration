@@ -1,4 +1,9 @@
 #!/bin/bash
+# ⛔ **폐기된 계약 (2026-08-24)** — 이 스크립트는 warmup 32 / 100 trial / 33~100 online SAC 를
+#    구현한다. 사용자가 2026-08-24 에 **R120**(120 trial 전량 무작위 · 수집 중 학습 0회 ·
+#    오프라인 학습)으로 전환했다. **내일 수집 명령은 `scripts/s2_collect_sitea_r120.sh` 다.**
+#    이 파일은 08-21 O100 세션 재현·이력 목적으로만 남긴다.
+#
 # Site-A O100 전용 수집 launcher (opt-in). 기존 s2_sac.sh 를 건드리지 않는다.
 #
 # 계약 (2026-08-21 확정, 코드에 박아 fail-closed):
@@ -35,7 +40,10 @@ RESULTS="$WS/results/payload_rl_stationary/$SESSION"
 fail() { echo "[FAIL] $*" >&2; exit 1; }
 
 echo "════════════════════════════════════════════════════════"
-echo " Site-A O100 수집 계약"
+echo " ⛔ 폐기된 계약: O100 (warmup 32 / 100 trial / online SAC)"
+echo "    2026-08-24 사용자 결정으로 R120 으로 전환됐다."
+echo "    내일 수집은 → scripts/s2_collect_sitea_r120.sh"
+echo " Site-A O100 수집 계약 (이력·재현 전용)"
 echo "   Δx     = ±$X_HALF m"
 echo "   Δy     = ±$Y_HALF m      ← y 만 넓힘 (x 유지)"
 echo "   Δmass  = ±$MASS_HALF kg"

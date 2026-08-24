@@ -26,8 +26,34 @@ BEST_PT_SELECTION = "val_critic_mse (DEPRECATED — do not promote)"
 # (endpoint/drift 로 바꾸는 것은 약 7 mm 목표 변경이라 사전등록 사항이다).
 REWARD_INPUT = "d_lat_rms"
 
-# warmup 경계 이후는 정책이 행동한다 — 한 세션 안에 behavior policy 두 개가 섞인다.
-BEHAVIOR = "random(1..warmup) + online_policy(warmup+1..)"
+# behavior 는 **상수가 아니라 계산값**이다 (2026-08-24 R120 결정). 예전엔
+# "random(1..warmup) + online_policy(warmup+1..)" 로 고정돼 있어서 **전량 random 세션을
+# 표현할 수 없었다** — warmup_steps >= ss_n_trials 면 정책이 한 번도 행동하지 않는다.
+BEHAVIOR_UNIFORM_RANDOM = "uniform_random"
+BEHAVIOR_MIXED = "random(1..warmup) + online_policy(warmup+1..)"
+
+# 그리고 warmup 만으로는 "수집 중 SAC 학습 없음" 이 성립하지 않는다. `_do_sac_updates()` 는
+# `updates_per_step` 회 돌고 `n < max(batch_size, learning_starts)` 일 때만 건너뛴다 —
+# **warmup_steps 와 독립**이다. 그래서 두 조건을 함께 본다.
+STAGE_OFFLINE_AFTER = "offline_after_collection"
+STAGE_ONLINE_DURING = "online_during_collection"
+
+
+def online_updates_enabled(updates_per_step, learning_starts, batch_size,
+                           planned_trials) -> bool:
+    """수집 중 그래디언트 갱신이 **일어날 수 있는가**.
+
+    `_do_sac_updates()` 의 두 게이트를 그대로 옮긴 것이다 —
+    ① `updates_per_step <= 0` 이면 루프가 안 돈다
+    ② 버퍼가 `max(batch_size, learning_starts)` 에 못 닿으면 조기 반환한다.
+    계획 시행수가 그 문턱보다 작으면 갱신이 물리적으로 불가능하다.
+    """
+    if updates_per_step is None or int(updates_per_step) <= 0:
+        return False
+    thr = max(int(batch_size or 0), int(learning_starts or 0))
+    if planned_trials is None:
+        return True                      # 알 수 없으면 보수적으로 "가능" 으로 본다
+    return int(planned_trials) >= thr
 
 
 def build_session_contract(
@@ -55,16 +81,34 @@ def build_session_contract(
         except Exception:
             return None
 
+    _warm = num("warmup_steps", int)
+    _trials = num("ss_n_trials", int)
+    _batch = num("batch_size", int)
+    _ls = num("learning_starts", int)
+    _ups = num("updates_per_step", int)
+    # warmup 이 계획 시행수 이상이면 정책이 한 번도 행동하지 않는다 = 전량 무작위
+    _all_random = (_warm is not None and _trials is not None and _warm >= _trials)
+    _behavior = BEHAVIOR_UNIFORM_RANDOM if _all_random else BEHAVIOR_MIXED
+    _online = online_updates_enabled(_ups, _ls, _batch, _trials)
+
     return {
         # ── 탐색 상자 (이번에 바뀐 것) ──
         "delta_x_range_m": None if dx is None else float(dx),
         "delta_y_range_m": None if dy is None else float(dy),
         "delta_mass_range_kg": None if dm is None else float(dm),
         # ── 수집 계약 ──
-        "warmup_steps": num("warmup_steps", int),
-        "ss_n_trials": num("ss_n_trials", int),
+        "warmup_steps": _warm,
+        "ss_n_trials": _trials,
+        "planned_valid_trials": _trials,
         "reset_offset_each_trial": bool(p("ss_reset_offset_each_trial")),
-        "behavior": BEHAVIOR,
+        # ── behavior·학습 단계 (계산값) ──
+        "collection_behavior": _behavior,
+        "behavior": _behavior,                 # 구 키 유지 (하위 호환)
+        "batch_size": _batch,
+        "learning_starts": _ls,
+        "updates_per_step": _ups,
+        "online_updates_enabled": _online,
+        "training_stage": (STAGE_ONLINE_DURING if _online else STAGE_OFFLINE_AFTER),
         # ── 보상 계약 ──
         "reward_input": REWARD_INPUT,
         "reward_alpha": num("reward_alpha"),
