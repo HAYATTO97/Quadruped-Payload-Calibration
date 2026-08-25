@@ -128,9 +128,73 @@ class CensorLedger:
     `jsonl_path` 를 주면 **record 시점마다 append·flush** 해서 프로세스가 죽어도 남는다.
     """
 
-    def __init__(self, jsonl_path: Optional[str] = None) -> None:
+    def __init__(self, jsonl_path: Optional[str] = None, resume: bool = False) -> None:
         self.attempts: List[Attempt] = []
         self.jsonl_path = jsonl_path
+        self.resumed_rows = 0
+        self.truncated_tail = False
+        if resume:
+            if not jsonl_path:
+                raise ValueError("resume 하려면 jsonl_path 가 필요하다")
+            self._rehydrate()
+
+    # ── resume ──
+    @classmethod
+    def resume_from(cls, jsonl_path: str) -> "CensorLedger":
+        """기존 JSONL 을 읽어 상태를 되살린다 (Codex `20260825_160114` 결함 2).
+
+        표만 resume 등가여도 원장이 resume 등가가 아니면 집계·검열 보고가 거짓이 된다.
+        """
+        return cls(jsonl_path=jsonl_path, resume=True)
+
+    def _rehydrate(self) -> None:
+        rows, self.truncated_tail = self._read_tolerant(self.jsonl_path)  # type: ignore[arg-type]
+        for d in rows:
+            mism = tuple(AxisMismatch(m["axis"], m["requested"], m["commanded"])
+                         for m in d.get("mismatch", []))
+            self.attempts.append(Attempt(
+                int(d["draw_index"]), int(d["trial_idx"]), d.get("condition"),
+                tuple(float(v) for v in d["requested"]),
+                None if d.get("commanded") is None else tuple(float(v) for v in d["commanded"]),
+                d.get("apply_ok"), d["outcome"], d.get("note", ""), mism))
+        self.resumed_rows = len(self.attempts)
+        self._assert_index_order()
+
+    @staticmethod
+    def _read_tolerant(path: str) -> Tuple[List[dict], bool]:
+        """마지막 줄이 잘려도(프로세스 사망) 앞부분을 살린다. 잘림 여부를 함께 돌려준다."""
+        if not os.path.exists(path):
+            return [], False
+        rows: List[dict] = []
+        truncated = False
+        with open(path, encoding="utf-8") as f:
+            lines = f.readlines()
+        for i, line in enumerate(lines):
+            if not line.strip():
+                continue
+            try:
+                rows.append(json.loads(line))
+            except json.JSONDecodeError:
+                if i == len(lines) - 1:
+                    truncated = True      # 마지막 줄 잘림은 복구 가능한 사고로 본다
+                else:
+                    raise ValueError(f"{path}:{i + 1} JSONL 손상 (마지막 줄이 아니다)")
+        return rows, truncated
+
+    def _assert_index_order(self) -> None:
+        idx = [a.draw_index for a in self.attempts]
+        if len(set(idx)) != len(idx):
+            dup = sorted({i for i in idx if idx.count(i) > 1})
+            raise ValueError(f"draw_index 가 중복됐다: {dup}")
+        if idx != sorted(idx):
+            raise ValueError(f"draw_index 가 오름차순이 아니다: {idx}")
+
+    def missing_draw_indices(self) -> List[int]:
+        """기록되지 않은 draw — 시도가 유실됐다는 신호다 (자동 보정하지 않는다)."""
+        idx = [a.draw_index for a in self.attempts]
+        if not idx:
+            return []
+        return [i for i in range(min(idx), max(idx) + 1) if i not in set(idx)]
 
     # ── 기록 ──
     def record(self, draw_index: int, trial_idx: int, condition: Optional[str],
@@ -143,8 +207,13 @@ class CensorLedger:
                 f"(허용: {OUTCOME_RETAINED}, {', '.join(CENSOR_REASONS)})")
         if outcome == "other" and not note:
             raise ValueError("outcome='other' 는 note 가 필수다 — 집계가 무의미해진다")
-        if not isinstance(draw_index, (int, np.integer)) or int(draw_index) < 0:
+        if isinstance(draw_index, bool) or not isinstance(draw_index, (int, np.integer)) \
+                or int(draw_index) < 0:
             raise ValueError(f"draw_index 는 0 이상 정수여야 한다: {draw_index!r}")
+        if self.attempts and int(draw_index) <= self.attempts[-1].draw_index:
+            raise ValueError(
+                f"draw_index 가 뒤로 갔다: {draw_index} <= {self.attempts[-1].draw_index} "
+                "(중복·역순은 표집 순서를 깨뜨린다)")
         req = validate_action(requested, "requested")
         cmd = None if commanded is None else validate_action(commanded, "commanded")
         mism: Tuple[AxisMismatch, ...] = ()
@@ -216,6 +285,9 @@ class CensorLedger:
             "draw_index_range": [min(idx), max(idx)] if idx else None,
             "draw_index_contiguous": (bool(idx == list(range(min(idx), max(idx) + 1)))
                                       if idx else None),
+            "missing_draw_indices": self.missing_draw_indices(),
+            "resumed_rows": self.resumed_rows,
+            "truncated_tail_recovered": self.truncated_tail,
         }
         if include_attempts:
             out["attempts"] = self.records()
@@ -234,13 +306,22 @@ class CensorLedger:
 # ──────────────────────────────────────────────────────────────────────────────
 # T12 — 재현 가능한 표집 (resume 안전)
 # ──────────────────────────────────────────────────────────────────────────────
-def make_rng(seed: int) -> np.random.Generator:
-    """명시 seed 로 Generator 를 만든다. `seed=None` 을 허용하지 않는다."""
-    if seed is None or isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
-        raise ValueError(f"seed 는 정수여야 한다 (받은 값: {seed!r})")
+def validate_seed(seed: Any) -> int:
+    """seed 계약을 **강제변환 전에** 검증한다 (Codex `20260825_160114` 결함 1).
+
+    이전 판은 `ActionSchedule.__init__` 이 `int(seed)` 를 먼저 불러서 `True`→1, `1.5`→1,
+    `'7'`→7 이 통과했다. 검증을 한 곳에 모으고 모든 진입점이 이걸 먼저 부른다.
+    """
+    if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)):
+        raise ValueError(f"seed 는 정수여야 한다 (받은 값: {seed!r}, 형 {type(seed).__name__})")
     if not (0 <= int(seed) < 2 ** 32):
         raise ValueError(f"seed 는 [0, 2^32) 범위여야 한다: {seed}")
-    return np.random.default_rng(int(seed))
+    return int(seed)
+
+
+def make_rng(seed: int) -> np.random.Generator:
+    """명시 seed 로 Generator 를 만든다. `seed=None`·bool·str·float 를 허용하지 않는다."""
+    return np.random.default_rng(validate_seed(seed))
 
 
 def rng_state_dict(rng: np.random.Generator) -> dict:
@@ -267,10 +348,16 @@ class ActionSchedule:
 
     def __init__(self, seed: int, x_half: float, y_half: float, mass_half: float,
                  n_draws: int) -> None:
+        # ⚠ `n_draws` 는 **사전등록된 계약이 아니다.** 표 길이는 곧 "최대 시도 횟수" 라는 정지
+        #   규칙을 함의하므로(예: 140 이면 검열 20회까지만 허용) **별도의 사용자 결정과
+        #   사전등록 버전 변경**이 필요하다(Codex `20260825_160114` 결함 3). 이 클래스는 값을
+        #   받기만 하고 어떤 기본값도 제안하지 않는다.
+        seed = validate_seed(seed)        # 강제변환 전에 검증한다
         for name, v in (("x_half", x_half), ("y_half", y_half), ("mass_half", mass_half)):
             if not (float(v) > 0):
                 raise ValueError(f"{name} 는 양수여야 한다: {v}")
-        if not isinstance(n_draws, (int, np.integer)) or int(n_draws) <= 0:
+        if isinstance(n_draws, bool) or not isinstance(n_draws, (int, np.integer)) \
+                or int(n_draws) <= 0:
             raise ValueError(f"n_draws 는 양의 정수여야 한다: {n_draws!r}")
         self.seed = int(seed)
         self.halves = (float(x_half), float(y_half), float(mass_half))
@@ -301,6 +388,7 @@ class ActionSchedule:
             "behavior": "commanded_uniform_random",
             "box_half": dict(zip(AXES, self.halves)),
             "n_draws": self.n_draws,
+            "n_draws_is_preregistered_contract": False,   # 최대 시도 횟수는 별도 결정 사항
             "actions_sha256": self.sha256(),
         }
 

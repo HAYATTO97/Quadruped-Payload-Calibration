@@ -12,6 +12,7 @@ Codex 권고 `20260825_150400` (b) + 재검토 `20260825_153327` 개정 4건 반
   2. T11 원장: 시행별 직렬화, JSONL durability, retained 의 강한 조건, 닫힌 사유
   3. T12 ActionSchedule: resume 등가성(폐기가 draw 를 소비해도), sha256 검증, 경계
   4. T12 bit-generator 상태 저장/복원
+  5. 2026-08-25 반려 회귀 — seed 강제변환·원장 resume·표 길이 계약 아님
 """
 from __future__ import annotations
 
@@ -30,7 +31,7 @@ sys.path.insert(0, os.path.join(PROJ, "payload_rl"))
 from payload_rl.collection_integrity import (  # noqa: E402
     ACTION_DIM, AXES, CENSOR_REASONS, DEFAULT_APPLY_TOL, OUTCOME_RETAINED,
     ActionSchedule, CensorLedger, check_commanded_action, make_rng, restore_rng,
-    rng_state_dict, uniform_action, validate_action,
+    rng_state_dict, uniform_action, validate_action, validate_seed,
 )
 
 FAILS: list[str] = []
@@ -165,6 +166,55 @@ def main() -> int:
     check(raises(make_rng, None) and raises(make_rng, 1.5) and raises(make_rng, True)
           and raises(make_rng, -1) and raises(make_rng, 2 ** 32),
           "seed 강제 (None·float·bool·범위 밖 거부)")
+
+    print("\n5) 2026-08-25 Codex `20260825_160114` 반려 3건 회귀")
+    # 결함 1 — seed 강제변환 우회. 이전 판은 ActionSchedule 이 int(seed) 를 먼저 불러
+    #          True→1, 1.5→1, '7'→7 이 통과했다.
+    for bad in (True, 1.5, "7", None, -1, 2 ** 32):
+        check(raises(ActionSchedule, bad, 0.04, 0.06, 2.0, 10),
+              f"ActionSchedule seed={bad!r} 거부")
+        check(raises(validate_seed, bad), f"validate_seed({bad!r}) 거부")
+    check(validate_seed(np.int64(7)) == 7, "numpy 정수는 허용")
+    check(ActionSchedule(7, 0.04, 0.06, 2.0, 10).seed == 7, "정상 seed 통과")
+
+    # 결함 2 — 원장 resume. 표만 resume 등가여도 원장이 아니면 집계가 거짓이 된다.
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "led.jsonl")
+        L1 = CensorLedger(jsonl_path=path)
+        L1.record(0, 1, "C", a, OUTCOME_RETAINED, commanded=a, apply_ok=True)
+        L1.record(1, 2, "C", a, "marker_lost")
+        R = CensorLedger.resume_from(path)
+        check(R.n_attempted == 2 and R.resumed_rows == 2,
+              "재시작 시 기존 행을 되살린다", f"{R.n_attempted}")
+        d = R.to_dict()
+        check(d["draw_index_range"] == [0, 1] and d["n_retained"] == 1,
+              "resume 후 집계가 맞다", str(d["draw_index_range"]))
+        check(R.attempts[0].commanded is not None and R.attempts[0].apply_ok is True,
+              "commanded·apply_ok 도 복원된다")
+        check(raises(R.record, 1, 3, "C", a, "user_discard"), "중복 draw_index 거부")
+        check(raises(R.record, 0, 3, "C", a, "user_discard"), "역순 draw_index 거부")
+        R.record(5, 3, "C", a, "user_discard")
+        check(R.to_dict()["missing_draw_indices"] == [2, 3, 4],
+              "gap 은 보고한다 (자동 보정하지 않는다)")
+        check(R.to_dict()["draw_index_contiguous"] is False, "연속성 거짓 보고")
+        # 마지막 줄 잘림 (프로세스 사망) → 앞부분 복구 + 잘림 표시
+        with open(path, "a", encoding="utf-8") as f:
+            f.write('{"draw_index": 6, "trial_idx"')
+        R2 = CensorLedger.resume_from(path)
+        check(R2.n_attempted == 3 and R2.to_dict()["truncated_tail_recovered"] is True,
+              "마지막 줄 잘림은 복구하고 표시한다", f"{R2.n_attempted}")
+        # 중간 줄 손상은 조용히 넘기지 않는다
+        bad_path = os.path.join(td, "bad.jsonl")
+        with open(bad_path, "w", encoding="utf-8") as f:
+            f.write('{"broken"\n{"also": 1}\n')
+        check(raises(CensorLedger.resume_from, bad_path), "중간 줄 손상은 예외")
+        check(raises(CensorLedger, None, True), "jsonl_path 없이 resume 은 거부")
+
+    # 결함 3 — n_draws 는 사전등록 계약이 아니다 (최대 시도 횟수 결정과 얽힌다)
+    prov = ActionSchedule(1, 0.04, 0.06, 2.0, 140).provenance()
+    check(prov.get("n_draws_is_preregistered_contract") is False,
+          "표 길이는 계약이 아니라고 provenance 에 표시한다")
+    check(raises(ActionSchedule, 1, 0.04, 0.06, 2.0, True), "n_draws=bool 거부")
 
     print()
     if FAILS:

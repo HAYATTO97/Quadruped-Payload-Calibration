@@ -6,6 +6,10 @@
 이 모듈은 **자료를 보기 전에** 고정돼야 하는 절차를 코드로 옮긴 것이다 — 결과를 본 뒤 분석
 선택이 완성되는 것을 막는 것이 목적이다(Codex `20260825_150400` 순서 ③).
 
+**상태: 순수 부분 구현 (pure partial).** T1~T6 를 "완료" 로 표시하지 않는다 —
+CLI·train.py 배선·H 1회 개봉 가드·전역 P∪S 물리 support 보고는 아직 없다
+(Codex `20260825_160114`).
+
 담는 것
   T1  `time_ordered_split()`      시간순 연속 P/S/H (무작위 k-fold 금지 — 세션 내 표류)
   T2  `fit_dm()` / `rank_candidates()` / `h_gate()`   3축 A-prime DM·순위·H 동결 전이 검정
@@ -162,6 +166,49 @@ def fit_dm(actions: np.ndarray, rewards: Sequence[float],
 
 
 # ── S 국소 support (선택 자격) ────────────────────────────────────────────────
+def global_support(actions: np.ndarray, ps_actions: np.ndarray) -> dict:
+    """**물리 승격** support — `P ∪ S` 의 축별 관측 범위 (밀도 조건 없음).
+
+    §4 게이트 (a) 의 두 번째 층이다. 세 축 중 하나라도 밖이면 물리 승격 reject.
+    선택 자격(§3.2 `s_local_support`)과 목적이 다르므로 분리해 보고한다.
+    """
+    A = np.asarray(actions, dtype=float).reshape(-1, 3)
+    PS = np.asarray(ps_actions, dtype=float).reshape(-1, 3)
+    if PS.shape[0] == 0 or A.shape[0] == 0:
+        raise ValueError("actions / ps_actions 가 비었다")
+    per = {}
+    ok_all = True
+    for i, ax in enumerate(AXES):
+        lo, hi = float(PS[:, i].min()), float(PS[:, i].max())
+        inside = bool(np.all((A[:, i] >= lo) & (A[:, i] <= hi)))
+        per[ax] = {"ps_min": lo, "ps_max": hi, "a_min": float(A[:, i].min()),
+                   "a_max": float(A[:, i].max()), "inside_all": inside}
+        ok_all &= inside
+    return {"per_axis": per, "promotable": ok_all,
+            "note": "물리 승격 게이트. 선택 자격(S 국소)과 별개다."}
+
+
+def s_local_support_matrix(actions: np.ndarray, s_actions: np.ndarray,
+                           windows: Dict[str, float] = None,
+                           min_count: int = S_LOCAL_MIN_COUNT) -> dict:
+    """**상태별 결정적 행동 전체**에 대해 S 국소 support 를 본다 (Codex `20260825_160114` 4).
+
+    정책은 상태마다 다른 행동을 낼 수 있다. 행동 하나만 검사하면 **상수 정책을 암묵 가정**
+    하는 것이다. 채점되는 모든 행동이 자격을 만족해야 한다(fail-closed).
+    """
+    A = np.asarray(actions, dtype=float).reshape(-1, 3)
+    if A.shape[0] == 0:
+        raise ValueError("actions 가 비었다")
+    per = [s_local_support(A[i], s_actions, windows, min_count) for i in range(A.shape[0])]
+    n_ok = int(sum(1 for p in per if p["eligible"]))
+    worst = min(per, key=lambda p: (p["inside_all"], p["dense_all"], p["support_inside_frac"]))
+    return {"n_actions": A.shape[0], "n_eligible": n_ok,
+            "eligible_frac": n_ok / A.shape[0],
+            "eligible": bool(n_ok == A.shape[0]),
+            "worst_action": worst,
+            "per_action": per}
+
+
 def s_local_support(candidate: Sequence[float], s_actions: np.ndarray,
                     windows: Dict[str, float] = None,
                     min_count: int = S_LOCAL_MIN_COUNT) -> dict:
@@ -199,33 +246,53 @@ def s_local_support(candidate: Sequence[float], s_actions: np.ndarray,
 # ── 후보 순위 ────────────────────────────────────────────────────────────────
 @dataclass
 class Candidate:
-    cid: str                      # seed 등 결정적 식별자 (tiebreak 에 쓴다)
-    action: Tuple[float, float, float]
+    """후보 정책. `actions` 는 **S 상태별 결정적 행동** 행렬 `(n_states, 3)` 이다.
+
+    사양은 점수를 `median_s pred_r(det_action(s))` 로 정의한다 — 행동 하나만 주면 상수 정책을
+    가정하는 셈이므로 API 가 행렬을 요구한다(상수 정책이면 같은 행이 반복될 뿐이다).
+    """
+    cid: str
+    actions: np.ndarray
     score: float = float("nan")
     support: dict = field(default_factory=dict)
     eligible: bool = False
+    global_ok: Optional[bool] = None
+
+    def __post_init__(self) -> None:
+        A = np.asarray(self.actions, dtype=float)
+        if A.ndim == 1:
+            A = A.reshape(1, -1)
+        if A.ndim != 2 or A.shape[1] != 3:
+            raise ValueError(f"actions 는 (n_states, 3) 이어야 한다: {A.shape}")
+        if not np.all(np.isfinite(A)):
+            raise ValueError("actions 에 비유한 값이 있다")
+        self.actions = A
 
     def to_dict(self) -> dict:
-        return {"cid": self.cid, "action": list(self.action), "score": self.score,
-                "eligible": self.eligible, "support": self.support}
+        return {"cid": self.cid, "n_states": int(self.actions.shape[0]),
+                "action_median": [float(v) for v in np.median(self.actions, axis=0)],
+                "score": self.score, "eligible": self.eligible,
+                "global_ok": self.global_ok, "support": self.support}
 
 
 def rank_candidates(fit: DMFit, candidates: Sequence[Candidate],
-                    s_actions: np.ndarray, tie_margin: float = TIE_MARGIN) -> dict:
-    """예측보상 순위. **순위만** 쓰고 절대 점수를 해석하지 않는다.
+                    s_actions: np.ndarray, tie_margin: float = TIE_MARGIN,
+                    ps_actions: Optional[np.ndarray] = None) -> dict:
+    """예측보상 **중앙값** 순위. 순위만 쓰고 절대 점수를 해석하지 않는다.
 
-    자격 없는 후보(S 국소 support 실패)는 점수를 **보고하되 승격 후보에서 제외**한다.
-    동률(차이 < tie_margin)이면 tiebreak 은 **cid 사전순 최소** — 자료 의존 tiebreak 금지.
+    점수 = `median_s pred_r(det_action(s))`. 자격은 상태별 행동 **전체**가 S 국소 support 를
+    만족할 때만 준다. 동률(차이 < tie_margin)이면 tiebreak 은 **cid 사전순 최소**.
+    `ps_actions` 를 주면 물리 승격 support 도 함께 보고한다(선택 자격과 별개).
     """
     if fit.underdetermined:
         return {"underdetermined": True, "reason": fit.reason,
-                "winner": None, "ranked": [], "tie_group": []}
+                "winner": None, "ranked": [], "tie_group": [], "ineligible": []}
     out: List[Candidate] = []
     for c in candidates:
-        sup = s_local_support(c.action, s_actions)
-        score = float(fit.predict(np.asarray([c.action], dtype=float))[0])
-        out.append(Candidate(c.cid, tuple(float(v) for v in c.action), score,
-                             sup, sup["eligible"]))
+        sup = s_local_support_matrix(c.actions, s_actions)
+        score = float(np.median(fit.predict(c.actions)))
+        g = None if ps_actions is None else global_support(c.actions, ps_actions)["promotable"]
+        out.append(Candidate(c.cid, c.actions, score, sup, sup["eligible"], g))
     elig = [c for c in out if c.eligible]
     ranked = sorted(elig, key=lambda c: (-c.score, c.cid))
     tie: List[str] = []
@@ -233,11 +300,8 @@ def rank_candidates(fit: DMFit, candidates: Sequence[Candidate],
     if ranked:
         top = ranked[0].score
         tie = [c.cid for c in ranked if (top - c.score) < float(tie_margin)]
-        # 동률이면 cid 최소 (사전등록: seed 번호 최소)
         winner = sorted(tie)[0] if len(tie) > 1 else ranked[0].cid
-    return {"underdetermined": False,
-            "winner": winner,
-            "tie_group": tie,
+    return {"underdetermined": False, "winner": winner, "tie_group": tie,
             "tie_margin": float(tie_margin),
             "ranked": [c.to_dict() for c in ranked],
             "ineligible": [c.to_dict() for c in out if not c.eligible]}
@@ -245,8 +309,8 @@ def rank_candidates(fit: DMFit, candidates: Sequence[Candidate],
 
 # ── H 개봉 1회: 동결 예측기 전이 검정 ─────────────────────────────────────────
 def h_gate(fit_S: DMFit, s_rewards: Sequence[float], h_actions: np.ndarray,
-           h_rewards: Sequence[float], winner_action: Optional[Sequence[float]] = None,
-           s_actions: Optional[np.ndarray] = None,
+           h_rewards: Sequence[float], winner_h_actions: np.ndarray,
+           s_actions: np.ndarray,
            bootstrap_seed: int = 20260825, n_boot: int = 2000) -> dict:
     """H 에서 **재적합 없이** 동결 S-DM 과 동결 S-상수예측의 예측 MSE 를 비교한다.
 
@@ -269,11 +333,11 @@ def h_gate(fit_S: DMFit, s_rewards: Sequence[float], h_actions: np.ndarray,
     idx = rng.integers(0, len(diff), size=(int(n_boot), len(diff)))
     boots = diff[idx].mean(axis=1)
     ci = [float(np.percentile(boots, 2.5)), float(np.percentile(boots, 97.5))]
-    sup = None
-    sup_ok = True
-    if winner_action is not None and s_actions is not None:
-        sup = s_local_support(winner_action, s_actions)
-        sup_ok = bool(sup["eligible"])
+    # support 증거가 없으면 **통과시키지 않는다** (Codex `20260825_160114` 4).
+    if winner_h_actions is None or s_actions is None:
+        raise ValueError("승자의 H 상태 행동 행렬과 S 행동이 모두 필요하다 (fail-closed)")
+    sup = s_local_support_matrix(winner_h_actions, s_actions)
+    sup_ok = bool(sup["eligible"])
     ok = bool(mse_dm < mse_c and sup_ok)
     return {"pass": ok,
             "mse_h_dm": mse_dm, "mse_h_const": mse_c,
@@ -282,6 +346,7 @@ def h_gate(fit_S: DMFit, s_rewards: Sequence[float], h_actions: np.ndarray,
             "loss_diff_ci95_paired_bootstrap": ci,
             "bootstrap_seed": int(bootstrap_seed), "n_boot": int(n_boot),
             "winner_support_on_h": sup, "winner_support_ok": sup_ok,
+            "n_winner_h_actions": int(np.asarray(winner_h_actions).reshape(-1, 3).shape[0]),
             "note": "구간은 기술적 보고. 사후 p-값 문턱을 두지 않는다."}
 
 
@@ -364,7 +429,9 @@ def b_minimizer(a: float, b: float, c: float, box: Tuple[float, float] = B_BOX,
         raise ValueError(f"box 가 잘못됐다: {box}")
     if not all(np.isfinite([a, b, c])):
         raise ValueError("계수에 비유한 값이 있다")
-    eps = 1e-12
+    # 사전등록 문턱: `|a| < 1e−6` 이면 선형 퇴화, `|b| < 1e−6` 이면 상수 퇴화.
+    # 이전 판은 1e−12 를 썼다 (Codex `20260825_160114` 결함 5).
+    eps = 1e-6
     q = lambda t: a * t * t + b * t + c          # noqa: E731
     cands: List[Tuple[float, str]] = [(lo, "endpoint"), (hi, "endpoint")]
     flags: List[str] = []
@@ -390,9 +457,18 @@ def b_minimizer(a: float, b: float, c: float, box: Tuple[float, float] = B_BOX,
     else:
         flags.append("degenerate_constant")
         cands.append((0.0, "zero"))
-    best = sorted(cands, key=lambda t: (round(abs(q(t[0])) / tie_eps), abs(t[0]), t[0]))
-    y_star, kind = best[0]
+    # 동률 규칙: **최소값과의 차이가 tie_eps 미만인 후보 전체가 동률**이고, 그 안에서
+    # `|y|` 작은 쪽 → 부호 있는 y 작은 쪽. (이전 판의 `round(|q|/tie_eps)` 버킷팅은
+    # 이와 동등하지 않았다 — Codex `20260825_160114` 결함 5.)
+    vals = [(abs(q(t)), t, k) for t, k in cands]
+    qmin = min(v[0] for v in vals)
+    tied = [v for v in vals if (v[0] - qmin) < float(tie_eps)]
+    tied.sort(key=lambda v: (abs(v[1]), v[1]))
+    _, y_star, kind = tied[0]
+    if len(tied) > 1:
+        flags.append(f"objective_tie_{len(tied)}")
     return {"y": float(y_star), "kind": kind, "abs_q": float(abs(q(y_star))),
+            "tie_size": len(tied), "tie_eps": float(tie_eps),
             "flags": flags, "n_candidates": len(cands),
             "candidates": [{"y": float(t), "kind": k, "abs_q": float(abs(q(t)))}
                            for t, k in cands]}

@@ -27,9 +27,15 @@ sys.path.insert(0, os.path.join(PROJ, "payload_rl"))
 
 from payload_rl.offline_selection import (  # noqa: E402
     ACTION_COST_BETA, AXES, B_BOX, Candidate, action_cost, b_minimizer,
-    coverage_bands, dm_design, duplicate_with_b, fit_b_response, fit_dm, h_gate,
-    non_cliff_mask, rank_candidates, s_local_support, time_ordered_split,
+    coverage_bands, dm_design, duplicate_with_b, fit_b_response, fit_dm, global_support,
+    h_gate, non_cliff_mask, rank_candidates, s_local_support, s_local_support_matrix,
+    time_ordered_split,
 )
+
+
+def const_policy(action, n_states: int = 5) -> np.ndarray:
+    """상수 정책의 상태별 행동 행렬. API 가 (n_states, 3) 을 요구한다."""
+    return np.tile(np.asarray(action, dtype=float), (n_states, 1))
 
 FAILS: list[str] = []
 
@@ -155,9 +161,9 @@ def main() -> int:
     check(raises(s_local_support, [0.0, 0.0, 0.0], np.zeros((0, 3))), "빈 S 거부")
 
     print("\n4) T2 — 후보 순위")
-    cands = [Candidate("seed11", (0.0, 0.03, 0.0)),
-             Candidate("seed12", (0.0, 0.0375, 0.0)),
-             Candidate("seed13", (0.0, -0.10, 0.0))]     # dy 가 S 범위 밖
+    cands = [Candidate("seed11", const_policy((0.0, 0.03, 0.0))),
+             Candidate("seed12", const_policy((0.0, 0.0375, 0.0))),
+             Candidate("seed13", const_policy((0.0, -0.10, 0.0)))]   # dy 가 S 범위 밖
     A2, r2 = synth(60, 11, theta=(0.0, 0.0, -30.0, 0.0, 0.0))   # 최적 dy = 0
     f2 = fit_dm(A2, r2)
     res = rank_candidates(f2, cands, S)
@@ -167,9 +173,28 @@ def main() -> int:
     check(all(c["support"]["eligible"] for c in res["ranked"]), "ranked 는 모두 자격 있음")
     scores = [c["score"] for c in res["ranked"]]
     check(scores == sorted(scores, reverse=True), "점수 내림차순")
+    # 상태별 행동 행렬 — 행동 하나만 주면 상수 정책을 암묵 가정한다
+    check(res["ranked"][0]["n_states"] == 5, "상태별 행동 행렬로 채점한다")
+    varying = np.array([[0.0, 0.02, 0.0], [0.0, 0.03, 0.0], [0.0, -0.10, 0.0]])
+    rv = rank_candidates(f2, [Candidate("v", varying)], S)
+    check(len(rv["ineligible"]) == 1,
+          "상태 하나라도 support 밖이면 후보 전체가 부적격 (fail-closed)")
+    mm = s_local_support_matrix(varying, S)
+    check(not mm["eligible"] and abs(mm["eligible_frac"] - 2 / 3) < 1e-9,
+          "행별 자격 비율 보고", f"{mm['eligible_frac']:.3f}")
+    check(mm["worst_action"]["per_axis"]["dy"]["inside"] is False, "최악 행동을 지목한다")
+    check(raises(Candidate, "bad", np.zeros((2, 2))), "(n,3) 아니면 거부")
+    check(Candidate("one", (0.0, 0.0, 0.0)).actions.shape == (1, 3), "1D 입력은 1행으로")
+    # 물리 승격 support (전역 P∪S) 는 선택 자격과 별개다
+    gs = global_support(const_policy((0.0, 0.03, 0.0)), S)
+    check(gs["promotable"] and set(gs["per_axis"]) == set(AXES), "전역 support 보고")
+    check(not global_support(const_policy((0.0, 0.10, 0.0)), S)["promotable"],
+          "범위 밖은 물리 승격 reject")
+    res_g = rank_candidates(f2, cands, S, ps_actions=S)
+    check(res_g["ranked"][0]["global_ok"] is True, "순위 결과에 물리 승격 여부 동반")
     # 동률: 같은 행동을 다른 cid 로 → tiebreak 은 cid 최소
-    tie = rank_candidates(f2, [Candidate("seed13x", (0.0, 0.02, 0.0)),
-                               Candidate("seed11x", (0.0, 0.02, 0.0))], S)
+    tie = rank_candidates(f2, [Candidate("seed13x", const_policy((0.0, 0.02, 0.0))),
+                               Candidate("seed11x", const_policy((0.0, 0.02, 0.0)))], S)
     check(tie["winner"] == "seed11x" and len(tie["tie_group"]) == 2,
           "동률이면 cid 최소 (자료 의존 tiebreak 금지)", str(tie["tie_group"]))
     und = rank_candidates(fit_dm(A16, r16), cands, S)
@@ -180,24 +205,31 @@ def main() -> int:
     AH, rH = synth(24, 21, theta=theta)
     AS, rS = synth(24, 22, theta=theta)
     fS = fit_dm(AS, rS)
-    g = h_gate(fS, rS, AH, rH, winner_action=(0.0, 0.0, 0.0), s_actions=S)
+    g = h_gate(fS, rS, AH, rH, winner_h_actions=const_policy((0.0, 0.0, 0.0)),
+               s_actions=S)
     check(g["pass"], "옳은 모형은 H 에서 상수예측을 이긴다",
           f"{g['mse_h_dm']:.4f} < {g['mse_h_const']:.4f}")
     check(g["mse_h_dm"] < g["mse_h_const"], "MSE 비교가 판정 근거")
     check("loss_diff_ci95_paired_bootstrap" in g and len(g["loss_diff_ci95_paired_bootstrap"]) == 2,
           "paired bootstrap 구간 보고 (사후 p-값 없음)")
-    g2 = h_gate(fS, rS, AH, rH, winner_action=(0.05, 0.0, 0.0), s_actions=S)
+    g2 = h_gate(fS, rS, AH, rH, winner_h_actions=const_policy((0.05, 0.0, 0.0)),
+                s_actions=S)
     check(not g2["pass"] and g2["winner_support_ok"] is False,
           "승자가 H 상태에서 support 실패면 통과 못 한다")
     bad = fit_dm(AS, np.zeros(24))                      # 상수 자료로 적합한 무력한 DM
-    gb = h_gate(bad, rS, AH, rH)
+    gb = h_gate(bad, rS, AH, rH, const_policy((0.0, 0.0, 0.0)), S)
     check(not gb["pass"], "엉뚱한 동결 DM 은 통과 못 한다",
           f"{gb['mse_h_dm']:.2f} vs {gb['mse_h_const']:.2f}")
-    g_same = h_gate(fS, rS, AH, rH, winner_action=(0.0, 0.0, 0.0), s_actions=S)
+    g_same = h_gate(fS, rS, AH, rH, const_policy((0.0, 0.0, 0.0)), S)
     check(g_same["loss_diff_ci95_paired_bootstrap"] == g["loss_diff_ci95_paired_bootstrap"],
           "bootstrap 은 고정 seed 로 결정적")
-    check(h_gate(fit_dm(A16, r16), rS, AH, rH)["pass"] is False,
-          "S-DM underdetermined 면 즉시 실패")
+    check(h_gate(fit_dm(A16, r16), rS, AH, rH, const_policy((0.0, 0.0, 0.0)), S)["pass"]
+          is False, "S-DM underdetermined 면 즉시 실패")
+    check(raises(h_gate, fS, rS, AH, rH, None, S),
+          "support 증거가 없으면 통과시키지 않고 예외 (fail-closed)")
+    check(raises(h_gate, fS, rS, AH, rH, const_policy((0.0, 0.0, 0.0)), None),
+          "S 행동 없으면 예외")
+    check(g["n_winner_h_actions"] == 5, "H 상태별 승자 행동 수 보고")
 
     print("\n6) T5 — coverage 밴드")
     dy = np.random.default_rng(5).uniform(-0.06, 0.06, 120)
@@ -235,6 +267,21 @@ def main() -> int:
     check(all(B_BOX[0] <= cd["y"] <= B_BOX[1] for cd in r6["candidates"]),
           "후보는 모두 박스 안")
     check(raises(b_minimizer, float("nan"), 0.0, 0.0), "비유한 계수 거부")
+    # Codex `20260825_160114` 반례: 끝점 목적값 차이 9.6e−5 < 1e−4 → **동률**이므로
+    # tiebreak 이 −0.06 을 골라야 한다. 이전 판은 정확한 최소(+0.06)를 골라 규칙과 어긋났다.
+    r12 = b_minimizer(0.0, 0.0008, -0.000048)
+    check(abs(r12["y"] + 0.06) < 1e-12,
+          "동률 범위 안이면 |y| 같고 부호 작은 −0.06 (사전등록 규칙)", f"{r12['y']}")
+    check(r12["tie_size"] >= 2 and any("objective_tie" in f for f in r12["flags"]),
+          "동률 집합 크기·flag 보고", f"tie={r12['tie_size']}")
+    # 퇴화 문턱은 1e−6 이다 (이전 판 1e−12)
+    r13 = b_minimizer(1e-9, 2.0, -0.04)
+    check("degenerate_linear" in r13["flags"], "|a| < 1e−6 → 선형 퇴화", str(r13["flags"]))
+    r14 = b_minimizer(1e-4, 2.0, -0.04)
+    check("degenerate_linear" not in r14["flags"], "|a| = 1e−4 는 2차로 다룬다")
+    r15 = b_minimizer(1e-9, 1e-9, 0.01)
+    check("degenerate_constant" in r15["flags"] and r15["y"] == 0.0,
+          "|a|,|b| < 1e−6 → 상수 퇴화")
 
     print("\n8) T6 — B 응답모형·duplicate 판정")
     rng = np.random.default_rng(2)
