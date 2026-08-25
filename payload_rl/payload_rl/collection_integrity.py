@@ -229,12 +229,16 @@ class CensorLedger:
         if isinstance(draw_index, bool) or not isinstance(draw_index, (int, np.integer)) \
                 or int(draw_index) < 0:
             raise ValueError(f"draw_index 는 0 이상 정수여야 한다: {draw_index!r}")
-        if int(draw_index) in self.pending:
-            raise ValueError(f"pending 이 이미 있다: draw {draw_index}")
-        if self.attempts and int(draw_index) <= self.attempts[-1].draw_index:
+        if self.pending:
             raise ValueError(
-                f"pending draw_index 가 뒤로 갔다: {draw_index} <= "
-                f"{self.attempts[-1].draw_index}")
+                f"미확정 pending 이 이미 있다: draw {sorted(self.pending)} — "
+                "이전 시도의 결말을 먼저 확정해야 한다")
+        want = self.next_draw()
+        if int(draw_index) != want:
+            # 마지막 final 보다 크기만 하면 통과시키면 **gap pending** 이 생긴다
+            # (Codex `20260825_184317` F4). 다음 기대값과 정확히 같아야 한다.
+            raise ValueError(
+                f"pending draw_index 가 다음 기대값과 다르다: {draw_index} != {want}")
         a = Attempt(PHASE_PENDING, int(draw_index), int(trial_idx), condition, req,
                     None, None, PHASE_PENDING, "", ())
         self.pending[int(draw_index)] = a
@@ -246,20 +250,30 @@ class CensorLedger:
         """final 이 없는 pending 들 (프로세스 사망 흔적). draw 순."""
         return [self.pending[k] for k in sorted(self.pending)]
 
-    def strict_prefix_check(self) -> str:
+    def next_draw(self) -> int:
+        """다음에 소비해야 하는 draw. final·pending 을 모두 본다."""
+        idx = [a.draw_index for a in self.attempts] + list(self.pending)
+        return (max(idx) + 1) if idx else 0
+
+    def strict_prefix_check(self, include_pending: bool = False) -> str:
         """원장 final 이 **정확히 `0..n-1`** 인지. 문제면 사유 문자열, 정상이면 빈 문자열.
 
         `missing_draw_indices()` 는 `min(idx)` 부터 보므로 **0번 prefix 유실을 못 잡는다**
         (Codex `20260825_182521` F2). R120 원장은 0부터 빈틈없이 이어져야 한다.
         """
-        idx = [a.draw_index for a in self.attempts]
+        idx = sorted([a.draw_index for a in self.attempts]
+                     + (list(self.pending) if include_pending else []))
+        what = "원장(pending 포함)" if include_pending else "원장"
         if not idx:
             return ""
+        if len(set(idx)) != len(idx):
+            dup = sorted({i for i in idx if idx.count(i) > 1})
+            return f"{what} draw 가 중복이다: {dup[:8]}"
         if idx[0] != 0:
-            return f"원장이 draw 0 에서 시작하지 않는다 (첫 index {idx[0]}) — prefix 유실"
+            return f"{what}이 draw 0 에서 시작하지 않는다 (첫 index {idx[0]}) — prefix 유실"
         if idx != list(range(len(idx))):
             missing = [i for i in range(max(idx) + 1) if i not in set(idx)]
-            return f"원장 draw 가 0..{max(idx)} 로 연속이 아니다 (빠짐 {missing[:8]})"
+            return f"{what} draw 가 0..{max(idx)} 로 연속이 아니다 (빠짐 {missing[:8]})"
         return ""
 
     def verify_against_schedule(self, schedule, tol: float = 1e-9) -> str:
@@ -413,6 +427,8 @@ class CensorLedger:
                                       if idx else None),
             "missing_draw_indices": self.missing_draw_indices(),
             "strict_prefix_error": self.strict_prefix_check(),
+            "strict_prefix_error_with_pending": self.strict_prefix_check(True),
+            "next_draw": self.next_draw(),
             "unresolved_pending": [a.draw_index for a in self.unresolved_pending()],
             "resumed_rows": self.resumed_rows,
             "truncated_tail_recovered": self.truncated_tail,

@@ -184,8 +184,10 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as td:
         n = LifeNode(params(td, seed=-1, warmup=32, trials=100))
         check(n.ensure_collection_provenance() == "", "정책 세션은 provenance 통과")
-        check(n._action_schedule is None and n._censor_ledger is not None,
-              "표는 없고 원장 객체는 있다 (이 조합이 회귀의 원인이었다)")
+        # 2026-08-25 F5 이후: 표가 없으면 **원장도 만들지 않는다**. 예전에는 원장만 만들어져
+        # 재시작 시 draw 복원 분기를 못 타고 `begin_attempt` 가 실패했다.
+        check(n._action_schedule is None and n._censor_ledger is None,
+              "표가 없으면 원장도 없다 (F5)")
         fsm = LifeFSM(n, session_trials=100, trial_idx=100)
         check(fsm.collection_progress() == (100, 100, 0),
               "표가 없으면 trial 수로 센다", str(fsm.collection_progress()))
@@ -321,6 +323,71 @@ def main() -> int:
         LifeFSM(m).load_session_state()
         check(bool(m._collection_fatal) and "유실" in m._collection_fatal,
               "상태 선행 → fail-closed", m._collection_fatal[:40])
+
+    # (g) **F4**: gap pending 은 닫기 전에 잡는다 (닫으면 빈틈이 감춰진다)
+    with tempfile.TemporaryDirectory() as td:
+        n, fsm = build(td)
+        lp = n._p("ss_censor_ledger_path")
+        row = {"phase": "pending", "draw_index": 7, "trial_idx": 7, "condition": "C",
+               "requested": [float(v) for v in n._action_schedule.draw(7)],
+               "commanded": None, "apply_ok": None, "outcome": "pending",
+               "note": "", "mismatch": []}
+        with open(lp, "a") as f:
+            f.write(json.dumps(row) + "\n")
+        m = LifeNode(params(td)); m.ensure_collection_provenance()
+        LifeFSM(m).load_session_state()
+        check(bool(m._collection_fatal) and "5, 6" in m._collection_fatal,
+              "gap pending(final 0..4 + pending 7) 을 잡는다", m._collection_fatal[:50])
+        check(m._action_draw_index == 0, "복원하지 않는다")
+        check(LifeFSM(m).session_stop_decision()[0] == "incomplete_integrity",
+              "→ 세션 중단 판정")
+
+    # (h) pending 은 다음 기대 draw 와 정확히 같아야 하고 하나만 열린다
+    with tempfile.TemporaryDirectory() as td:
+        n, fsm = build(td)
+        led = n._censor_ledger
+        check(led.next_draw() == 5, "next_draw = 5", str(led.next_draw()))
+        try:
+            led.record_pending(7, 7, "C", n._action_schedule.draw(7))
+            gap_ok = False
+        except ValueError:
+            gap_ok = True
+        check(gap_ok, "gap pending 을 애초에 거부한다")
+        led.record_pending(5, 5, "C", n._action_schedule.draw(5))
+        try:
+            led.record_pending(6, 6, "C", n._action_schedule.draw(6))
+            dup_ok = False
+        except ValueError:
+            dup_ok = True
+        check(dup_ok, "미확정 pending 이 있으면 새 pending 을 거부한다")
+
+    print("\n3b) 레거시 세션 재시작 (F5)")
+    with tempfile.TemporaryDirectory() as td:
+        n = LifeNode(params(td, seed=-1, warmup=32, trials=100))
+        check(n.ensure_collection_provenance() == "", "표 없는 세션도 provenance 통과")
+        check(n._action_schedule is None and n._censor_ledger is None,
+              "**원장을 만들지 않는다** — 표(R120 계약)가 있을 때만 만든다")
+        fsm = LifeFSM(n, session_trials=100)
+        fsm._trial_idx = 7
+        fsm.save_session_state()
+        m = LifeNode(params(td, seed=-1, warmup=32, trials=100))
+        m.ensure_collection_provenance()
+        mf = LifeFSM(m, session_trials=100)
+        mf.load_session_state()
+        check(mf._trial_idx == 7 and not m._collection_fatal,
+              "trial 위치는 복원되고 fatal 도 없다", f"{mf._trial_idx}")
+        check(m._action_draw_index == 0, "draw 는 쓰이지 않는다 (표 없음)")
+        # 다음 trial 이 진행돼야 한다 — 이전 판은 `begin_attempt` 가 실패했다
+        check(m.begin_attempt(draw_index=0, trial_idx=7, condition="C",
+                              requested=[0.0, 0.0, 0.0]) is True,
+              "다음 trial 의 begin_attempt 가 통과한다 (원장 없음 → no-op)")
+        m._attempt_open = True
+        m._prev_action = np.array([0.0, 0.0, 0.0])
+        m.record_attempt(OUTCOME_RETAINED, trial_idx=7, condition="C",
+                         commanded=[0.0, 0.0, 0.0], apply_ok=True)
+        check(not m._collection_fatal, "record_attempt 도 안전하게 no-op")
+        mf2 = LifeFSM(m, session_trials=100, trial_idx=100)
+        check(mf2.session_stop_decision()[0] == "complete", "레거시 종료 판정 유지")
 
     print("\n4) force_new — 회전 없이 fresh results_dir 만 (F3)")
     with tempfile.TemporaryDirectory() as td:

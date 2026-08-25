@@ -687,9 +687,11 @@ class StationarySession:
                 if led is None:
                     self.node._action_draw_index = restored
                     self.node.get_logger().warn(f"행동 표 draw 위치 복원: {restored}")
-                elif led.strict_prefix_check():
-                    # 0번 prefix 유실은 `missing_draw_indices()` 로 안 잡힌다 (F2).
-                    err = led.strict_prefix_check()
+                elif led.strict_prefix_check(True):
+                    # pending 을 **포함해** 0..n−1 인지 먼저 본다 — gap pending 을 닫아버리면
+                    # 그 빈틈이 감춰진다 (Codex `20260825_184317` F4).
+                    # 0번 prefix 유실도 `missing_draw_indices()` 로는 안 잡힌다 (F2).
+                    err = led.strict_prefix_check(True)
                     self.node.get_logger().error(f"원장 무결성 실패 — {err}")
                     self.node._collection_fatal = f"원장 무결성: {err}"
                 elif led.verify_against_schedule(self.node._action_schedule):
@@ -731,9 +733,15 @@ class StationarySession:
                         except Exception as e:
                             self.node.get_logger().error(f"pending 닫기 실패: {e}")
                             self.node._collection_fatal = f"pending 닫기 실패: {e}"
-                    if led.attempts:
-                        self.node._action_draw_index = (
-                            int(max(a.draw_index for a in led.attempts)) + 1)
+                    # pending 을 닫은 뒤 **다시** 무결성을 검사한다 (F4).
+                    post = led.strict_prefix_check(True) or \
+                        led.verify_against_schedule(self.node._action_schedule)
+                    if post:
+                        self.node.get_logger().error(
+                            f"pending 확정 후 원장 무결성 실패 — {post}")
+                        self.node._collection_fatal = f"원장 무결성(post): {post}"
+                    else:
+                        self.node._action_draw_index = led.next_draw()
                     # trial 메타데이터도 원장과 맞춘다 — 폐기를 포함한 시도 수가 진실이다.
                     if led.n_attempted and idx < led.n_attempted:
                         self.node.get_logger().warn(

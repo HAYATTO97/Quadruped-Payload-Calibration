@@ -1871,21 +1871,6 @@ class SACCalibratorNode(Node):
         "seed 없음" 세션이 조용히 통과해 propensity provenance 가 거짓이 된다.
         표를 미리 만드는 이유는 재시작 등가성이다(seed 만 저장하면 draw 0 으로 되돌아간다).
         """
-        if self._censor_ledger is None:
-            path = str(self._p("ss_censor_ledger_path")).strip()
-            if not path:
-                path = os.path.join(os.path.expanduser(str(self._p("results_dir"))),
-                                    "censor_ledger.jsonl")
-            try:
-                os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-                self._censor_ledger = CensorLedger.resume_from(path)
-                if self._censor_ledger.resumed_rows:
-                    self.get_logger().warn(
-                        f"검열 원장 이어받기: {self._censor_ledger.resumed_rows}행 "
-                        f"({path})")
-            except Exception as e:
-                return f"검열 원장을 열 수 없다: {e}"
-
         if self._action_schedule is not None:
             return ""
         # ⚠ `int(...)` 로 감싸면 True/1.5/'7' 이 통과한다 (Codex `20260825_172600` 결함 6).
@@ -1912,6 +1897,25 @@ class SACCalibratorNode(Node):
                 n_draws=int(self._p("ss_action_schedule_len")))
         except Exception as e:
             return f"행동 표를 만들 수 없다: {e}"
+        # 원장은 **R120 계약(표) 세션에만** 만든다. 표가 없는 정책·평가 세션에서도 원장을 만들면
+        # 재기동 시 draw 복원 분기를 타지 못해 `begin_attempt` 가 실패한다
+        # (Codex `20260825_184317` F5). 레거시 경로는 원장 없이 그대로 돈다.
+        if self._censor_ledger is None:
+            path = str(self._p("ss_censor_ledger_path")).strip()
+            if not path:
+                path = os.path.join(os.path.expanduser(str(self._p("results_dir"))),
+                                    "censor_ledger.jsonl")
+            try:
+                os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+                self._censor_ledger = CensorLedger.resume_from(path)
+                if self._censor_ledger.resumed_rows:
+                    self.get_logger().warn(
+                        f"검열 원장 이어받기: {self._censor_ledger.resumed_rows}행 "
+                        f"({path})")
+            except Exception as e:
+                return f"검열 원장을 열 수 없다: {e}"
+
+
         prov = self._action_schedule.provenance()
         self.get_logger().info(
             f"[R120] 행동 표 준비 — seed {prov['seed']} · n_draws {prov['n_draws']} · "
