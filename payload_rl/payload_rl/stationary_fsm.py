@@ -33,6 +33,9 @@ from typing import Optional
 
 import numpy as np
 
+from payload_rl.collection_integrity import (
+    OUTCOME_RETAINED, check_commanded_action,
+)
 from payload_rl.mdp import OBS_DIM, ACTION_DIM
 from payload_rl.lidar_wall_guard import (
     LidarSettleConfig, LidarSettleMonitor, LidarTrajectoryAccumulator,
@@ -153,6 +156,13 @@ class StationarySession:
             self.node.get_logger().warn(
                 f"start_session 무시 (state={self._state})")
             return
+        # 표집 provenance 를 먼저 세운다 — 전량 무작위 세션에서 `ss_action_seed` 가 미지정이면
+        # 시작하지 않는다. 기본값을 주면 "seed 없음" 세션이 조용히 통과해 provenance 가 거짓이 된다.
+        prov_err = self.node.ensure_collection_provenance()
+        if prov_err:
+            self.node.get_logger().error(f"세션을 시작하지 않는다 — {prov_err}")
+            self.node._log_event("SS_SESSION_REFUSED", f"provenance:{prov_err[:60]}")
+            return
         # 기준선은 walk 진입 후 한 번만 정한다(정지 구간 확정은 폐지). 그 단계를 끄면
         # 어느 trial 도 d_lateral 을 낼 수 없으므로, 세션을 시작하기 전에 막는다.
         refresh_sec = float(self.node._p("ss_ref_refresh_sec"))
@@ -212,6 +222,19 @@ class StationarySession:
             self.node._log_event("SS_SESSION_START", f"n_trials={self._session_trials}")
         self._begin_next_trial()
 
+    # ── 검열 원장 배선 (사전등록 §7 T10·T11, 2026-08-25) ────────────────────────
+    # 규칙: **행동을 뽑은 순간부터 시도가 존재한다.** `_do_decide` 가 `_prev_action` 을 정하고
+    # `_attempt_open=True` 로 표시하며, 보존/폐기 어느 쪽이든 정확히 한 번 기록하고 draw 를
+    # 소비한다. decide 이전에 중단된 경로는 표를 소비하지 않았으므로 기록하지 않는다.
+    def _censor_and_return(self, reason: str, note: str = "") -> None:
+        """폐기 사유를 원장에 남기고 WAIT_RETURN 으로 돌아간다."""
+        self.node.record_attempt(reason, trial_idx=self._trial_idx,
+                                 condition=self._condition,
+                                 commanded=getattr(self, "_last_commanded", None),
+                                 apply_ok=getattr(self, "_last_apply_ok", None),
+                                 note=note)
+        self._to_wait_return()
+
     def discard_current_trial(self, reason: str = "user_discard") -> str:
         """진행 중인 trial 을 버리고 WAIT_RETURN 으로 간다. 스케줄은 소비하지 않는다.
 
@@ -240,7 +263,15 @@ class StationarySession:
         except Exception as e:
             self.node.get_logger().debug(f"discard: flush_frame_log 실패: {e}")
 
-        # buffer 에는 넣지 않는다. stats 에는 조건 라벨과 함께 1행 남겨 폐기를 셀 수 있게 한다.
+        # 원장에 폐기를 남긴다 (행동을 뽑은 trial 이면). buffer 에는 넣지 않는다.
+        self.node.record_attempt(reason if reason in ("user_discard", "melon_load_changed")
+                                 else "other",
+                                 trial_idx=self._trial_idx, condition=self._condition,
+                                 commanded=getattr(self, "_last_commanded", None),
+                                 apply_ok=getattr(self, "_last_apply_ok", None),
+                                 note="" if reason in ("user_discard", "melon_load_changed")
+                                      else f"discard:{reason}")
+        # stats 에는 조건 라벨과 함께 1행 남겨 폐기를 셀 수 있게 한다.
         try:
             self.node._episode_step = 1
             roll = float(self._prev_raw_obs[0]) if self._prev_raw_obs is not None else NAN
@@ -537,6 +568,10 @@ class StationarySession:
                 "process_ts": getattr(self.node, "_ts", ""),
                 "melon_schedule_path": os.path.abspath(melon_path) if melon_path else "",
                 "melon_schedule_sha256": self._file_sha256(melon_path),
+                # 표 소비 위치와 표 provenance — 재시작 등가성의 핵심이다. seed 만 복원하면
+                # draw 0 으로 되돌아가고, 폐기가 draw 를 소비하므로 trial 번호로는 알 수 없다.
+                "action_draw_index": int(getattr(self.node, "_action_draw_index", 0)),
+                "action_schedule": self.node.action_schedule_provenance(),
             }
             path = self._session_state_path()
             tmp = path + ".tmp"
@@ -581,6 +616,19 @@ class StationarySession:
         idx = int(data.get("trial_idx", 0))
         if pos <= 0 and idx <= 0:
             return
+        # 표 provenance 가 다르면 draw 위치를 복원하지 않는다 — 다른 표의 위치는 의미가 없다.
+        saved_sched = data.get("action_schedule") or {}
+        cur_prov = self.node.action_schedule_provenance()
+        if saved_sched or cur_prov:
+            if (saved_sched.get("seed") == cur_prov.get("seed") and
+                    saved_sched.get("actions_sha256") == cur_prov.get("actions_sha256")):
+                self.node._action_draw_index = int(data.get("action_draw_index", 0))
+                self.node.get_logger().warn(
+                    f"행동 표 draw 위치 복원: {self.node._action_draw_index}")
+            else:
+                self.node.get_logger().warn(
+                    "이전 세션의 행동 표(seed/sha256)가 현재와 달라 draw 위치를 복원하지 않는다 "
+                    f"(기록 seed={saved_sched.get('seed')} vs 현재 {cur_prov.get('seed')})")
         self._sched_pos = pos
         self._trial_idx = idx
         self._session_trials = int(data.get("session_trials", 0)) or self._session_trials
@@ -890,7 +938,7 @@ class StationarySession:
                         "trial 시작 offset 전송 실패 — trial 폐기, WAIT_RETURN 복귀")
                     self.node._log_event("SS_SETPARAM_FAIL_START",
                         f"trial={self._trial_idx} uid={self.node._trial_uid}")
-                    self._to_wait_return()
+                    self._censor_and_return("apply_action_failed", note="setparam_fail_start")
                     return
 
                 # 보정값이 바뀌면 자세가 다시 균형을 잡는 데 시간이 걸린다.
@@ -1003,13 +1051,13 @@ class StationarySession:
                 f"정지 구간 마커 검출 부족 ({n_init}/3) — trial 취소, WAIT_RETURN 으로 복귀")
             self.node._log_event("SS_REF_FAIL",
                 f"trial={self._trial_idx} n_init={n_init}")
-            self._to_wait_return()
+            self._censor_and_return("low_frames_reference", note="ref_fail")
             return
 
         if len(self._standstill_buf) < 3:
             self.node.get_logger().error(
                 f"standstill obs 부족 ({len(self._standstill_buf)}) — trial 취소")
-            self._to_wait_return()
+            self._censor_and_return("low_frames_reference", note="ref_fail")
             return
 
         # obs 평균. outlier 제거 없이 단순 평균 (IMU/joint 노이즈는 이미 kernel filter 거침)
@@ -1039,8 +1087,19 @@ class StationarySession:
             action = self.node._select_action(self._prev_obs)
         else:
             action = np.zeros(ACTION_DIM, dtype=np.float32)
+        # 미기록 경로 알람 — 이전 trial 이 기록 없이 끝났다면 여기서 잡는다.
+        if getattr(self.node, "_attempt_open", False):
+            self.node.get_logger().error(
+                "이전 trial 이 원장 기록 없이 종료됐다 — 미사상 경로다. other 로 남긴다")
+            self.node.record_attempt("other", trial_idx=self._trial_idx - 1,
+                                     condition=self._condition,
+                                     note="unmapped_exit_path")
         self._prev_action = action.astype(np.float32)
+        self.node._attempt_open = True          # 이 순간부터 시도가 존재한다
+        self._last_commanded = None
+        self._last_apply_ok = None
         applied = self.node._apply_action(action)
+        self._last_apply_ok = bool(applied)
         if not applied:
             # set_param 실패 = action 이 로봇에 반영 안 됨. 그냥 진행하면
             # "하지 않은 action" 에 reward 가 붙어 buffer 가 오염된다.
@@ -1053,7 +1112,26 @@ class StationarySession:
                 "set_param 실패 — action 미적용. trial 폐기, WAIT_RETURN 복귀. "
                 "/set_param 서비스(ghost manager) 상태 확인 필요")
             self.node._log_event("SS_SETPARAM_FAIL", f"trial={self._trial_idx}")
-            self._to_wait_return()
+            self._censor_and_return("apply_action_failed", note="setparam_fail")
+            return
+
+        # post-clip **명령 델타** — 노드 자신의 파라미터 상태에서 읽는다.
+        # ⚠ 물리 실행의 독립 관측(readback)이 아니다. R120 계약에서는 clip 이 걸릴 수 없으므로
+        #   불일치는 재구성 대상이 아니라 **계약 위반**이다 → trial 을 폐기한다.
+        ox0, oy0, om0 = self._pre_trial_offset
+        self._last_commanded = (self.node._offset_x - ox0,
+                                self.node._offset_y - oy0,
+                                self.node._payload_mass - om0)
+        mism = check_commanded_action([float(v) for v in action], self._last_commanded)
+        if mism:
+            self.node.get_logger().error(
+                "요청 행동과 명령 행동이 다르다 (R120 에서 clip 은 계약 위반) — trial 폐기: "
+                + ", ".join(f"{m.axis} {m.requested:+.5f}→{m.commanded:+.5f}" for m in mism))
+            self.node._log_event("SS_COMMAND_MISMATCH",
+                f"trial={self._trial_idx} " +
+                ";".join(f"{m.axis}:{m.delta:+.6f}" for m in mism))
+            self._censor_and_return("apply_action_failed",
+                                    note=";".join(f"{m.axis}:{m.delta:+.6f}" for m in mism))
             return
 
         self.node.get_logger().info(
@@ -1093,7 +1171,7 @@ class StationarySession:
                 "정지 구간 기준선은 폐지됐으므로 이 값은 반드시 양수여야 한다")
             self.node._log_event("SS_REF_CONFIG_BAD",
                 f"trial={self._trial_idx} refresh_sec={refresh_sec}")
-            self._to_wait_return()
+            self._censor_and_return("other", note="ref_config_bad")
             return False
 
         # walk 진입 직후에는 stand→walk 전이가 남아 있다. 그 상태로 기준선을 잡으면
@@ -1149,7 +1227,7 @@ class StationarySession:
                 tracker.flush_frame_log(self.node._marker_frames_csv, append=True)
             except Exception as e:
                 self.node.get_logger().debug(f"ref low: flush_frame_log 실패: {e}")
-            self._to_wait_return()
+            self._censor_and_return("low_frames_reference", note="ref_refresh_low")
             return False
 
         ok = bool(tracker.finalize_reference_line())
@@ -1171,7 +1249,7 @@ class StationarySession:
             tracker.flush_frame_log(self.node._marker_frames_csv, append=True)
         except Exception as e:
             self.node.get_logger().debug(f"ref fail: flush_frame_log 실패: {e}")
-        self._to_wait_return()
+        self._censor_and_return("low_frames_reference", note="ref_fail")
         return False
 
     def _refresh_lidar_reference_line(self):
@@ -1189,7 +1267,7 @@ class StationarySession:
         if min_n < 1 or refresh_sec <= 0.0:
             self.node.get_logger().error(
                 "LiDAR 기준선 설정 오류 — min_frames와 timeout은 양수여야 한다")
-            self._to_wait_return()
+            self._censor_and_return("low_frames_forward", note="forward_start_blocked")
             return None
 
         samples = []
@@ -1209,7 +1287,7 @@ class StationarySession:
                         "LiDAR 기준선 수집 중 ref epoch 변경 — trial 폐기")
                     self.node._log_event(
                         "SS_LIDAR_REF_FAIL", "reason=ref_epoch_changed")
-                    self._to_wait_return()
+                    self._censor_and_return("sensor_stall", note="lidar_ref_fail")
                     return None
                 samples.append(snap)
                 estimate = aggregate_lidar_reference(
@@ -1233,7 +1311,7 @@ class StationarySession:
         self.node._log_event(
             "SS_LIDAR_REF_FAIL",
             f"reason=low_frames n={self._ref_n_frames} min={min_n}")
-        self._to_wait_return()
+        self._censor_and_return("sensor_stall", note="lidar_ref_fail")
         return None
 
     def _begin_forward(self) -> None:
@@ -1291,7 +1369,7 @@ class StationarySession:
                     f"LiDAR 전진 시작 거부 — {decision.reason}, x={decision.x:.3f}m")
                 self.node._log_event("SS_LIDAR_START_REJECT",
                     f"reason={decision.reason} x={decision.x:.4f}")
-                self._to_wait_return()
+                self._censor_and_return("other", note="lidar_start_reject")
                 return
 
             self._forward_start_fwd = decision.x
@@ -1337,7 +1415,7 @@ class StationarySession:
         if math.isnan(fwd_now):
             self.node.get_logger().warn(
                 "전진 시작 시점 fwd_dist NaN — 마커 미검출. WAIT_RETURN 으로 복귀")
-            self._to_wait_return()
+            self._censor_and_return("other", note="forward_abort")
             return
 
         self._forward_start_fwd = fwd_now
@@ -1364,7 +1442,7 @@ class StationarySession:
                 "[ROSBAG BLOCK] 전진 직전 recorder가 종료됨 — 이동하지 않는다")
             self.node._log_event(
                 "SS_ROSBAG_BLOCK", "recorder died before forward Twist")
-            self._to_wait_return()
+            self._censor_and_return("other", note="rosbag_block")
             return False
         return True
 
@@ -1815,6 +1893,12 @@ class StationarySession:
                     next_state, True, d_lat_for_reward)
                 self.node._total_steps += 1
                 self.node._total_episodes += 1
+                # penalty transition 도 buffer 에 들어가므로 **보존**이다 (폐기가 아니다).
+                self.node.record_attempt(OUTCOME_RETAINED, trial_idx=self._trial_idx,
+                                         condition=self._condition,
+                                         commanded=getattr(self, "_last_commanded", None),
+                                         apply_ok=getattr(self, "_last_apply_ok", None),
+                                         note=f"penalty:{reason}")
 
             try:
                 if not self.node._p("eval_mode"):
@@ -1948,6 +2032,12 @@ class StationarySession:
                 self._prev_obs, a, reward, next_state, True, d_lat_rms)
             self.node._total_steps += 1
             self.node._total_episodes += 1
+            # 보존 — 원장에 남기고 draw 를 소비한다. `retained` 는 commanded·apply_ok=True 와
+            # 요청==명령을 요구하므로(collection_integrity) 계약 위반이면 기록이 거부된다.
+            self.node.record_attempt(OUTCOME_RETAINED, trial_idx=self._trial_idx,
+                                     condition=self._condition,
+                                     commanded=getattr(self, "_last_commanded", None),
+                                     apply_ok=getattr(self, "_last_apply_ok", None))
 
         # Step-level raw log
         try:

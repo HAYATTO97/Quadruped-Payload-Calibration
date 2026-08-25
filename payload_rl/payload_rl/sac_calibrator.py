@@ -94,6 +94,9 @@ from payload_rl.mdp import (
 )
 from payload_rl.replay_buffer import ReplayBuffer
 from payload_rl.agent import SACAgent, BCPolicyWrapper, checkpoint_arch
+from payload_rl.collection_integrity import (
+    ActionSchedule, CensorLedger, OUTCOME_RETAINED, check_commanded_action,
+)
 from payload_rl.session_contract import build_session_contract
 from payload_rl.lidar_wall_guard import snapshot_from_state
 from payload_rl.marker_tracker import MarkerReferenceLineTracker
@@ -539,6 +542,12 @@ class SACCalibratorNode(Node):
         # 겹친 원인) 조인 키로 쓸 수 없다.
         self._trial_uid = 0
 
+        # ── R120 행동 표·검열 원장 (배선 2026-08-25, 사전등록 §7 T10~T12) ──
+        self._action_schedule = None      # 미리 생성한 불변 행동 표 (전량 무작위 세션에서만)
+        self._action_draw_index = 0       # 표 소비 위치. **폐기도 소비한다**
+        self._censor_ledger = None        # 시행별 검열 원장 (durable JSONL)
+        self._attempt_open = False        # 행동을 뽑은 순간 True. 기록되면 False
+
         # ── Stats CSV ──
         # 새 컬럼은 뒤에 붙인다 (기존 분석 스크립트가 DictReader 로 읽어도 안 깨지게)
         self._stats_path = f"{self._stats_dir}/training_stats_{_ts}.csv"
@@ -641,6 +650,11 @@ class SACCalibratorNode(Node):
         # 참외 수집처럼 정확히 valid transition N개가 필요한 경우에만 true.
         # failure는 stats에 남지만 replay/step buffer에는 쓰지 않는다.
         D("ss_buffer_success_only", False)
+        # ── R120 표집 provenance (사전등록 §7 T12, 2026-08-25) ──────────────────
+        # 기본값 -1 = 미지정. 전량 무작위 세션에서 미지정이면 세션을 거부한다.
+        D("ss_action_seed", -1)
+        D("ss_action_schedule_len", 180)     # = 최대 시도 횟수 (120 valid + 폐기 여유 60)
+        D("ss_censor_ledger_path", "")
         # trial 시작 offset 적용 후 standstill 시작 전 대기. 보정값이 바뀌면 로봇 자세가 다시
         #   균형을 잡는 데 시간이 걸리는데, 그 전에 측정하면 이전 설정의 자세를 재게 된다
         #   (3-way 평가에서 각 세션 첫 trial 이 이 문제로 오염됐다).
@@ -1823,8 +1837,99 @@ class SACCalibratorNode(Node):
         else:
             in_warmup = self._total_episodes <= warmup_eps
         if in_warmup:
+            # 표가 있으면 **미리 생성한 불변 표**에서 뽑는다 — seed 만으로는 재시작 시
+            # draw 0 으로 되돌아가고, 폐기가 draw 를 소비해 trial↔draw 가 1:1 이 아니다
+            # (사전등록 §7 T12). 표가 없는 세션(평가 등)은 기존 경로를 쓴다.
+            if self._action_schedule is not None:
+                return self._action_schedule.draw(self._action_draw_index
+                                                  ).astype(np.float32)
             return self.mdp.random_action()
         return self.agent.select_action(state, deterministic=self._p("eval_mode"))
+
+    # ──────────────────────────────────────────────────────────────────
+    # R120 표집 provenance · 검열 원장 (사전등록 §7 T10~T12)
+    # ──────────────────────────────────────────────────────────────────
+    def _all_random_session(self) -> bool:
+        """이 세션이 **전량 무작위**인가 (warmup >= 계획 시행수)."""
+        try:
+            return int(self._p("warmup_steps")) >= int(self._p("ss_n_trials")) > 0
+        except Exception:
+            return False
+
+    def ensure_collection_provenance(self) -> str:
+        """행동 표와 검열 원장을 준비한다. 실패 사유를 문자열로 돌려준다(빈 문자열 = OK).
+
+        전량 무작위 세션에서 `ss_action_seed` 가 미지정(-1)이면 **거부**한다 — 기본값을 주면
+        "seed 없음" 세션이 조용히 통과해 propensity provenance 가 거짓이 된다.
+        표를 미리 만드는 이유는 재시작 등가성이다(seed 만 저장하면 draw 0 으로 되돌아간다).
+        """
+        if self._censor_ledger is None:
+            path = str(self._p("ss_censor_ledger_path")).strip()
+            if not path:
+                path = os.path.join(os.path.expanduser(str(self._p("results_dir"))),
+                                    "censor_ledger.jsonl")
+            try:
+                os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+                self._censor_ledger = CensorLedger.resume_from(path)
+                if self._censor_ledger.resumed_rows:
+                    self.get_logger().warn(
+                        f"검열 원장 이어받기: {self._censor_ledger.resumed_rows}행 "
+                        f"({path})")
+            except Exception as e:
+                return f"검열 원장을 열 수 없다: {e}"
+
+        if self._action_schedule is not None:
+            return ""
+        seed = int(self._p("ss_action_seed"))
+        if seed < 0:
+            if self._all_random_session():
+                return ("ss_action_seed 가 지정되지 않았다 (-1). 전량 무작위 세션은 표집을 "
+                        "재현할 수 없으면 시작하지 않는다 — 사용자 승인 정수를 주고 다시 호출할 것")
+            return ""            # 정책/평가 세션은 표가 필요 없다
+        try:
+            self._action_schedule = ActionSchedule(
+                seed=seed,
+                x_half=float(self._p("ss_delta_x_range")),
+                y_half=float(self._p("ss_delta_y_range")),
+                mass_half=float(self._p("ss_delta_mass_range")),
+                n_draws=int(self._p("ss_action_schedule_len")))
+        except Exception as e:
+            return f"행동 표를 만들 수 없다: {e}"
+        prov = self._action_schedule.provenance()
+        self.get_logger().info(
+            f"[R120] 행동 표 준비 — seed {prov['seed']} · n_draws {prov['n_draws']} · "
+            f"sha256 {prov['actions_sha256'][:12]}… · draw_index {self._action_draw_index}")
+        return ""
+
+    def action_schedule_provenance(self) -> dict:
+        return {} if self._action_schedule is None else self._action_schedule.provenance()
+
+    def record_attempt(self, outcome: str, *, trial_idx: int, condition=None,
+                       commanded=None, apply_ok=None, note: str = "") -> None:
+        """이 trial 의 시도를 원장에 남기고 **draw 를 소비한다**.
+
+        보존이든 폐기든 한 번씩만 불려야 한다. 원장이 draw_index 중복·역순을 거부하므로
+        두 번 부르면 예외가 난다 — 조용히 어긋나는 것보다 낫다.
+        """
+        # 행동을 뽑지 않은 trial(=decide 이전 중단)은 표를 소비하지 않았으므로 기록하지 않는다.
+        if not self._attempt_open:
+            return
+        if self._censor_ledger is None or self._prev_action is None:
+            self._attempt_open = False
+            return
+        try:
+            self._censor_ledger.record(
+                draw_index=int(self._action_draw_index), trial_idx=int(trial_idx),
+                condition=condition,
+                requested=[float(v) for v in self._prev_action],
+                outcome=outcome,
+                commanded=None if commanded is None else [float(v) for v in commanded],
+                apply_ok=apply_ok, note=note)
+        except Exception as e:
+            self.get_logger().error(f"검열 원장 기록 실패({outcome}): {e}")
+        finally:
+            self._action_draw_index += 1
+            self._attempt_open = False
 
     def _apply_action(self, action: np.ndarray) -> bool:
         dx, dy, dm = self.mdp.clip_action(

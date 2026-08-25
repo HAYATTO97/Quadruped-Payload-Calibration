@@ -72,6 +72,19 @@ class FakeTracker:
 
 
 class FakeNode:
+    # 2026-08-25 배선: 노드가 시행별 검열 원장을 기록한다.
+    #   이 fake 는 호출만 모아둔다 (원장 파일은 쓰지 않는다).
+    def record_attempt(self, outcome, *, trial_idx=0, condition=None,
+                       commanded=None, apply_ok=None, note=""):
+        self.attempts = getattr(self, "attempts", [])
+        self.attempts.append((outcome, trial_idx, note))
+
+    def ensure_collection_provenance(self):
+        return ""
+
+    def action_schedule_provenance(self):
+        return {}
+
     def __init__(self, params, tracker):
         self.params = params
         self.marker_tracker = tracker
@@ -97,6 +110,12 @@ class FakeFSM:
     def _to_wait_return(self):
         self.wait_return_called += 1
         self._state = "SS_WAIT_RETURN"
+    def _censor_and_return(self, reason, note=""):
+        # 2026-08-25 배선: 폐기 경로가 검열 사유를 원장에 남기고 돌아간다.
+        # 이 fake 는 사유만 기록하고 실제 원장은 쓰지 않는다.
+        self.censor_reasons = getattr(self, "censor_reasons", [])
+        self.censor_reasons.append(reason)
+        self._to_wait_return()
     # abort 시뮬레이션: state 프로퍼티를 읽는 시점에 시간이 지났으면 IDLE 로 바꾼다
     @property
     def _state(self): return self.__state

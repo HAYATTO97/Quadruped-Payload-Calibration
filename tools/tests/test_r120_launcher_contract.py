@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import os
 import re
+import json
 import subprocess
 import sys
 import tempfile
@@ -65,10 +66,19 @@ def var(src: str, name: str):
     return float(m.group(1)) if m else None
 
 
+# launcher 는 2026-08-25 부터 SEED 를 필수로 요구한다 (T12). 테스트는 고정 seed 를 쓴다.
+TEST_SEED = "20260826"
+
+
 def run_check(path: str, session: str, extra: list[str] | None = None,
-              pre: list[str] | None = None):
+              pre: list[str] | None = None, seed: str | None = TEST_SEED):
     cmd = ["bash", path] + (pre or []) + ["--check", session] + (extra or [])
-    return subprocess.run(cmd, capture_output=True, text=True, env=dict(os.environ))
+    env = dict(os.environ)
+    if seed is None:
+        env.pop("SEED", None)
+    else:
+        env["SEED"] = seed
+    return subprocess.run(cmd, capture_output=True, text=True, env=env)
 
 
 def main() -> int:
@@ -251,23 +261,26 @@ def main() -> int:
         ("x" * 81, "80자를 넘는다"),
     ]
     for bad_sess, expect in slug_cases:
+        env_s = dict(os.environ); env_s["SEED"] = TEST_SEED
         rs = subprocess.run(["bash", R120, "--provenance-only", bad_sess],
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, env=env_s)
         outs = rs.stdout + rs.stderr
         label = bad_sess if len(bad_sess) < 20 else f"{len(bad_sess)}자"
         check(rs.returncode != 0, f"세션 '{label}' 거부", f"rc={rs.returncode}")
         check(expect in outs, f"세션 '{label}' 기대 메시지", expect)
         check("[ok]" not in outs, f"세션 '{label}' 는 게이트 진입 전 거부")
+    env_ok = dict(os.environ); env_ok["SEED"] = TEST_SEED
     ok_sess = subprocess.run(["bash", R120, "--provenance-only", "sitea_4.0m_r120_20260825_v1"],
-                             capture_output=True, text=True)
+                             capture_output=True, text=True, env=env_ok)
     check(ok_sess.returncode == 0, "정상 slug 는 통과", f"rc={ok_sess.returncode}")
 
     print("\n8) provenance T9")
     import hashlib
     import json
     with tempfile.TemporaryDirectory() as td:
+        env = dict(os.environ); env["SEED"] = TEST_SEED
         rp = subprocess.run(["bash", R120, "--provenance-only", SESS + "prov"],
-                            capture_output=True, text=True)
+                            capture_output=True, text=True, env=env)
         outp = rp.stdout
         check(rp.returncode == 0, "--provenance-only rc == 0", f"rc={rp.returncode}")
         body = outp[outp.index("{"):] if "{" in outp else ""
@@ -321,6 +334,43 @@ def main() -> int:
     check('[ -e "$PREFLIGHT" ] && fail' in src, "실 수집은 기존 preflight 를 덮어쓰지 않는다")
     check(src.index('prov_json > "$PREFLIGHT"') < src.index("exec ros2"),
           "provenance 를 노드 기동 **전에** 기록한다")
+
+    print("\n9) ss_action_seed 계약 T12 (2026-08-25 사용자 결정 seed=20260826 / 표 180)")
+    check("SEED 를 명시하세요" in src, "SEED 미지정 안내 문구")
+    check("SCHEDULE_LEN=180" in src, "표 길이 180 (= 최대 시도 횟수, 사용자 결정)")
+    check("-p ss_action_seed:=" in src and "-p ss_action_schedule_len:=" in src,
+          "노드에 seed·표 길이를 전달")
+    check("ss_action_seed" in re.search(r'PROTECTED_KEYS="(.*?)"', src, re.S).group(1),
+          "ss_action_seed 는 보호 파라미터 (CLI override 금지)")
+    with tempfile.TemporaryDirectory() as td:
+        r0 = run_check(R120, SESS + "noseed", seed=None)
+        out0 = r0.stdout + r0.stderr
+        check(r0.returncode != 0, "SEED 없으면 기동 거부", f"rc={r0.returncode}")
+        check("SEED" in out0 and "[ok]" not in out0, "게이트 진입 전 거부")
+        for bad_seed, label in (("abc", "비정수"), ("-1", "음수"), ("4294967296", "2^32")):
+            rb = run_check(R120, SESS + "bs", seed=bad_seed)
+            outb = rb.stdout + rb.stderr
+            check(rb.returncode != 0, f"SEED={bad_seed} ({label}) 거부", f"rc={rb.returncode}")
+        rok = run_check(R120, SESS + "seedok")
+        outok = rok.stdout + rok.stderr
+        check(f"ss_action_seed = {TEST_SEED}" in outok, "배너에 seed 표시")
+        rov = run_check(R120, SESS + "sov", extra=["-p", "ss_action_seed:=1"])
+        outov = rov.stdout + rov.stderr
+        check(rov.returncode != 0 and "보호 파라미터" in outov,
+              "seed 를 CLI 로 덮어쓸 수 없다")
+        env_p = dict(os.environ); env_p["SEED"] = TEST_SEED
+        rp2 = subprocess.run(["bash", R120, "--provenance-only", SESS + "sprov"],
+                             capture_output=True, text=True, env=env_p)
+        body = rp2.stdout[rp2.stdout.index("{"):] if "{" in rp2.stdout else "{}"
+        try:
+            dd = json.loads(body)
+        except Exception:
+            dd = {}
+        c = dd.get("contract", {})
+        check(c.get("action_seed") == int(TEST_SEED), "provenance 에 seed 기록",
+              str(c.get("action_seed")))
+        check(c.get("action_schedule_len") == 180, "provenance 에 표 길이 기록",
+              str(c.get("action_schedule_len")))
 
     print()
     if FAILS:

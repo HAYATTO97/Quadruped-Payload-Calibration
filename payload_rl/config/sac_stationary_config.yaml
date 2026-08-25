@@ -141,6 +141,16 @@ sac_calibrator:
     batch_size: 16                       # 64 → 16 (batch 를 채울 최소 표본 수이자 학습 시작 하한)
     learning_starts: 0                   # 0 = batch_size 를 그대로 씀. 학습을 더 늦추고 싶을 때만 올린다
     warmup_steps: 32                     # 16 → 32 (재중심 이후 random 탐색의 가치가 커졌다 — θ̂ 주변을 고르게 덮는 게 GP 씨앗으로 가장 좋다). trial 33부터 정책이 행동한다
+
+    # ── R120 수집 표집 provenance (2026-08-25 사용자 결정) ──────────────────────
+    # ss_action_seed: **기본값 없음(-1 = 미지정)**. 전량 무작위 세션(warmup >= ss_n_trials)에서
+    #   미지정이면 세션을 시작하지 않는다 — 기본값을 주면 "seed 없음" 세션이 조용히 통과해
+    #   provenance 가 거짓이 된다. 값은 사용자 승인 정수이고 launcher 가 pin·기록한다.
+    ss_action_seed: -1
+    # 미리 생성하는 행동 표의 길이 = **최대 시도 횟수**. 120 valid + 폐기 여유 60 (사용자 결정).
+    ss_action_schedule_len: 180
+    # 시행별 검열 원장(JSONL). 빈 값이면 <results_dir>/censor_ledger.jsonl 로 둔다.
+    ss_censor_ledger_path: ""
     warmup_episodes: 0
     updates_per_step: 30                 # 3 → 30 (고UTD)
 

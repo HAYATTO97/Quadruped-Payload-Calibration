@@ -62,7 +62,7 @@
 #   이 스크립트도 아래에서 한 번 더 막는다.
 #
 # 사용:
-#   bash scripts/s2_collect_sitea_r120.sh --check <세션명>   # 로봇 안 움직임
+#   SEED=20260826 bash scripts/s2_collect_sitea_r120.sh --check <세션명>   # 로봇 안 움직임
 #   bash scripts/s2_collect_sitea_r120.sh <세션명>
 #   bash scripts/s2_collect_sitea_r120.sh --provenance-only <세션명>  # provenance JSON 만
 #   추가 인자는 기본 거부다. 표시 전용 키만 예외: -p rich_display:=true
@@ -75,6 +75,10 @@ WARMUP=120
 N_TRIALS=120
 UPDATES_PER_STEP=0
 LEARNING_STARTS=1000000   # ss_n_trials 보다 훨씬 크게 → 버퍼가 학습 문턱에 못 닿는다
+# 표집 provenance (2026-08-25 사용자 결정). SEED 는 **환경변수로 반드시 명시**한다 —
+# 기본값을 두면 "seed 없음" 세션이 조용히 통과해 propensity provenance 가 거짓이 된다.
+#   SEED=20260826 bash scripts/s2_collect_sitea_r120.sh --check <세션명>
+SCHEDULE_LEN=180          # = 최대 시도 횟수. 120 valid + 폐기 여유 60 (사용자 결정)
 MAX_HALF=0.15          # 노드의 SS_DELTA_XY_MAX 와 같은 값. 어긋나면 아래에서 잡는다
 
 # 이 키들은 R120 계약을 정의한다 — CLI override 를 **절대** 허용하지 않는다.
@@ -82,7 +86,8 @@ PROTECTED_KEYS="ss_n_trials warmup_steps updates_per_step learning_starts batch_
 ss_delta_x_range ss_delta_y_range ss_delta_mass_range ss_buffer_success_only \
 resume results_dir ss_checkpoint_every_trials mode lateral_source enable_marker \
 ss_forward_distance_source ss_min_marker_dist_m enable_rosbag \
-init_offset_x init_offset_y payload_mass auto_continue"
+init_offset_x init_offset_y payload_mass auto_continue \
+ss_action_seed ss_action_schedule_len ss_censor_ledger_path"
 # 계약과 무관한 표시 전용 키만 허용한다.
 ALLOWED_EXTRA_KEYS="rich_display"
 
@@ -150,6 +155,15 @@ while [ "$#" -gt 0 ]; do
   EXTRA+=(-p "$kv")
 done
 
+# ── ss_action_seed 필수 (T12) ────────────────────────────────────────────────
+SEED="${SEED:?SEED 를 명시하세요 — 예: SEED=20260826 bash scripts/s2_collect_sitea_r120.sh --check <세션명>
+       기본값을 두지 않는 이유: seed 가 없으면 120개 행동 표집을 재현·검증할 수 없고
+       사전등록의 \"명령된 균등\" 주장을 확인할 방법이 없다}"
+case "$SEED" in
+  ''|*[!0-9]*) fail "SEED 는 음이 아닌 정수여야 한다: '\$SEED'" ;;
+esac
+[ "$SEED" -lt 4294967296 ] || fail "SEED 는 2^32 미만이어야 한다: $SEED"
+
 PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
 WS=~/chamdog_ws
 RESULTS="$WS/results/payload_rl_stationary/$SESSION"
@@ -164,6 +178,7 @@ echo "   warmup_steps = $WARMUP  ← ss_n_trials($N_TRIALS) 이상 = **정책 �
 echo "   online update = 0회  (updates_per_step=$UPDATES_PER_STEP, learning_starts=$LEARNING_STARTS > $N_TRIALS)"
 echo "   학습 단계    = offline_after_collection (B/C 모두 이 buffer 로 사후 학습)"
 echo "   ss_n_trials  = $N_TRIALS  (정확히 $N_TRIALS valid transition 에서 정지)"
+echo "   ss_action_seed = $SEED  (표 길이 $SCHEDULE_LEN = 최대 시도 횟수)"
 echo "   resume = false / 결과 경로 = $RESULTS"
 if [ "${#EXTRA[@]}" -gt 0 ]; then
   echo "   추가 인자(표시 전용, 계약 무관) = ${EXTRA[*]}"
@@ -295,8 +310,10 @@ prov_json() {
   printf '  "measurement_contract": %s,\n' "$(contract_json "$MEASURE_CONTRACT")"
   printf '  "contract": {"n_trials": %s, "warmup_steps": %s, "updates_per_step": %s, "learning_starts": %s,\n' \
          "$N_TRIALS" "$WARMUP" "$UPDATES_PER_STEP" "$LEARNING_STARTS"
-  printf '               "x_half": %s, "y_half": %s, "mass_half": %s, "behavior": "commanded_uniform_random"}\n' \
+  printf '               "x_half": %s, "y_half": %s, "mass_half": %s,\n' \
          "$X_HALF" "$Y_HALF" "$MASS_HALF"
+  printf '               "action_seed": %s, "action_schedule_len": %s,\n' "$SEED" "$SCHEDULE_LEN"
+  printf '               "behavior": "commanded_uniform_random"}\n'
   printf '}\n'
 }
 
@@ -360,6 +377,9 @@ PARAMS=(
   -p init_offset_x:=0.0 -p init_offset_y:=0.0 -p payload_mass:=8.0
   -p ss_forward_distance_source:=marker -p ss_min_marker_dist_m:=1.5
   -p enable_rosbag:=true
+  -p ss_action_seed:="$SEED"
+  -p ss_action_schedule_len:="$SCHEDULE_LEN"
+  -p ss_censor_ledger_path:="$RESULTS/censor_ledger.jsonl"
 )
 
 if [ "$CHECK" = "1" ]; then
