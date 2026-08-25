@@ -103,6 +103,24 @@ if [ "${1:-}" = "--check" ]; then CHECK=1; shift
 elif [ "${1:-}" = "--provenance-only" ]; then PROV_ONLY=1; shift; fi
 SESSION="${1:?세션명을 주세요 (예: sitea_4.0m_r120_20260825_v1)}"; shift || true
 
+# ── 세션명 slug 검증 (T9 결함 1, Codex 20260825_150400) ────────────────────────
+# 이전 판은 세션명을 그대로 경로와 JSON 에 넣었다. 그래서 `../escape` 가 결과·preflight 경로를
+# 의도한 namespace 밖으로 빼내고, `bad"session` 이 provenance JSON 을 깨뜨렸다(둘 다 재현됨).
+# 보수적 slug 계약: 첫 글자는 영숫자, 이후 [A-Za-z0-9._-] 만, 1~80자, `..` 금지.
+# 따옴표·공백·제어문자·`/` 는 문자집합에서 이미 배제된다.
+[ "${#SESSION}" -le 80 ] || fail "세션명이 80자를 넘는다 (${#SESSION}자)"
+case "$SESSION" in
+  [A-Za-z0-9]*) ;;
+  *) fail "세션명은 영숫자로 시작해야 한다: '$SESSION'" ;;
+esac
+case "$SESSION" in
+  *[!A-Za-z0-9._-]*) fail "세션명에 허용되지 않은 문자가 있다: '$SESSION'
+       허용: 영숫자와 . _ - 만 (경로 구분자·따옴표·공백·제어문자 금지)" ;;
+esac
+case "$SESSION" in
+  *..*) fail "세션명에 '..' 를 쓸 수 없다: '$SESSION' (경로 탈출 방지)" ;;
+esac
+
 # ── 추가 인자 파서 (fail closed, --check 와 실행이 공유한다) ───────────────────
 EXTRA=()
 while [ "$#" -gt 0 ]; do
@@ -241,6 +259,21 @@ echo "[ok] installed config 계측 계약 8건 일치 (reset_offset·randomize_i
 CFG_REAL="$(readlink -f "$CFG")"
 PREFLIGHT="$WS/results/payload_rl_stationary/${SESSION}_preflight.json"
 sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+contract_json() {  # $1 = "k=v ..." → 관측값으로 만든 JSON object (T9 결함 2)
+  local kv k got first=1
+  printf '{'
+  for kv in $1; do
+    k="${kv%%=*}"; got="$(cfg_val "$k")"
+    [ $first -eq 1 ] || printf ', '
+    case "$got" in
+      true|false) printf '"%s": %s' "$k" "$got" ;;
+      -[0-9]*|[0-9]*) printf '"%s": %s' "$k" "$got" ;;
+      *) printf '"%s": "%s"' "$k" "$got" ;;
+    esac
+    first=0
+  done
+  printf '}'
+}
 prov_json() {
   printf '{\n'
   printf '  "session": "%s",\n' "$SESSION"
@@ -258,6 +291,8 @@ prov_json() {
     first=0
   done
   printf '\n  },\n'
+  printf '  "reward_contract": %s,\n' "$(contract_json "$REWARD_CONTRACT")"
+  printf '  "measurement_contract": %s,\n' "$(contract_json "$MEASURE_CONTRACT")"
   printf '  "contract": {"n_trials": %s, "warmup_steps": %s, "updates_per_step": %s, "learning_starts": %s,\n' \
          "$N_TRIALS" "$WARMUP" "$UPDATES_PER_STEP" "$LEARNING_STARTS"
   printf '               "x_half": %s, "y_half": %s, "mass_half": %s, "behavior": "commanded_uniform_random"}\n' \
