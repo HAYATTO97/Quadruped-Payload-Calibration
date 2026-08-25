@@ -28,7 +28,7 @@
   3. `--check` 가 정책 0회·학습 0회를 **출력**한다
   4. 계약을 깨는 값이면 `--check` 가 **정확한 메시지로** 실패한다 (fail-closed, 4경우)
   5. 추가 CLI 인자로 보호 파라미터를 override 할 수 없다 (6경우) / 화이트리스트만 통과
-  6. 폐기된 O100 은 기본 차단이고 명시 opt-in 에서만 열린다
+  6. 폐기된 O100 은 실행 경로 자체가 없다 (opt-in 도 불가)
 """
 from __future__ import annotations
 
@@ -156,24 +156,36 @@ def main() -> int:
         check("추가 인자(표시 전용" in outw, "화이트리스트 키는 배너에 표시")
         check("[ok] R120 계약" in outw, "화이트리스트 키는 계약 게이트를 막지 않는다")
 
-    print("\n6) 폐기된 O100 은 기본 차단, 명시 opt-in 에서만 열린다 (결함 4)")
+    print("\n6) 폐기된 O100 은 실행 경로가 없다 (결함 4, 2026-08-25 재검토 반영)")
+    # Codex 20260825_132608: opt-in 뒤에도 코드가 easy-install stub 을 grep 하므로 "이력 재현"
+    # 경로는 영구 red 였고, 테스트가 `[ok]` 부분 문자열만 보고 그것을 PASS 처리했다.
+    # 게다가 이 launcher 는 08-21 세션을 돌린 스크립트가 아니다(0b61a09, 08-24 신규).
+    # 그래서 실행 경로를 제거했고, 여기서는 **opt-in 자체가 불가능함**을 assert 한다.
     o = open(O100).read()
     check("폐기" in o, "O100 에 폐기 표시")
     check("s2_collect_sitea_r120.sh" in o, "대체 스크립트 경로 명시")
-    check("--allow-deprecated-o100" in o, "명시 opt-in 플래그 존재")
+    check("exec " not in o and "ros2 run" not in o and "PARAMS=(" not in o,
+          "실행 경로(exec/ros2 run/PARAMS)가 파일에 없다")
+    check("git show" in o, "그때의 본문을 꺼낼 git 명령 명시")
     with tempfile.TemporaryDirectory() as td:
-        rd = run_check(O100, os.path.join(td, "o100_default"))
-        outd = rd.stdout + rd.stderr
-        check(rd.returncode != 0, "opt-in 없으면 실행 차단", f"rc={rd.returncode}")
-        check("기본 실행이 차단된다" in outd, "차단 이유 표시")
-        check("s2_collect_sitea_r120.sh" in outd, "차단 메시지에 대체 경로")
-        check("[ok]" not in outd, "차단은 어떤 게이트보다 먼저다")
-
-        ra = run_check(O100, os.path.join(td, "o100_optin"),
-                       pre=["--allow-deprecated-o100"])
-        outa = ra.stdout + ra.stderr
-        check("기본 실행이 차단된다" not in outa, "opt-in 이면 차단 해제")
-        check("[ok]" in outa, "opt-in 이면 계약 게이트까지 진행")
+        variants = [
+            ([], "인자 없음"),
+            (["--check", os.path.join(td, "o100_default")], "--check"),
+            (["--allow-deprecated-o100", "--check", os.path.join(td, "o100_optin")],
+             "옛 opt-in 플래그"),
+        ]
+        for argv, label in variants:
+            r = subprocess.run(["bash", O100] + argv, capture_output=True, text=True)
+            out = r.stdout + r.stderr
+            check(r.returncode != 0, f"O100 {label} → rc != 0", f"rc={r.returncode}")
+            check("[ok]" not in out, f"O100 {label} → 게이트를 하나도 지나지 않는다")
+            check("실행할 수 없다" in out, f"O100 {label} → 실행 불가 명시")
+            check("s2_collect_sitea_r120.sh" in out, f"O100 {label} → R120 안내")
+        # 옛 stub grep 실패로 죽는 것이 아니라, 실행 경로 부재로 죽어야 한다
+        r = subprocess.run(["bash", O100, "--check", "zz"], capture_output=True, text=True)
+        outz = r.stdout + r.stderr
+        check("ss_delta_y_range" not in outz and "설치본" not in outz,
+              "설치본 stub grep 경로를 더 이상 타지 않는다")
 
     print()
     if FAILS:
