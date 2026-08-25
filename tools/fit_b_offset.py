@@ -1,27 +1,30 @@
 #!/usr/bin/env python3
-"""B 조건 고정 오프셋 산출 (사전등록 §2, 구현 게이트 T6).
+"""B 조건 고정 오프셋 산출 — **R120 strict-only** (사전등록 §2, 게이트 T6).
 
 정본: `results/payload_rl/docs/phase1_r120_prereg_20260825.md`
 
-B 는 **동결된 고정값 하나**다. 자료를 보기 전에 정한 응답모형을 **P 블록(0–71)만** 으로
-적합하고, `x=0 · mass=8 · centered_trial=0` 에서 만든 y 의 2차식에 대해
-`|signed_bias|` 최소점을 **열거**로 찾는다.
+B 는 동결된 고정값 하나다. 자료를 보기 전에 정한 응답모형을 **P 블록(0–71)만** 으로 적합하고,
+`x=0 · mass=8 · centered_trial=0` 에서 만든 y 의 2차식에 대해 `|signed_bias|` 최소점을
+**열거**로 찾는다.
 
     signed_bias ~ 1 + y + y² + x + (mass − 8) + centered_trial
 
-왜 열거인가 (§2.2): `y = −b/(2a)` 는 `q` 의 **꼭짓점**이고 `|q|` 의 최소가 아니다. 박스 안에
-실근이 있으면 `|q| = 0` 이 최소다. 후보 = 양 끝점 ∪ 박스 내 모든 실근 ∪ (범위 내) 꼭짓점.
-동률(차이 < 1e−4)은 `|y|` 작은 쪽 → 부호 있는 y 작은 쪽. rank-deficient 면 **B 사용 불가**다
-(`y=0` 을 조용히 만들지 않는다).
-
-입력은 **stats CSV**(trial 별 `offset_y`·`offset_x`·`mass`·`d_lat_bias`)다 — buffer 에는
-`signed_bias` 가 없다. R120 계약을 fail-closed 로 검사한다: 사용 가능한 행이 **정확히 120**,
-그중 앞 **72행이 P**. 상수(행 수·분할·박스·기준 질량·동률 마진)는 CLI 로 바꿀 수 없다.
+동결 계약 (2026-08-25, Codex `20260825_202325`)
+  - **R120 전용**: `--stats`·`--ledger`·`--buffer` 를 모두 요구한다. 원장 없는 입력은 무조건
+    거부한다. 레거시(O100 등) 재분석 경로는 **여기에 없다** — 필요하면 별도 read-only 진단
+    도구로 만들고 이 산출물 형식·경로를 공유하지 않는다.
+  - **1:1 결속**: 원장의 `retained` 120행을 **권위**로 삼아 `draw_index` 순서와 unique
+    `trial_uid` 로 stats·buffer 를 묶는다. 중복·누락·extra·순서 불일치·행동 불일치·비유한
+    stats·retained 아닌 reason 은 모두 거부한다. **검열된 draw gap 은 허용**한다(원장 회계가
+    맞으면).
+  - **time origin**: valid transition index `0..119` 의 고정 중앙 **59.5**. scale 도 P 통계가
+    아니라 R120 고정 상수(`std(0..119)`)를 쓰고 산출물에 기록한다. **H 통계는 쓰지 않는다.**
+  - 사전등록 문서는 **고정 경로 + 기대 hash** 가 모두 맞아야 한다.
 
 사용:
-  python tools/fit_b_offset.py --stats <training_stats_*.csv> --out b_offset.json
-  # C(또는 fallback) 값과의 중복 판정까지
-  python tools/fit_b_offset.py --stats ... --c-value -0.0212
+  python tools/fit_b_offset.py --stats <training_stats_*.csv> \
+      --ledger <censor_ledger.jsonl> --buffer <buffer.npz> [--verdict <session_verdict.json>] \
+      [--c-value -0.0212] [--out b_offset.json]
 """
 from __future__ import annotations
 
@@ -38,15 +41,24 @@ import numpy as np
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "payload_rl"))
 
+from payload_rl.collection_integrity import (  # noqa: E402
+    OUTCOME_RETAINED, CensorLedger,
+)
 from payload_rl.offline_selection import (  # noqa: E402
-    B_BOX, B_MASS_REF, R120_N, b_minimizer, duplicate_with_b, fit_b_response,
-    time_ordered_split,
+    B_BOX, B_MASS_REF, R120_N, assert_r120_buffer, b_minimizer, duplicate_with_b,
+    fit_b_response, time_ordered_split,
 )
 
 PREREG = os.path.join(ROOT, "results", "payload_rl", "docs",
                       "phase1_r120_prereg_20260825.md")
-# 동결 열: 사전등록 응답모형이 요구하는 것들. 이름이 바뀌면 조용히 다른 걸 적합하게 된다.
-REQUIRED_COLS = ("offset_y", "offset_x", "mass", "d_lat_bias")
+# 사전등록을 고치면 이 상수도 **의도적으로** 갱신해야 한다 = 버전 잠금 (Codex 조건 5).
+PREREG_SHA256 = "03504d3ff66cff5ad0014982cbae2f42fa61f4f10b451eb43240f03524e0d9b9"
+REQUIRED_COLS = ("offset_y", "offset_x", "mass", "d_lat_bias", "trial_uid", "reason")
+# time covariate: 원점·척도를 R120 고정 상수로 둔다 (P 통계로 정하지 않는다).
+TIME_ORIGIN = (R120_N - 1) / 2.0                     # 59.5
+TIME_SCALE = float(np.std(np.arange(R120_N)))        # std(0..119) ≈ 34.641
+# retained 로 인정하지 않는 reason 접두 (폐기·중단 흔적)
+BAD_REASON_PREFIX = ("discard", "abort", "fall", "marker_lost", "low_frames", "emergency")
 
 
 def sha256_file(path: str) -> str:
@@ -57,81 +69,171 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-def load_rows(path: str) -> tuple:
-    """stats CSV 에서 **응답모형에 쓸 수 있는 행**만 시간 순서로 뽑는다.
-
-    사용 가능 = 네 열이 모두 유한. 폐기 trial 은 `d_lat_bias` 가 비어 있으므로 자연히 빠진다.
-    (되돌아보기 방지: 여기서 어떤 필터도 자료를 보고 정하지 않는다 — 열 유효성만 본다.)
-    """
+def load_stats(path: str) -> tuple:
+    """stats CSV 전체를 읽는다. **필터는 열 유효성만** 본다 (자료를 보고 정하지 않는다)."""
     with open(os.path.expanduser(path), newline="") as f:
         rdr = csv.DictReader(f)
         missing = [c for c in REQUIRED_COLS if c not in (rdr.fieldnames or [])]
         if missing:
             sys.exit(f"ERROR: stats CSV 에 필요한 열이 없다: {missing}\n"
                      f"       (있는 열: {rdr.fieldnames})")
-        rows, skipped = [], 0
-        for r in rdr:
-            try:
-                vals = [float(r[c]) for c in REQUIRED_COLS]
-            except (TypeError, ValueError):
-                skipped += 1
-                continue
-            if not all(np.isfinite(vals)):
-                skipped += 1
-                continue
-            rows.append({c: v for c, v in zip(REQUIRED_COLS, vals)} |
-                        {"reason": r.get("reason", ""), "trial_uid": r.get("trial_uid", "")})
-    return rows, skipped
+        rows = list(rdr)
+    by_uid, dup = {}, []
+    for r in rows:
+        try:
+            uid = int(float(r["trial_uid"]))
+        except (TypeError, ValueError):
+            continue
+        if uid in by_uid:
+            dup.append(uid)
+        by_uid[uid] = r
+    return rows, by_uid, sorted(set(dup))
+
+
+def join_or_die(ledger: CensorLedger, by_uid: dict, dup_uids: list,
+                buf_actions: np.ndarray) -> list:
+    """원장 retained 120행을 권위로 stats·buffer 를 1:1 결속한다. 실패면 종료.
+
+    반환: valid index(0..119) 순서의 `{draw_index, trial_uid, action, stats_row}` 목록.
+    """
+    err = ledger.strict_prefix_check(True)
+    if err:
+        sys.exit(f"ERROR: 원장 무결성 실패 — {err}")
+    if ledger.unresolved_pending():
+        sys.exit("ERROR: 미확정 pending 이 남아 있다: "
+                 f"{[a.draw_index for a in ledger.unresolved_pending()]} — 수집이 끝나지 않았다")
+    retained = [a for a in ledger.attempts if a.outcome == OUTCOME_RETAINED]
+    retained.sort(key=lambda a: a.draw_index)
+    if len(retained) != R120_N:
+        sys.exit(f"ERROR: 원장의 retained 행이 {len(retained)} 이다 — 정확히 {R120_N} 이어야 "
+                 "한다 (사전등록 §1). 검열 회계를 먼저 확인할 것")
+    if dup_uids:
+        sys.exit(f"ERROR: stats 에 trial_uid 중복이 있다: {dup_uids[:8]}")
+    uids = [a.trial_uid for a in retained]
+    if any(u is None for u in uids):
+        sys.exit("ERROR: 원장에 trial_uid 가 없는 retained 행이 있다 — 구 원장 형식이면 "
+                 "이 도구로 검증할 수 없다")
+    if len(set(uids)) != len(uids):
+        sys.exit("ERROR: 원장 retained 의 trial_uid 가 중복이다")
+    if buf_actions.shape[0] != R120_N:
+        sys.exit(f"ERROR: buffer 행 수 {buf_actions.shape[0]} != {R120_N}")
+
+    joined = []
+    for i, a in enumerate(retained):
+        row = by_uid.get(a.trial_uid)
+        if row is None:
+            sys.exit(f"ERROR: stats 에 trial_uid={a.trial_uid} (draw {a.draw_index}) 행이 없다")
+        reason = str(row.get("reason", "")).strip().lower()
+        if any(reason.startswith(pfx) for pfx in BAD_REASON_PREFIX):
+            sys.exit(f"ERROR: retained 인데 stats reason 이 폐기 계열이다: uid={a.trial_uid} "
+                     f"reason={reason!r}")
+        try:
+            vals = {c: float(row[c]) for c in ("offset_y", "offset_x", "mass", "d_lat_bias")}
+        except (TypeError, ValueError):
+            sys.exit(f"ERROR: uid={a.trial_uid} stats 수치가 비었다/파싱 불가")
+        if not all(np.isfinite(list(vals.values()))):
+            sys.exit(f"ERROR: uid={a.trial_uid} stats 에 비유한 값이 있다")
+        req = np.asarray(a.requested, dtype=float)
+        got = np.asarray(buf_actions[i], dtype=float)
+        if not np.all(np.abs(req - got) <= 1e-9):
+            sys.exit(f"ERROR: draw {a.draw_index}(uid {a.trial_uid}) 의 원장 행동과 buffer "
+                     f"행동이 다르다: {req.tolist()} vs {got.tolist()} — 순서 또는 자료가 어긋난다")
+        joined.append({"valid_index": i, "draw_index": a.draw_index,
+                       "trial_uid": a.trial_uid, "action": req.tolist(),
+                       "stats": vals})
+    return joined
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--stats", required=True, help="trial 별 stats CSV")
-    ap.add_argument("--out", default="", help="산출 JSON (기본 <stats 옆>/b_offset.json)")
+    ap.add_argument("--ledger", required=True, help="censor_ledger.jsonl (권위)")
+    ap.add_argument("--buffer", required=True, help="수집 buffer npz (행동 대조)")
+    ap.add_argument("--verdict", default="", help="session_verdict.json (있으면 계약 검사)")
+    ap.add_argument("--out", default="")
     ap.add_argument("--c-value", type=float, default=None,
                     help="C(또는 fallback) 의 y 값. 주면 §3.4 중복 판정을 함께 낸다")
-    ap.add_argument("--prereg", default=PREREG)
     args = ap.parse_args()
 
-    rows, skipped = load_rows(args.stats)
-    n = len(rows)
-    print(f"[stats] 사용 가능 {n}행 (건너뜀 {skipped}) — {os.path.basename(args.stats)}")
-    if n != R120_N:
-        sys.exit(f"ERROR: 사용 가능한 행이 {n} 이다 — R120 은 정확히 {R120_N} 행이어야 한다 "
-                 "(사전등록 §1). 폐기·검열 회계를 먼저 확인할 것")
-    sp = time_ordered_split(n)
-    P = [rows[i] for i in sp.P]                      # **P 만** 쓴다. S·H 는 만지지 않는다.
-    y = np.array([r["offset_y"] for r in P])
-    x = np.array([r["offset_x"] for r in P])
-    m = np.array([r["mass"] for r in P])
-    b = np.array([r["d_lat_bias"] for r in P])
-    # centered_trial: P 안에서 0 중심으로. 세션 표류 항이다 (사전등록 §2 주 모형).
-    ct = np.arange(len(P), dtype=float)
-    ct = (ct - ct.mean()) / max(1.0, ct.std())
+    # ── 사전등록 정본: 고정 경로 + 기대 hash ──────────────────────────────
+    if not os.path.exists(PREREG):
+        sys.exit(f"ERROR: 사전등록 정본이 없다: {PREREG}")
+    prereg_sha = sha256_file(PREREG)
+    if PREREG_SHA256 and prereg_sha != PREREG_SHA256:
+        sys.exit(f"ERROR: 사전등록 hash 불일치 — 기대 {PREREG_SHA256[:12]}… / "
+                 f"실제 {prereg_sha[:12]}…. 문서를 고쳤다면 버전 잠금 상수를 함께 갱신할 것")
+
+    # ── 입력 ──────────────────────────────────────────────────────────────
+    with np.load(os.path.expanduser(args.buffer)) as d:
+        buf = {k: d[k] for k in d.files}
+    berr = assert_r120_buffer(buf)
+    if berr:
+        sys.exit(f"ERROR: buffer R120 계약 위반 — {berr}")
+    ledger = CensorLedger.resume_from(os.path.expanduser(args.ledger))
+    rows, by_uid, dup = load_stats(args.stats)
+    joined = join_or_die(ledger, by_uid, dup,
+                         np.asarray(buf["actions"], dtype=float)[:, :3])
+    led_stats = ledger.to_dict(include_attempts=False)
+    print(f"[join] 원장 retained {R120_N}행 ↔ stats ↔ buffer 1:1 확인 "
+          f"(시도 {led_stats['n_attempted']} / 검열 {led_stats['n_censored']})")
+
+    verdict_info = {}
+    if args.verdict:
+        with open(os.path.expanduser(args.verdict)) as f:
+            v = json.load(f)
+        verdict_info = {"path": os.path.realpath(os.path.expanduser(args.verdict)),
+                        "sha256": sha256_file(args.verdict),
+                        "incomplete_for_training": v.get("incomplete_for_training"),
+                        "valid_transitions": v.get("valid_transitions"),
+                        "action_schedule_sha256": (v.get("action_schedule") or {}
+                                                   ).get("actions_sha256")}
+        if v.get("incomplete_for_training"):
+            sys.exit("ERROR: 이 세션은 `incomplete_for_training` 이다 — B 학습에 쓰지 않는다 "
+                     "(사전등록 §1)")
+        if v.get("valid_transitions") not in (None, R120_N):
+            sys.exit(f"ERROR: verdict 의 valid_transitions={v.get('valid_transitions')} "
+                     f"!= {R120_N}")
+
+    # ── P(0–71) 만 적합 ──────────────────────────────────────────────────
+    sp = time_ordered_split(R120_N)
+    P = [joined[i] for i in sp.P]
+    y = np.array([r["stats"]["offset_y"] for r in P])
+    x = np.array([r["stats"]["offset_x"] for r in P])
+    m = np.array([r["stats"]["mass"] for r in P])
+    b = np.array([r["stats"]["d_lat_bias"] for r in P])
+    # time covariate: **세션 중앙(59.5)** 원점, R120 고정 척도. P 통계를 쓰지 않는다.
+    ct = (np.array([r["valid_index"] for r in P], dtype=float) - TIME_ORIGIN) / TIME_SCALE
 
     fit = fit_b_response(y, x, m, ct, b)
     print(f"[적합] P={len(P)}행  rank={fit.rank}  available={fit.available}"
           + (f"  ⛔ {fit.reason}" if not fit.available else ""))
     out = {
-        "prereg": {"path": args.prereg,
-                   "sha256": sha256_file(args.prereg) if os.path.exists(args.prereg) else ""},
+        "prereg": {"path": PREREG, "sha256": prereg_sha,
+                   "expected_sha256": PREREG_SHA256 or None},
         "stats": {"path": os.path.realpath(os.path.expanduser(args.stats)),
                   "sha256": sha256_file(args.stats)},
-        "n_usable_rows": n, "n_skipped_rows": skipped,
+        "ledger": {"path": os.path.realpath(os.path.expanduser(args.ledger)),
+                   "sha256": sha256_file(args.ledger), "summary": led_stats},
+        "buffer": {"path": os.path.realpath(os.path.expanduser(args.buffer)),
+                   "sha256": sha256_file(args.buffer)},
+        "verdict": verdict_info or None,
+        "join": {"n_retained": len(joined),
+                 "draw_index_range": [joined[0]["draw_index"], joined[-1]["draw_index"]],
+                 "p_trial_uids": [r["trial_uid"] for r in P]},
         "split": sp.to_dict(),
         "frozen": {"n_expected": R120_N, "box": list(B_BOX), "mass_ref": B_MASS_REF,
+                   "time_origin_valid_index": TIME_ORIGIN, "time_scale": TIME_SCALE,
                    "model": "signed_bias ~ 1 + y + y^2 + x + (mass-8) + centered_trial",
-                   "fit_rows": "P only (0-71)"},
+                   "fit_rows": "P only (0-71)", "r120_strict_only": True},
         "fit": {"available": fit.available, "rank": fit.rank, "n": fit.n,
-                "reason": fit.reason,
-                "coef": [float(c) for c in fit.coef],
+                "reason": fit.reason, "coef": [float(c) for c in fit.coef],
                 "coef_names": ["const", "y", "y2", "x", "mass-8", "centered_trial"]},
         "created_at": time.time(),
     }
     if not fit.available:
         out["b_value"] = None
-        out["verdict"] = "B 사용 불가 (rank-deficient 또는 비유한) — y=0 으로 대체하지 않는다"
-        print(f"  ⛔ {out['verdict']}")
+        out["verdict_b"] = "B 사용 불가 (rank-deficient 또는 비유한) — y=0 으로 대체하지 않는다"
+        print(f"  ⛔ {out['verdict_b']}")
     else:
         a_, b_, c_ = fit.quadratic_at_ref()
         mn = b_minimizer(a_, b_, c_)
@@ -139,18 +241,18 @@ def main() -> int:
                                    "vertex_not_used": (-b_ / (2 * a_)) if a_ else None}
         out["minimizer"] = mn
         out["b_value"] = mn["y"]
-        out["verdict"] = "ok"
-        print(f"  q(y) = {a_:+.4f}y² {b_:+.5f}y {c_:+.6f}")
+        out["verdict_b"] = "ok"
+        print(f"  q(y) = {a_:+.4f}y² {b_:+.5f}y {c_:+.6f}   (t0=valid index {TIME_ORIGIN})")
         print(f"  후보 {mn['n_candidates']}개 → **B = {mn['y']:+.5f} m** "
               f"(kind={mn['kind']}, |q|={mn['abs_q']:.2e}, tie={mn['tie_size']})"
               + (f"  flags={mn['flags']}" if mn["flags"] else ""))
         if mn["kind"] != "vertex" and a_:
             print(f"     (꼭짓점 −b/2a = {-b_ / (2 * a_):+.5f} — 이것을 쓰지 않는다)")
         if args.c_value is not None:
-            dup = duplicate_with_b(args.c_value, mn["y"])
-            out["duplicate_check"] = dict(dup, c_value=args.c_value)
+            dup2 = duplicate_with_b(args.c_value, mn["y"])
+            out["duplicate_check"] = dict(dup2, c_value=args.c_value)
             print(f"  [중복] C={args.c_value:+.5f} vs B={mn['y']:+.5f} → "
-                  f"거리 {dup['distance_m']:.4f} m → 팔 {dup['arms']}  ({dup['note']})")
+                  f"거리 {dup2['distance_m']:.4f} m → 팔 {dup2['arms']}  ({dup2['note']})")
 
     dest = args.out or os.path.join(os.path.dirname(os.path.abspath(
         os.path.expanduser(args.stats))), "b_offset.json")

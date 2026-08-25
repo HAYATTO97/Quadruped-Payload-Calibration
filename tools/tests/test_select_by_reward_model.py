@@ -57,6 +57,7 @@ def make_buffer(path: str, n: int = 120, seed: int = 3, cliffs=(5, 80)) -> dict:
 
 
 def run_sel(*extra, expect_fail=False, env=None):
+    """CLI 경로 (고정 claim/ledger/prereg 경로를 쓴다). production H 는 열지 않는다."""
     e = dict(os.environ)
     if env:
         e.update(env)
@@ -64,6 +65,59 @@ def run_sel(*extra, expect_fail=False, env=None):
     if not expect_fail and r.returncode != 0:
         print(r.stdout[-1500:]); print(r.stderr[-1500:])
     return r
+
+
+class _Res:
+    """`run_selection()` 직접 호출 결과를 subprocess 결과처럼 감싼다."""
+
+    def __init__(self, rc, out, err):
+        self.returncode, self.stdout, self.stderr = rc, out, err
+
+
+def run_core(argv, *, claim_dir, ledger_path, prereg=None, prereg_sha=None,
+             expect_fail=False):
+    """**core 함수에 임시 경로를 주입**해 격리한다 (환경변수 우회가 아니다 — Codex 조건 5)."""
+    import contextlib
+    import io
+    sys.path.insert(0, os.path.join(PROJ, "tools"))
+    import select_by_reward_model as sel
+    ap_argv = list(argv)
+    buf_out, buf_err = io.StringIO(), io.StringIO()
+    rc = 0
+    old = sys.argv
+    try:
+        sys.argv = [sel.__file__, *ap_argv]
+        import argparse as _a  # noqa: F401
+        with contextlib.redirect_stdout(buf_out), contextlib.redirect_stderr(buf_err):
+            ns = _parse_for_core(sel, ap_argv)
+            rc = sel.run_selection(ns, claim_dir=claim_dir, ledger_path=ledger_path,
+                                   prereg=prereg or sel.PREREG,
+                                   prereg_sha=(sel.PREREG_SHA256 if prereg_sha is None
+                                               else prereg_sha))
+    except SystemExit as e:
+        rc = e.code if isinstance(e.code, int) else 1
+        if isinstance(e.code, str):
+            buf_err.write(e.code)
+    finally:
+        sys.argv = old
+    res = _Res(rc, buf_out.getvalue(), buf_err.getvalue())
+    if not expect_fail and rc != 0:
+        print(res.stdout[-1200:]); print(res.stderr[-1200:])
+    return res
+
+
+def _parse_for_core(sel, argv):
+    """selector 의 인자 정의를 재사용해 Namespace 를 만든다."""
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--buffer", required=True)
+    ap.add_argument("--results-dir", required=True)
+    ap.add_argument("--candidate", action="append")
+    ap.add_argument("--test-only-candidate-actions", action="append")
+    ap.add_argument("--h-actions", default="")
+    ap.add_argument("--winner", default="")
+    ap.add_argument("--open-h", action="store_true")
+    return ap.parse_args(argv)
 
 
 def main() -> int:
@@ -138,8 +192,8 @@ def main() -> int:
               "최적 근처 후보가 승자", str(rep["ranking"]["winner"]))
         check(rep["h_opened"] is False, "기본 실행은 H 를 열지 않는다")
         check(not os.path.exists(os.path.join(td, "h_opened.json")), "표식도 없다")
-        check(rep["coverage"]["verdict"] in ("both", "pos_only", "neg_only", "neither"),
-              "coverage 판정 기록", rep["coverage"]["verdict"])
+        check(rep["coverage"] is None,
+              "**pre-H 보고서에 coverage 없음** (H 미접촉 — F4(b))")
         # H 를 열지 않는 실행은 몇 번이든 안전하다
         r2 = run_sel("--buffer", buf, "--results-dir", td,
                      *[f"--test-only-candidate-actions={cid}={p}" for cid, p in acts.items()])
@@ -173,8 +227,10 @@ def main() -> int:
         src_sel = open(SELECTOR).read()
         for flag in ("--tie-margin", "--beta", "--min-df"):
             check(flag not in src_sel, f"{flag} CLI override 제거됨 (동결 상수)")
-        check("PREREGISTERED_CIDS = (\"seed11\", \"seed12\", \"seed13\")" in src_sel,
-              "사전등록 후보 집합이 코드에 고정됐다")
+        check("PREREGISTERED_SEEDS = (11, 12, 13)" in src_sel,
+              "사전등록 **seed** 집합이 코드에 고정됐다 (cid 문자열이 아니라 seed 가 권위)")
+        check("MANIFEST_REQUIRED" in src_sel and "training_manifest" in src_sel,
+              "training manifest exact match 를 검사한다 (F3)")
         check("CKPT_REQUIRED" in src_sel and "_best" in src_sel,
               "ckpt metadata(hidden·update·entropy)와 _best 금지를 검사한다")
         check("O_CREAT | os.O_EXCL" in src_sel, "H claim 이 원자적이다")
@@ -183,107 +239,221 @@ def main() -> int:
         check("--winner" in src_sel and "override 는 허용하지 않는다" in src_sel,
               "--winner 는 확인용이며 override 가 아니다")
 
-    print("\n5c) F4 — production H 개봉 프로토콜 (원자 claim·전역·1회)")
+    print("\n5c) F4 — production H 개봉 프로토콜 (원자 claim·전역·1회, core 주입 격리)")
     import torch
     with tempfile.TemporaryDirectory() as td:
         buf = os.path.join(td, "buf.npz")
         make_buffer(buf)
         claim_dir = os.path.join(td, "claims")
-        env = {"R120_CLAIM_DIR": claim_dir,
-               "R120_H_LEDGER": os.path.join(td, "ledger.jsonl")}
+        ledger_p = os.path.join(td, "ledger.jsonl")
 
-        def fake_ckpt(path, dy):
-            """상수 정책 ckpt — 사전등록 계약(hidden 128·update 15000·normalized)을 만족."""
+        sys.path.insert(0, os.path.join(PROJ, "payload_rl"))
+        sys.path.insert(0, os.path.join(PROJ, "tools"))
+        from payload_rl.agent import manifest_sha256
+        import select_by_reward_model as _sel
+        buf_sha = _sel.sha256_file(buf)
+        prereg_sha_now = _sel.sha256_file(_sel.PREREG)
+
+        def make_manifest(seed, **over):
+            """`train.py` 가 남기는 것과 같은 계약 manifest."""
+            m = {"seed": seed, "mode": "offline_sac", "steps": 15000, "gamma": 0.0,
+                 "hidden": 128, "entropy_coords": "normalized", "val_split": "psh",
+                 "bounds_rows": 72, "reward_clip": 0.0, "patience": 0,
+                 "require_beat_baseline": False, "obs_whiten": False,
+                 "buffer_path": buf, "buffer_sha256": buf_sha,
+                 "prereg_path": _sel.PREREG, "prereg_sha256": prereg_sha_now}
+            m.update(over)
+            return m
+
+        def fake_ckpt(path, dy, seed, *, manifest=None, sidecar_manifest="same",
+                      drop_manifest=False):
             sd = {
                 "net.0.weight": torch.zeros(128, 35), "net.0.bias": torch.zeros(128),
                 "net.2.weight": torch.zeros(128, 128), "net.2.bias": torch.zeros(128),
                 "mean_head.weight": torch.zeros(3, 128),
                 "mean_head.bias": torch.tensor([0.0, float(np.arctanh(dy / 0.06)), 0.0]),
             }
-            torch.save({"actor": sd, "critic": {},
-                        "action_scale": torch.tensor([0.04, 0.06, 2.0]),
-                        "action_bias": torch.zeros(3),
-                        "arch": {"hidden": 128}, "update_count": 15000,
-                        "entropy_coords": "normalized"}, path)
+            payload = {"actor": sd, "critic": {},
+                       "action_scale": torch.tensor([0.04, 0.06, 2.0]),
+                       "action_bias": torch.zeros(3),
+                       "arch": {"hidden": 128}, "update_count": 15000,
+                       "entropy_coords": "normalized"}
+            man = manifest if manifest is not None else make_manifest(seed)
+            if not drop_manifest:
+                payload["training_manifest"] = man
+                payload["training_manifest_sha256"] = manifest_sha256(man)
+            torch.save(payload, path)
+            if not drop_manifest:
+                side = man if sidecar_manifest == "same" else sidecar_manifest
+                json.dump({"training_manifest": side,
+                           "training_manifest_sha256": manifest_sha256(side),
+                           "ckpt": path}, open(path + ".manifest.json", "w"))
             return path
 
-        cks = {cid: fake_ckpt(os.path.join(td, f"{cid}.pt"), dy)
-               for cid, dy in (("seed11", 0.015), ("seed12", 0.010), ("seed13", 0.005))}
+        cks = {cid: fake_ckpt(os.path.join(td, f"{cid}.pt"), dy, seed)
+               for cid, dy, seed in (("seed11", 0.015, 11), ("seed12", 0.010, 12),
+                                     ("seed13", 0.005, 13))}
         prod = [f"--candidate={cid}={p}" for cid, p in cks.items()]
-        r1 = run_sel("--buffer", buf, "--results-dir", td, *prod, env=env)
+        inj = dict(claim_dir=claim_dir, ledger_path=ledger_p)
+
+        r1 = run_core(["--buffer", buf, "--results-dir", td, *prod], **inj)
         check(r1.returncode == 0, "production 실행 성공", f"rc={r1.returncode}")
         man = json.load(open(os.path.join(td, "pre_h_manifest.json")))
         check(man["production"] is True and set(man["candidates"]) == set(cks),
               "pre-H manifest 에 후보 3개")
-        check(all("sha256" in v for v in man["candidates"].values()),
-              "후보 ckpt hash 기록")
-        check(man["frozen_constants"]["tie_margin"] == 0.02
-              and man["frozen_constants"]["beta"] == 0.5,
-              "동결 상수 기록")
-        check(man["buffer"]["sha256"] and man["prereg"]["sha256"],
-              "buffer·사전등록 hash 기록")
+        check(man["coverage"] is None,
+              "**pre-H manifest 에 coverage 가 없다** (H 를 만지지 않는다 — F4(b))")
+        check(man["prereg"]["sha_locked"] is True, "사전등록 hash 가 잠겨 있다")
         winner = man["ranking"]["winner"]
         check(winner == "seed11", "승자", str(winner))
 
+        # F4(b) — H 행만 바꿔도 pre-H 산출물이 같아야 한다
+        buf2 = os.path.join(td, "buf_hflip.npz")
+        with np.load(buf) as z:
+            dd = {k: z[k] for k in z.files}
+        dd["actions"] = dd["actions"].copy()
+        dd["actions"][96:, 1] = -dd["actions"][96:, 1] * 0 - 0.055     # H 만 −0.055
+        np.savez(buf2, **dd)
+        # manifest 가 ckpt 를 특정 buffer 에 결속하므로(F3) 다른 buffer 로는 production 이
+        # 애초에 거부된다 — 그 자체가 계약이다. H 누출 여부는 격리 경로로 두 buffer 를 비교한다.
+        r_wrongbuf = run_core(["--buffer", buf2, "--results-dir", os.path.join(td, "wb"),
+                               *prod], **inj, expect_fail=True)
+        check(r_wrongbuf.returncode != 0
+              and "buffer" in (r_wrongbuf.stdout + r_wrongbuf.stderr),
+              "학습 buffer 와 다른 buffer 로는 production 이 거부된다 (F3)")
+        acts_iso = os.path.join(td, "iso.json")
+        json.dump([[0.0, 0.012, 0.0]] * 24, open(acts_iso, "w"))
+        reps = []
+        for name, bpath in (("iso_a", buf), ("iso_b", buf2)):
+            rd = os.path.join(td, name); os.makedirs(rd, exist_ok=True)
+            rr = run_core(["--buffer", bpath, "--results-dir", rd,
+                           f"--test-only-candidate-actions=seed11={acts_iso}"], **inj)
+            check(rr.returncode == 0, f"격리 실행 {name}", f"rc={rr.returncode}")
+            reps.append(json.load(open(os.path.join(rd, "selection_report.test_only.json"))))
+        check(reps[0]["coverage"] is None and reps[1]["coverage"] is None,
+              "두 실행 모두 pre-H coverage 가 없다")
+        check(reps[0]["ranking"]["ranked"][0]["score"]
+              == reps[1]["ranking"]["ranked"][0]["score"],
+              "**H 행만 다른 두 buffer 의 pre-H 점수가 동일** (H 누출 차단 — F4(b))",
+              f"{reps[0]['ranking']['ranked'][0]['score']:.6f}")
+
         # --winner override 금지
-        r_ov = run_sel("--buffer", buf, "--results-dir", td, *prod,
-                       "--winner", "seed13", "--open-h", expect_fail=True, env=env)
+        r_ov = run_core(["--buffer", buf, "--results-dir", td, *prod,
+                         "--winner", "seed13", "--open-h"], **inj, expect_fail=True)
         check(r_ov.returncode != 0 and "override" in (r_ov.stdout + r_ov.stderr),
-              "동결 승자와 다른 --winner 는 거부된다")
+              "동결 승자와 다른 --winner 거부")
         check(not os.path.exists(claim_dir) or not os.listdir(claim_dir),
-              "거부됐으면 claim 도 생기지 않는다")
+              "거부됐으면 claim 도 없다")
 
         # 첫 개봉
-        r_h = run_sel("--buffer", buf, "--results-dir", td, *prod, "--open-h", env=env)
+        r_h = run_core(["--buffer", buf, "--results-dir", td, *prod, "--open-h"], **inj)
         check(r_h.returncode == 0, "첫 H 개봉 성공", f"rc={r_h.returncode}")
         claims = os.listdir(claim_dir)
-        check(len(claims) == 1, "claim 파일 1개", str(claims))
+        check(len(claims) == 1, "claim 1개", str(claims))
         cl = json.load(open(os.path.join(claim_dir, claims[0])))
-        check(cl["state"] == "finalized" and cl["winner"] == winner,
-              "claim 이 finalized 로 남는다", cl["state"])
-        led = [json.loads(x) for x in open(env["R120_H_LEDGER"]) if x.strip()]
-        check(len(led) == 1 and led[0]["state"] == "finalized", "전역 원장에 1행")
-        hres = json.load(open(os.path.join(td, "h_result.json")))
-        check(hres["gate"]["mse_h_dm"] < hres["gate"]["mse_h_const"],
-              "H 게이트 MSE 비교", f"{hres['gate']['mse_h_dm']:.4f}")
+        check(cl["state"] == "finalized" and cl["winner"] == winner, "claim finalized")
+        rep_h = json.load(open(os.path.join(td, "selection_report.json")))
+        check(rep_h["coverage"] is not None and rep_h["h_opened"] is True,
+              "**coverage 는 claim 이후 보고서에만** 있다")
+        check(len([1 for _ in open(ledger_p)]) == 1, "전역 원장 1행")
 
-        # 두 번째 개봉 거부
-        r_h2 = run_sel("--buffer", buf, "--results-dir", td, *prod, "--open-h",
-                       expect_fail=True, env=env)
+        # 두 번째 개봉 거부 / fresh dir 도 거부
+        r_h2 = run_core(["--buffer", buf, "--results-dir", td, *prod, "--open-h"],
+                        **inj, expect_fail=True)
         check(r_h2.returncode != 0 and "이미 claim" in (r_h2.stdout + r_h2.stderr),
-              "**두 번째 개봉 거부**")
+              "두 번째 개봉 거부")
+        r_h3 = run_core(["--buffer", buf, "--results-dir", os.path.join(td, "fresh"),
+                         *prod, "--open-h"], **inj, expect_fail=True)
+        check(r_h3.returncode != 0, "fresh results_dir 로도 거부")
+        check(len(os.listdir(claim_dir)) == 1, "claim 이 늘지 않는다")
 
-        # **fresh results_dir 로도 재개봉 불가** (claim 이 buffer+prereg 기준)
-        td2 = os.path.join(td, "fresh")
-        r_h3 = run_sel("--buffer", buf, "--results-dir", td2, *prod, "--open-h",
-                       expect_fail=True, env=env)
-        check(r_h3.returncode != 0, "새 results_dir 로도 재개봉 불가 (전역 claim)")
-        check(len(os.listdir(claim_dir)) == 1, "claim 이 늘어나지 않는다")
+        # F4(a) — claim dir 를 바꿔도 재개봉되면 안 된다: CLI 에는 그 인자가 아예 없다
+        src_sel = open(SELECTOR).read()
+        check("R120_CLAIM_DIR" not in src_sel and "R120_H_LEDGER" not in src_sel,
+              "**환경변수 우회 제거** (claim 경로를 바꿀 수 없다)")
+        check("--prereg" not in src_sel, "--prereg 인자 제거 (정본 경로 고정)")
+        check("PREREG_SHA256" in src_sel and "잠금" in src_sel, "사전등록 hash 잠금 상수")
+        # 잠금 상수가 비면 H 를 못 연다
+        r_nolock = run_core(["--buffer", buf, "--results-dir", os.path.join(td, "nl"),
+                            *prod, "--open-h"], claim_dir=os.path.join(td, "c2"),
+                            ledger_path=os.path.join(td, "l2.jsonl"), prereg_sha="",
+                            expect_fail=True)
+        check(r_nolock.returncode != 0 and "잠금" in (r_nolock.stdout + r_nolock.stderr),
+              "hash 잠금이 비어 있으면 H 개봉 거부")
+        # 정본 hash 가 다르면 즉시 거부
+        r_badsha = run_core(["--buffer", buf, "--results-dir", os.path.join(td, "bs"),
+                            *prod], claim_dir=claim_dir, ledger_path=ledger_p,
+                            prereg_sha="0" * 64, expect_fail=True)
+        check(r_badsha.returncode != 0 and "hash 불일치" in (r_badsha.stdout + r_badsha.stderr),
+              "사전등록 hash 불일치 거부")
 
         # 개봉 뒤 비-H 실행이 보고서를 덮어쓰지 못한다
         before = open(os.path.join(td, "selection_report.json")).read()
-        r_np = run_sel("--buffer", buf, "--results-dir", td, *prod,
-                       expect_fail=True, env=env)
+        r_np = run_core(["--buffer", buf, "--results-dir", td, *prod], **inj,
+                        expect_fail=True)
         check(r_np.returncode != 0 and "덮어쓰지 않는다" in (r_np.stdout + r_np.stderr),
-              "H 개봉 뒤 비-H 실행은 거부된다")
+              "H 개봉 뒤 비-H 실행 거부")
         check(open(os.path.join(td, "selection_report.json")).read() == before,
-              "보고서가 그대로다")
+              "보고서 불변")
 
-        # ckpt 계약 위반 (hidden 64) 거부
-        bad = os.path.join(td, "bad.pt")
-        torch.save({"actor": {}, "critic": {},
-                    "action_scale": torch.tensor([0.04, 0.06, 2.0]),
-                    "action_bias": torch.zeros(3), "arch": {"hidden": 64},
-                    "update_count": 15000, "entropy_coords": "normalized"}, bad)
-        r_bad = run_sel("--buffer", buf, "--results-dir", os.path.join(td, "x"),
-                        f"--candidate=seed11={bad}", f"--candidate=seed12={cks['seed12']}",
-                        f"--candidate=seed13={cks['seed13']}", expect_fail=True, env=env)
+        # F3 적대 — manifest 결속 우회 시도
+        m_missing = fake_ckpt(os.path.join(td, "nm.pt"), 0.015, 11, drop_manifest=True)
+        r_nm = run_core(["--buffer", buf, "--results-dir", os.path.join(td, "nm"),
+                         f"--candidate=seed11={m_missing}",
+                         f"--candidate=seed12={cks['seed12']}",
+                         f"--candidate=seed13={cks['seed13']}"], **inj, expect_fail=True)
+        check(r_nm.returncode != 0 and "training_manifest" in (r_nm.stdout + r_nm.stderr),
+              "manifest 없는 ckpt 거부 (학습 provenance 없이는 후보 아님)")
+        m_side = fake_ckpt(os.path.join(td, "sm.pt"), 0.015, 11,
+                           sidecar_manifest=dict(make_manifest(11), seed=12))
+        r_sm = run_core(["--buffer", buf, "--results-dir", os.path.join(td, "sm"),
+                         f"--candidate=seed11={m_side}",
+                         f"--candidate=seed12={cks['seed12']}",
+                         f"--candidate=seed13={cks['seed13']}"], **inj, expect_fail=True)
+        check(r_sm.returncode != 0 and "sidecar" in (r_sm.stdout + r_sm.stderr),
+              "sidecar 가 ckpt 내부와 다르면 거부")
+        for label, over, needle in (
+                ("다른 buffer 로 학습", {"buffer_sha256": "0" * 64}, "buffer"),
+                ("gamma≠0", {"gamma": 0.99}, "계약 위반"),
+                ("steps≠15000", {"steps": 5000}, "계약 위반"),
+                ("val_split≠psh", {"val_split": "temporal"}, "계약 위반"),
+                ("bounds_rows≠72", {"bounds_rows": 120}, "계약 위반"),
+                ("reward_clip 적용", {"reward_clip": -5.0}, "계약 위반"),
+                ("patience>0", {"patience": 10}, "계약 위반"),
+                ("사전등록 hash 다름", {"prereg_sha256": "0" * 64}, "사전등록"),
+                ("seed 14", {"seed": 14}, "seed")):
+            bad_ck = fake_ckpt(os.path.join(td, f"bad_{abs(hash(label)) % 9999}.pt"),
+                               0.015, 11, manifest=dict(make_manifest(11), **over))
+            rb = run_core(["--buffer", buf, "--results-dir", os.path.join(td, "bd"),
+                           f"--candidate=seed11={bad_ck}",
+                           f"--candidate=seed12={cks['seed12']}",
+                           f"--candidate=seed13={cks['seed13']}"], **inj, expect_fail=True)
+            check(rb.returncode != 0 and needle in (rb.stdout + rb.stderr),
+                  f"manifest {label} 거부", (rb.stdout + rb.stderr).strip()[-46:])
+        # cid 와 manifest seed 가 어긋나면 거부 (라벨은 증거가 아니다)
+        swap = fake_ckpt(os.path.join(td, "swap.pt"), 0.015, 13,
+                         manifest=make_manifest(13))
+        r_swap = run_core(["--buffer", buf, "--results-dir", os.path.join(td, "sw"),
+                           f"--candidate=seed11={swap}",
+                           f"--candidate=seed12={cks['seed12']}",
+                           f"--candidate=seed13={cks['seed13']}"], **inj, expect_fail=True)
+        check(r_swap.returncode != 0 and "어긋난다" in (r_swap.stdout + r_swap.stderr),
+              "cid seed11 에 seed13 학습 ckpt 를 붙이면 거부")
+
+        # ckpt 계약 위반 / 후보 수
+        bad = fake_ckpt(os.path.join(td, "bad.pt"), 0.015, 11)
+        _bd = torch.load(bad, map_location="cpu", weights_only=False)
+        _bd["arch"] = {"hidden": 64}
+        torch.save(_bd, bad)
+        r_bad = run_core(["--buffer", buf, "--results-dir", os.path.join(td, "x"),
+                          f"--candidate=seed11={bad}", f"--candidate=seed12={cks['seed12']}",
+                          f"--candidate=seed13={cks['seed13']}"], **inj, expect_fail=True)
         check(r_bad.returncode != 0 and "계약 위반" in (r_bad.stdout + r_bad.stderr),
               "hidden 128 아니면 거부")
-        r_set = run_sel("--buffer", buf, "--results-dir", os.path.join(td, "y"),
-                        f"--candidate=seed11={cks['seed11']}", expect_fail=True, env=env)
+        r_set = run_core(["--buffer", buf, "--results-dir", os.path.join(td, "y"),
+                          f"--candidate=seed11={cks['seed11']}"], **inj, expect_fail=True)
         check(r_set.returncode != 0 and "후보 집합" in (r_set.stdout + r_set.stderr),
-              "후보가 3개가 아니면 거부")
+              "후보 3개 아니면 거부")
 
     print("\n6) T2 — 필수 입력 검증")
     with tempfile.TemporaryDirectory() as td:

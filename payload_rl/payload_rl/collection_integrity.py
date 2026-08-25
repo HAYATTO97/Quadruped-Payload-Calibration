@@ -107,6 +107,7 @@ class Attempt:
     phase: str
     draw_index: int
     trial_idx: int
+    trial_uid: Optional[int]
     condition: Optional[str]
     requested: Tuple[float, ...]
     commanded: Optional[Tuple[float, ...]]
@@ -120,6 +121,10 @@ class Attempt:
             "phase": self.phase,
             "draw_index": self.draw_index,
             "trial_idx": self.trial_idx,
+            # `trial_uid` 는 stats/marker_frames/step_transitions 세 로그의 조인 키다.
+            # 이것이 없으면 T6 이 원장·stats·buffer 를 1:1 로 묶을 수 없다
+            # (Codex `20260825_202325` 조건 2).
+            "trial_uid": self.trial_uid,
             "condition": self.condition,
             "requested": list(self.requested),
             "commanded": None if self.commanded is None else list(self.commanded),
@@ -168,8 +173,10 @@ class CensorLedger:
             mism = tuple(AxisMismatch(m["axis"], m["requested"], m["commanded"])
                          for m in d.get("mismatch", []))
             phase = d.get("phase", PHASE_FINAL)        # 구 파일은 final 로 본다
+            uid = d.get("trial_uid")
             a = Attempt(
-                phase, int(d["draw_index"]), int(d["trial_idx"]), d.get("condition"),
+                phase, int(d["draw_index"]), int(d["trial_idx"]),
+                None if uid is None else int(uid), d.get("condition"),
                 tuple(float(v) for v in d["requested"]),
                 None if d.get("commanded") is None else tuple(float(v) for v in d["commanded"]),
                 d.get("apply_ok"), d["outcome"], d.get("note", ""), mism)
@@ -219,7 +226,8 @@ class CensorLedger:
 
     # ── 기록 ──
     def record_pending(self, draw_index: int, trial_idx: int,
-                       condition: Optional[str], requested: Sequence[float]) -> Attempt:
+                       condition: Optional[str], requested: Sequence[float],
+                       trial_uid: Optional[int] = None) -> Attempt:
         """행동을 **적용하기 전에** 시도 의사를 durable 하게 남긴다 (F1).
 
         이 행이 있고 final 이 없으면 "적용됐을 수도 있는데 결말을 모르는 draw" 다.
@@ -239,7 +247,8 @@ class CensorLedger:
             # (Codex `20260825_184317` F4). 다음 기대값과 정확히 같아야 한다.
             raise ValueError(
                 f"pending draw_index 가 다음 기대값과 다르다: {draw_index} != {want}")
-        a = Attempt(PHASE_PENDING, int(draw_index), int(trial_idx), condition, req,
+        a = Attempt(PHASE_PENDING, int(draw_index), int(trial_idx),
+                    None if trial_uid is None else int(trial_uid), condition, req,
                     None, None, PHASE_PENDING, "", ())
         self.pending[int(draw_index)] = a
         if self.jsonl_path:
@@ -292,7 +301,8 @@ class CensorLedger:
     def record(self, draw_index: int, trial_idx: int, condition: Optional[str],
                requested: Sequence[float], outcome: str,
                commanded: Optional[Sequence[float]] = None,
-               apply_ok: Optional[bool] = None, note: str = "") -> Attempt:
+               apply_ok: Optional[bool] = None, note: str = "",
+               trial_uid: Optional[int] = None) -> Attempt:
         if outcome != OUTCOME_RETAINED and outcome not in CENSOR_REASONS:
             raise ValueError(
                 f"미등록 검열 사유: '{outcome}'. 닫힌 집합에 추가하고 사전등록을 갱신할 것 "
@@ -321,7 +331,8 @@ class CensorLedger:
                 raise ValueError(
                     "retained 인데 요청값과 명령값이 다르다 — R120 에서 clip 은 계약 위반이다: "
                     + ", ".join(f"{m.axis} {m.requested}→{m.commanded}" for m in mism))
-        a = Attempt(PHASE_FINAL, int(draw_index), int(trial_idx), condition, req, cmd,
+        a = Attempt(PHASE_FINAL, int(draw_index), int(trial_idx),
+                    None if trial_uid is None else int(trial_uid), condition, req, cmd,
                     None if apply_ok is None else bool(apply_ok), outcome, note, mism)
         self.attempts.append(a)
         self.pending.pop(int(draw_index), None)

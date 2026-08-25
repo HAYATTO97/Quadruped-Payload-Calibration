@@ -1961,7 +1961,8 @@ class SACCalibratorNode(Node):
             self._censor_ledger.record_pending(
                 int(draw_index), int(trial_idx), condition,
                 [float(v) for v in (requested if requested is not None
-                                    else self._prev_action)])
+                                    else self._prev_action)],
+                trial_uid=int(self._trial_uid))
             return True
         except Exception as e:
             self._collection_fatal = f"pending 기록 실패: {e}"
@@ -1994,7 +1995,7 @@ class SACCalibratorNode(Node):
                 requested=[float(v) for v in self._prev_action],
                 outcome=outcome,
                 commanded=None if commanded is None else [float(v) for v in commanded],
-                apply_ok=apply_ok, note=note)
+                apply_ok=apply_ok, note=note, trial_uid=int(self._trial_uid))
         except Exception as e:
             # **fail-closed** — 이전 판은 로그만 남기고 draw 를 소비하며 계속 갔다. 그러면
             # 보존 transition 이 원장 없이 buffer 에 남는다(디스크 풀·계약 위반·중복 index).

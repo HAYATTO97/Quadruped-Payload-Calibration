@@ -73,6 +73,8 @@ class FakeNode:
         self._censor_ledger = None
         self._attempt_open = False
         self._prev_action = None
+        self._collection_fatal = ""
+        self._trial_uid = 0        # 원장 join 키 (2026-08-25 추가)
 
     def _p(self, k):
         return self._params[k]

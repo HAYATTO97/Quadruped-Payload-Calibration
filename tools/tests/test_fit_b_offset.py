@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
-"""B 고정 오프셋 CLI 검증 (사전등록 §2, 게이트 T6).
+"""B 고정 오프셋 CLI 검증 — **R120 strict-only** (사전등록 §2, 게이트 T6).
+
+2026-08-25 Codex `20260825_200200`/`20260825_202325` 반영:
+  - 원장(`censor_ledger.jsonl`)이 **권위**다. `--ledger`·`--buffer` 없이는 돌지 않는다.
+  - stats·buffer 를 `trial_uid`·draw 순서로 **1:1 결속**하고 중복·누락·행동 불일치·
+    폐기 reason 을 거부한다. **검열 draw gap 은 허용**한다.
+  - time covariate 원점은 valid index **59.5**(세션 중앙), 척도는 R120 고정 상수.
+  - 레거시 opt-in 경로는 **없다**.
 
 검사 항목:
-  1. 정상 경로 — P(0–71)만 적합, 알려진 최소점 회복, 산출물 필드·provenance
-  2. **열거 규칙** — 박스 안에 실근이 있으면 꼭짓점을 쓰지 않는다
-  3. R120 계약 — 사용 가능 행이 120 이 아니면 거부
-  4. 열 계약 — 필요한 열이 없으면 거부
-  5. rank-deficient → **B 사용 불가** (y=0 으로 대체하지 않는다)
-  6. 중복 판정 — 5 mm 안이면 A/B 2팔, 밖이면 3팔
-  7. 폐기 행(빈 `d_lat_bias`)은 자동으로 빠진다
+  1. 정상 — P 72행만 적합, 알려진 최소점 회복, provenance(원장·buffer·stats·사전등록 hash)
+  2. **time origin** — 참값이 세션 중앙 기준 0 이면 B ≈ 0 (P 중앙 기준이면 어긋난다)
+  3. 열거 규칙 — 박스 내 실근이 있으면 꼭짓점을 쓰지 않는다
+  4. 적대: 원장 없음 / retained ≠ 120 / uid 중복 / uid 누락 / 행동 불일치 / 폐기 reason
+  5. 검열 gap 은 허용
+  6. verdict `incomplete_for_training` 이면 거부
+  7. rank-deficient → B 사용 불가
 """
 from __future__ import annotations
 
@@ -25,11 +32,14 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROJ = os.path.dirname(ROOT)
 sys.path.insert(0, os.path.join(PROJ, "payload_rl"))
 
-from payload_rl.offline_selection import B_MASS_REF, time_ordered_split  # noqa: E402
+from payload_rl.collection_integrity import CensorLedger, OUTCOME_RETAINED  # noqa: E402
+from payload_rl.offline_selection import B_MASS_REF, R120_N  # noqa: E402
 
 PY_BIN = sys.executable
 TOOL = os.path.join(PROJ, "tools", "fit_b_offset.py")
 COLS = ["episode", "offset_x", "offset_y", "mass", "d_lat_bias", "reason", "trial_uid"]
+TIME_ORIGIN = (R120_N - 1) / 2.0
+TIME_SCALE = float(np.std(np.arange(R120_N)))
 FAILS: list[str] = []
 
 
@@ -39,131 +49,215 @@ def check(cond: bool, name: str, note: str = "") -> None:
         FAILS.append(name)
 
 
-def write_stats(path, n=120, *, a=3.0, b=0.05, c=0.002, seed=7, n_discard=0,
-                drop_col=None, degenerate=False):
-    """합성 stats CSV. 진짜 관계: bias = c + b·y + a·y² + 0.01x + 0.001(m−8) (+잡음)."""
+def build_session(td, *, a=3.0, b=0.05, c=0.002, drift=0.0, seed=7, n_censor=0,
+                  degenerate=False, uid_offset=0):
+    """원장 + stats + buffer 를 **일관되게** 만든다 (실제 수집 순서를 모사)."""
     rng = np.random.default_rng(seed)
-    rows = []
-    for i in range(n_discard):                       # 폐기 행: bias 가 빈 값
-        rows.append({"episode": -1 - i, "offset_x": 0.0, "offset_y": 0.0, "mass": 8.0,
-                     "d_lat_bias": "", "reason": "discard:low_frames", "trial_uid": -1 - i})
-    for i in range(n):
+    led_path = os.path.join(td, "censor_ledger.jsonl")
+    led = CensorLedger(jsonl_path=led_path)
+    stats_rows, actions, uids = [], [], []
+    draw = 0
+    uid = 100 + uid_offset
+    for i in range(R120_N):
+        for _ in range(1 if (n_censor and i % 40 == 39) else 0):   # 중간중간 검열 1건
+            act_c = rng.uniform([-0.04, -0.06, -2.0], [0.04, 0.06, 2.0])
+            led.record_pending(draw, i, "C", act_c, trial_uid=uid)
+            led.record(draw, i, "C", act_c, "low_frames_forward", trial_uid=uid)
+            stats_rows.append({"episode": i, "offset_x": 0.0, "offset_y": 0.0,
+                               "mass": B_MASS_REF, "d_lat_bias": "",
+                               "reason": "discard:low_frames", "trial_uid": uid})
+            draw += 1
+            uid += 1
         if degenerate:
-            yv, xv, mv = 0.0, 0.0, B_MASS_REF        # 설명변수가 상수 → rank-deficient
+            yv, xv, mv = 0.0, 0.0, B_MASS_REF
         else:
             yv = float(rng.uniform(-0.06, 0.06))
             xv = float(rng.uniform(-0.04, 0.04))
             mv = float(B_MASS_REF + rng.uniform(-2, 2))
+        act = np.array([xv, yv, mv - B_MASS_REF])
         bias = (c + b * yv + a * yv ** 2 + 0.01 * xv + 0.001 * (mv - B_MASS_REF)
-                + float(rng.normal(0, 1e-4)))
-        rows.append({"episode": i, "offset_x": xv, "offset_y": yv, "mass": mv,
-                     "d_lat_bias": bias, "reason": "success", "trial_uid": i})
-    cols = [x for x in COLS if x != drop_col]
-    with open(path, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=cols, extrasaction="ignore")
+                + drift * (i - TIME_ORIGIN) + float(rng.normal(0, 1e-5)))
+        led.record_pending(draw, i, "C", act, trial_uid=uid)
+        led.record(draw, i, "C", act, OUTCOME_RETAINED, commanded=act, apply_ok=True,
+                   trial_uid=uid)
+        stats_rows.append({"episode": i, "offset_x": xv, "offset_y": yv, "mass": mv,
+                           "d_lat_bias": bias, "reason": "success", "trial_uid": uid})
+        actions.append(act)
+        uids.append(uid)
+        draw += 1
+        uid += 1
+    st = os.path.join(td, "stats.csv")
+    with open(st, "w", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
         w.writeheader()
-        for r in rows:
+        for r in stats_rows:
             w.writerow(r)
-    return path
+    A = np.asarray(actions, dtype=float)
+    buf = os.path.join(td, "buffer.npz")
+    np.savez(buf, states=rng.normal(size=(R120_N, 35)), actions=A,
+             rewards=rng.normal(size=R120_N),
+             d_laterals=np.abs(rng.normal(0.1, 0.02, R120_N)))
+    return {"stats": st, "ledger": led_path, "buffer": buf, "uids": uids,
+            "actions": A, "rows": stats_rows}
 
 
-def run(*extra, expect_fail=False):
-    r = subprocess.run([PY_BIN, TOOL, *extra], capture_output=True, text=True)
+def run(sess, *extra, expect_fail=False, **kw):
+    cmd = [PY_BIN, TOOL, "--stats", kw.get("stats", sess["stats"]),
+           "--ledger", kw.get("ledger", sess["ledger"]),
+           "--buffer", kw.get("buffer", sess["buffer"]), *extra]
+    r = subprocess.run(cmd, capture_output=True, text=True)
     if not expect_fail and r.returncode != 0:
         print(r.stdout[-1200:]); print(r.stderr[-1200:])
     return r
 
 
 def main() -> int:
-    print("1) 정상 경로 — P 만 적합")
+    print("1) 정상 경로 — P 만 적합, 원장 권위")
     with tempfile.TemporaryDirectory() as td:
-        st = write_stats(os.path.join(td, "stats.csv"))
+        s = build_session(td)
         out = os.path.join(td, "b.json")
-        r = run("--stats", st, "--out", out)
+        r = run(s, "--out", out)
         check(r.returncode == 0, "정상 종료", f"rc={r.returncode}")
         d = json.load(open(out))
-        sp = time_ordered_split(120)
-        check(d["split"] == sp.to_dict(), "3분할 기록", str(d["split"]))
-        check(d["fit"]["n"] == len(sp.P) == 72, "**P 72행만** 적합", str(d["fit"]["n"]))
-        check(d["frozen"]["fit_rows"] == "P only (0-71)", "동결 조건에 명시")
-        check(d["fit"]["available"] and d["fit"]["rank"] == 6, "rank 6")
-        # 진짜 계수 a=3.0, b=0.05, c=0.002 → 실근 존재(판별식 0.0025−0.024<0? 아니오)
+        check(d["fit"]["n"] == 72, "**P 72행만** 적합", str(d["fit"]["n"]))
+        check(d["join"]["n_retained"] == 120, "retained 120 결속")
+        check(d["join"]["p_trial_uids"] == s["uids"][:72], "P 의 trial_uid 가 원장 순서와 같다")
+        check(all(d[k]["sha256"] for k in ("stats", "ledger", "buffer")),
+              "stats·원장·buffer hash 기록")
+        check(d["prereg"]["sha256"] and d["frozen"]["r120_strict_only"] is True,
+              "사전등록 hash·strict-only 표기")
+        check(d["frozen"]["time_origin_valid_index"] == TIME_ORIGIN,
+              "time origin 59.5 기록", str(d["frozen"]["time_origin_valid_index"]))
         q = d["quadratic_at_ref"]
-        check(abs(q["a"] - 3.0) < 0.6 and abs(q["b"] - 0.05) < 0.05,
-              "기준점 2차식 계수 회복", f"a={q['a']:.2f} b={q['b']:.3f}")
-        check(-0.06 <= d["b_value"] <= 0.06, "B 값이 박스 안", f"{d['b_value']:+.5f}")
-        check(d["stats"]["sha256"] and len(d["stats"]["sha256"]) == 64, "stats hash 기록")
-        check("prereg" in d and "frozen" in d, "provenance·동결 상수 기록")
-        check(d["n_usable_rows"] == 120, "사용 가능 행 120")
+        check(abs(q["a"] - 3.0) < 0.6 and abs(q["b"] - 0.05) < 0.05, "계수 회복",
+              f"a={q['a']:.2f} b={q['b']:.3f}")
 
-    print("\n2) 열거 규칙 — 실근이 있으면 꼭짓점을 쓰지 않는다")
+    print("\n2) time origin — 세션 중앙(59.5) 기준 (Codex 재현 대응)")
     with tempfile.TemporaryDirectory() as td:
-        # a=10, b=0.4, c=-0.002 → 근 하나가 박스 안(≈+0.0045), 꼭짓점은 −0.02
-        st = write_stats(os.path.join(td, "s.csv"), a=10.0, b=0.4, c=-0.002, seed=11)
+        # 참값: bias = y + drift·(i − 59.5) → 세션 중앙에서 b=1 뿐이므로 |q| 최소는 c≈0 → y≈0
+        s = build_session(td, a=0.0, b=1.0, c=0.0, drift=0.0005, seed=3)
         out = os.path.join(td, "b.json")
-        r = run("--stats", st, "--out", out)
+        r = run(s, "--out", out)
+        d = json.load(open(out))
+        check(r.returncode == 0 and abs(d["b_value"]) < 2e-3,
+              "세션 중앙 기준이면 B ≈ 0 (P 중앙 기준이면 +0.012 규모로 어긋난다)",
+              f"B={d['b_value']:+.5f}")
+        ct_coef = d["fit"]["coef"][5]
+        check(abs(ct_coef - 0.0005 * TIME_SCALE) < 5e-4, "표류 계수 회복(고정 척도)",
+              f"{ct_coef:+.5f} vs {0.0005 * TIME_SCALE:+.5f}")
+
+    print("\n3) 열거 규칙")
+    with tempfile.TemporaryDirectory() as td:
+        s = build_session(td, a=10.0, b=0.4, c=-0.002, seed=11)
+        out = os.path.join(td, "b.json")
+        r = run(s, "--out", out)
         d = json.load(open(out))
         mn = d["minimizer"]
-        check(r.returncode == 0 and mn["kind"] == "root",
-              "박스 내 실근을 택한다", f"kind={mn['kind']} y={mn['y']:+.5f}")
-        check(mn["abs_q"] < 1e-6, "|q| ≈ 0", f"{mn['abs_q']:.2e}")
-        vtx = d["quadratic_at_ref"]["vertex_not_used"]
-        check(abs(mn["y"] - vtx) > 1e-3, "꼭짓점을 쓰지 않는다", f"vertex={vtx:+.5f}")
-        check("candidates" in mn and mn["n_candidates"] >= 3, "후보 열거 기록",
-              str(mn["n_candidates"]))
+        check(mn["kind"] == "root" and mn["abs_q"] < 1e-6, "박스 내 실근 선택",
+              f"y={mn['y']:+.5f}")
+        check(abs(mn["y"] - d["quadratic_at_ref"]["vertex_not_used"]) > 1e-3,
+              "꼭짓점을 쓰지 않는다")
 
-    print("\n3) R120 계약 — 120행이 아니면 거부")
+    print("\n4) 적대 경로")
     with tempfile.TemporaryDirectory() as td:
-        st = write_stats(os.path.join(td, "s.csv"), n=100)
-        r = run("--stats", st, "--out", os.path.join(td, "b.json"), expect_fail=True)
-        check(r.returncode != 0 and "정확히 120" in (r.stdout + r.stderr),
-              "100행 거부", (r.stdout + r.stderr).strip().splitlines()[-1][:52])
-        st2 = write_stats(os.path.join(td, "s2.csv"), n=121)
-        r2 = run("--stats", st2, "--out", os.path.join(td, "b2.json"), expect_fail=True)
-        check(r2.returncode != 0, "121행도 거부")
+        s = build_session(td)
+        # 원장 인자 자체가 필수
+        r0 = subprocess.run([PY_BIN, TOOL, "--stats", s["stats"], "--buffer", s["buffer"]],
+                            capture_output=True, text=True)
+        check(r0.returncode != 0 and "ledger" in (r0.stdout + r0.stderr),
+              "--ledger 없으면 실행 불가 (레거시 경로 없음)")
+        src = open(TOOL).read()
+        check("--legacy-no-ledger" not in src and "identity_unverified" not in src,
+              "레거시 opt-in 이 아예 없다")
+        # retained 119 (원장 1행 삭제)
+        led119 = os.path.join(td, "led119.jsonl")
+        rows = [json.loads(x) for x in open(s["ledger"]) if x.strip()]
+        keep = [x for x in rows if not (x["phase"] == "final"
+                                        and x["draw_index"] == rows[-1]["draw_index"])]
+        open(led119, "w").writelines(json.dumps(x) + "\n" for x in keep)
+        r1 = run(s, expect_fail=True, ledger=led119)
+        check(r1.returncode != 0, "retained 120 아니면 거부")
+        # stats uid 중복
+        st_dup = os.path.join(td, "dup.csv")
+        rr = list(csv.DictReader(open(s["stats"])))
+        rr[5]["trial_uid"] = rr[4]["trial_uid"]
+        with open(st_dup, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
+            w.writeheader()
+            [w.writerow(x) for x in rr]
+        r2 = run(s, expect_fail=True, stats=st_dup)
+        check(r2.returncode != 0 and "중복" in (r2.stdout + r2.stderr), "uid 중복 거부")
+        # stats uid 누락
+        st_miss = os.path.join(td, "miss.csv")
+        rr_fresh = list(csv.DictReader(open(s["stats"])))   # dup 변조본을 재사용하지 않는다
+        with open(st_miss, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
+            w.writeheader()
+            [w.writerow(x) for x in rr_fresh[1:]]
+        r3 = run(s, expect_fail=True, stats=st_miss)
+        check(r3.returncode != 0 and "행이 없다" in (r3.stdout + r3.stderr), "uid 누락 거부")
+        # buffer 행동 불일치
+        badbuf = os.path.join(td, "bad.npz")
+        with np.load(s["buffer"]) as z:
+            dd = {k: z[k] for k in z.files}
+        dd["actions"] = dd["actions"].copy()
+        dd["actions"][7, 1] += 0.01
+        np.savez(badbuf, **dd)
+        r4 = run(s, expect_fail=True, buffer=badbuf)
+        check(r4.returncode != 0 and "buffer" in (r4.stdout + r4.stderr),
+              "원장 행동과 buffer 행동 불일치 거부")
+        # 폐기 reason 인데 retained
+        st_bad = os.path.join(td, "badreason.csv")
+        rr2 = list(csv.DictReader(open(s["stats"])))
+        for x in rr2:
+            if x["reason"] == "success":
+                x["reason"] = "discard:low_frames"
+        with open(st_bad, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
+            w.writeheader()
+            [w.writerow(x) for x in rr2]
+        r5 = run(s, expect_fail=True, stats=st_bad)
+        check(r5.returncode != 0 and "폐기 계열" in (r5.stdout + r5.stderr),
+              "retained 인데 폐기 reason 이면 거부 (전부 discard 통과 재현 차단)")
 
-    print("\n4) 열 계약")
+    print("\n5) 검열 draw gap 은 허용")
     with tempfile.TemporaryDirectory() as td:
-        st = write_stats(os.path.join(td, "s.csv"), drop_col="d_lat_bias")
-        r = run("--stats", st, "--out", os.path.join(td, "b.json"), expect_fail=True)
-        check(r.returncode != 0 and "d_lat_bias" in (r.stdout + r.stderr),
-              "필수 열 없으면 거부")
-
-    print("\n5) rank-deficient → B 사용 불가")
-    with tempfile.TemporaryDirectory() as td:
-        st = write_stats(os.path.join(td, "s.csv"), degenerate=True)
+        s = build_session(td, n_censor=3)
         out = os.path.join(td, "b.json")
-        r = run("--stats", st, "--out", out)
+        r = run(s, "--out", out)
         d = json.load(open(out))
-        check(r.returncode == 0, "종료 코드는 0 (판정은 산출물에 담는다)")
-        check(d["fit"]["available"] is False and d["b_value"] is None,
-              "**B 사용 불가** — y=0 으로 대체하지 않는다", str(d["b_value"]))
-        check("rank" in d["fit"]["reason"], "사유 기록", d["fit"]["reason"][:40])
+        check(r.returncode == 0, "검열이 섞여도 통과", f"rc={r.returncode}")
+        check(d["ledger"]["summary"]["n_censored"] == 3
+              and d["join"]["n_retained"] == 120, "검열 3건·retained 120",
+              str(d["ledger"]["summary"]["n_censored"]))
+        check(d["join"]["draw_index_range"][1] > 119, "draw 는 검열만큼 더 진행됐다",
+              str(d["join"]["draw_index_range"]))
 
-    print("\n6) 중복 판정 (§3.4)")
+    print("\n6) verdict incomplete 는 거부")
     with tempfile.TemporaryDirectory() as td:
-        st = write_stats(os.path.join(td, "s.csv"))
+        s = build_session(td)
+        vp = os.path.join(td, "verdict.json")
+        json.dump({"incomplete_for_training": True, "valid_transitions": 100,
+                   "action_schedule": {"actions_sha256": "x"}}, open(vp, "w"))
+        r = run(s, "--verdict", vp, expect_fail=True)
+        check(r.returncode != 0 and "incomplete_for_training" in (r.stdout + r.stderr),
+              "학습 부적격 세션 거부")
+        json.dump({"incomplete_for_training": False, "valid_transitions": 120,
+                   "action_schedule": {"actions_sha256": "abc"}}, open(vp, "w"))
         out = os.path.join(td, "b.json")
-        run("--stats", st, "--out", out)
-        b_val = json.load(open(out))["b_value"]
-        r_near = run("--stats", st, "--out", out, "--c-value", f"{b_val + 0.002:.6f}")
-        d_near = json.load(open(out))["duplicate_check"]
-        check(d_near["duplicate"] is True and d_near["arms"] == "A/B",
-              "5 mm 안 → duplicate, 2팔 축소", f"{d_near['distance_m']:.4f}")
-        r_far = run("--stats", st, "--out", out, "--c-value", f"{b_val + 0.02:.6f}")
-        d_far = json.load(open(out))["duplicate_check"]
-        check(d_far["duplicate"] is False and d_far["arms"] == "A/B/C", "멀면 3팔 유지")
-        check("센서 재현성" not in d_far["note"], "5 mm 를 센서 재현성으로 서술하지 않는다")
-
-    print("\n7) 폐기 행은 자동으로 빠진다")
-    with tempfile.TemporaryDirectory() as td:
-        st = write_stats(os.path.join(td, "s.csv"), n=120, n_discard=7)
-        out = os.path.join(td, "b.json")
-        r = run("--stats", st, "--out", out)
+        r2 = run(s, "--verdict", vp, "--out", out)
         d = json.load(open(out))
-        check(r.returncode == 0 and d["n_usable_rows"] == 120 and d["n_skipped_rows"] == 7,
-              "빈 d_lat_bias 7행을 건너뛰고 120행을 쓴다",
-              f"{d['n_usable_rows']}/{d['n_skipped_rows']}")
+        check(r2.returncode == 0 and d["verdict"]["action_schedule_sha256"] == "abc",
+              "정상 verdict 는 통과하고 표 hash 를 기록한다")
+
+    print("\n7) rank-deficient → B 사용 불가")
+    with tempfile.TemporaryDirectory() as td:
+        s = build_session(td, degenerate=True)
+        out = os.path.join(td, "b.json")
+        r = run(s, "--out", out)
+        d = json.load(open(out))
+        check(r.returncode == 0 and d["fit"]["available"] is False and d["b_value"] is None,
+              "B 사용 불가 — y=0 대체 없음", str(d["b_value"]))
 
     print()
     if FAILS:

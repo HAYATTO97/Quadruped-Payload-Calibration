@@ -246,10 +246,62 @@ def _action_bounds_from_data(actions: np.ndarray, margin: float = 0.05
     return (lo - span * margin).astype(np.float32), (hi + span * margin).astype(np.float32)
 
 
+def build_training_manifest(args, buffer_path: str, n_bounds_rows: int) -> dict:
+    """학습 계약을 ckpt·sidecar 에 남긴다 (F3, Codex `20260825_202325` 조건 4).
+
+    selector 는 이 값들을 **exact match** 로 검증한다. cid·파일명은 증거가 아니다.
+    """
+    import hashlib
+    def _sha(path):
+        if not path or not os.path.exists(os.path.expanduser(path)):
+            return ""
+        h = hashlib.sha256()
+        with open(os.path.expanduser(path), "rb") as f:
+            for chunk in iter(lambda: f.read(1 << 20), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    prereg = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))), "results", "payload_rl", "docs",
+        "phase1_r120_prereg_20260825.md")
+    return {
+        "seed": int(args.seed),
+        "mode": str(args.mode),
+        "steps": int(args.steps),
+        "gamma": float(args.gamma),
+        "hidden": int(args.hidden) if args.hidden else None,
+        "entropy_coords": str(args.entropy_coords),
+        "val_split": str(args.val_split),
+        "bounds_rows": int(n_bounds_rows),          # psh 면 72 (P-only)
+        "reward_clip": (None if args.reward_clip is None else float(args.reward_clip)),
+        "patience": int(args.patience),
+        "require_beat_baseline": bool(getattr(args, "require_beat_baseline", False)),
+        "obs_whiten": bool(args.obs_whiten),
+        "buffer_path": os.path.realpath(os.path.expanduser(buffer_path)) if buffer_path else "",
+        "buffer_sha256": _sha(buffer_path),
+        "prereg_path": prereg,
+        "prereg_sha256": _sha(prereg),
+    }
+
+
+def write_manifest_sidecar(ckpt_path: str, manifest: dict) -> str:
+    """`<ckpt>.manifest.json` — ckpt 내부와 **같은 hash** 를 갖는다."""
+    from payload_rl.agent import manifest_sha256
+    side = ckpt_path + ".manifest.json"
+    with open(side, "w") as f:
+        json.dump({"training_manifest": manifest,
+                   "training_manifest_sha256": manifest_sha256(manifest),
+                   "ckpt": os.path.realpath(ckpt_path)},
+                  f, indent=2, ensure_ascii=False, sort_keys=True)
+    return side
+
+
 def train_offline_sac(args, buffer_data, train_data, val_data):
     """Q 기반 offline RL 학습. SAC / TD3+BC / CQL 이 같은 loop 를 공유."""
     state_dim = train_data["states"].shape[1]
     a_lo, a_hi = _action_bounds_from_data(buffer_data["actions"])
+    _manifest = build_training_manifest(args, getattr(args, "buffer", ""),
+                                        len(buffer_data["actions"]))
     common = dict(
         state_dim=state_dim, action_dim=ACTION_DIM, hidden=args.hidden,
         lr_actor=args.lr, lr_critic=args.lr,
@@ -272,6 +324,8 @@ def train_offline_sac(args, buffer_data, train_data, val_data):
         raise ValueError(f"unknown mode: {args.mode}")
 
     agent.obs_norm = getattr(args, "_obs_norm", None)
+    # 학습 계약을 agent 에 붙인다 → `save()` 가 ckpt 안에 manifest 와 그 hash 를 넣는다 (F3)
+    agent.training_manifest = _manifest
 
     # 상수예측 기준선: Q ≡ train reward 평균. γ=0 이라 target 은 곧 reward 이므로
     # 이걸 못 이기면 critic 이 아무것도 배우지 않은 것이다. 08-19 Site-A 학습은
@@ -343,7 +397,9 @@ def train_offline_sac(args, buffer_data, train_data, val_data):
             agent.save(ckpt_path)
 
     agent.save(ckpt_path)
+    side = write_manifest_sidecar(ckpt_path, _manifest)
     print(f"  [done] steps={agent.update_count} elapsed={time.time()-start:.1f}s")
+    print(f"  [manifest] {side}  (ckpt 내부 hash 와 동일해야 한다)")
 
     # ── 기준선 대조 (best ckpt 가 상수예측을 이겼는지) ──
     r2 = 1.0 - best_val / baseline_mse if baseline_mse > 0 else float("nan")
@@ -626,6 +682,12 @@ def main():
         print(f"  [reward] clip at {args.reward_clip} → {n_clipped}/{n} 표본 절단, "
               f"var {data['rewards'].var():.4f}")
 
+    if args.val_split == "psh":
+        # 분할보다 **먼저** R120 계약을 본다 (엉뚱한 분할을 출력하지 않게)
+        from payload_rl.offline_selection import assert_r120_buffer as _ar
+        _e = _ar(data)
+        if _e:
+            sys.exit(f"ERROR: psh(R120) 계약 위반 — {_e}")
     split_seed = args.seed if args.split_seed < 0 else args.split_seed
     train, val = train_val_split(data, args.val_ratio, split_seed,
                                  mode=args.val_split)

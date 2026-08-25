@@ -87,6 +87,19 @@ def _mlp(in_dim: int, out_dim: int, hidden: int = HIDDEN_DIM) -> nn.Sequential:
     )
 
 
+
+def manifest_sha256(manifest: dict) -> str:
+    """training manifest 의 정규 hash — ckpt 내부와 sidecar 가 **같은 값**을 가져야 한다.
+
+    키 순서·공백에 무관하게 같은 값이 나오도록 `sort_keys` 로 직렬화한다 (F3).
+    """
+    import hashlib
+    import json as _json
+    blob = _json.dumps(manifest, sort_keys=True, ensure_ascii=False,
+                       separators=(",", ":")).encode()
+    return hashlib.sha256(blob).hexdigest()
+
+
 class GaussianPolicy(nn.Module):
     """Tanh-squashed Gaussian policy."""
 
@@ -461,6 +474,14 @@ class SACAgent(ArchCheckMixin):
             # 목적함수 식별자 — 이 키가 없으면 2026-08-21 수정 이전(="real") ckpt 다
             "entropy_coords": self.entropy_coords,
         }
+        # ── training manifest (F3, Codex `20260825_202325` 조건 4) ─────────────
+        # 후보 식별을 **파일명·cid 문자열**로 하면 다른 seed·buffer·알고리즘의 ckpt 를
+        # 사전등록 후보로 오인할 수 있다. 학습이 자기 계약을 ckpt 안에 적고, sidecar 와
+        # **같은 hash** 를 갖게 해 selector 가 exact match 로 검증한다.
+        man = getattr(self, "training_manifest", None)
+        if man is not None:
+            payload["training_manifest"] = dict(man)
+            payload["training_manifest_sha256"] = manifest_sha256(man)
         # 상태 정규화로 학습했으면 가중치에 접어 넣어 raw 상태를 받는 ckpt 로 만든다
         # (평가 노드는 정규화를 몰라도 된다 — ObsNorm 주석 참조)
         obs_norm = getattr(self, "obs_norm", None)

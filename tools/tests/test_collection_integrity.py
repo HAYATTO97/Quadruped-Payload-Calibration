@@ -88,8 +88,9 @@ def main() -> int:
     check(len(d["attempts"]) == 4, "**시행별** 기록이 남는다 (집계만이 아니다)")
     rec0 = d["attempts"][0]
     # 2026-08-25 18:2x — 2단계 기록(F1) 으로 `phase` 가 추가됐다.
-    check({"phase", "draw_index", "trial_idx", "requested", "commanded", "apply_ok",
-           "outcome", "note", "mismatch", "condition"} == set(rec0),
+    # 2026-08-25 20:2x — `trial_uid` 추가(원장·stats·buffer 1:1 join 키, Codex 조건 2)
+    check({"phase", "draw_index", "trial_idx", "trial_uid", "requested", "commanded",
+           "apply_ok", "outcome", "note", "mismatch", "condition"} == set(rec0),
           "시행 기록 필드", ",".join(sorted(rec0)))
     check(rec0["phase"] == "final", "record() 는 final 행을 남긴다")
     check(raises(L.record, 4, 5, "C", a, "made_up_reason"), "닫힌 집합 밖 사유 거부")
