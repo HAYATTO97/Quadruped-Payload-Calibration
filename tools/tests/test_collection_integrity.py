@@ -1,19 +1,25 @@
 #!/usr/bin/env python3
 """R120 수집 자료 정합성 순수 로직 검증 (사전등록 §7 T10·T11·T12).
 
-Codex 권고 `20260825_150400` 의 (b) 경로 — `stationary_fsm.py`·`sac_calibrator.py` 가
-사용자 미커밋 변경 상태라 배선하지 않고 **순수 로직만** 먼저 고정한다. 그래서 이 테스트가
-통과해도 **수집 계약이 강제되는 것은 아니다** — 배선이 붙어야 한다.
+Codex 권고 `20260825_150400` (b) + 재검토 `20260825_153327` 개정 4건 반영:
+  ① 시행별 durable 직렬화 ② 행동 벡터 fail-closed ③ RNG resume 등가성
+  ④ "명령값(commanded, post-clip)" vs "관측 실행값" 용어 분리.
+
+**이 테스트가 통과해도 수집 계약이 강제되는 것은 아니다** — FSM 배선이 없다.
 
 검사 항목:
-  1. T10 명령 vs 실행 행동 대조 — 일치/clip/비유한/차원오류
-  2. T11 검열 원장 — 항등식, 닫힌 사유 집합, other 는 note 필수, 사유별 집계
-  3. T12 seed — 정수 강제, 재현성, 상자 경계, provenance 필드
+  1. T10 요청 vs 명령 대조 (허용오차·3축·비유한·차원)
+  2. T11 원장: 시행별 직렬화, JSONL durability, retained 의 강한 조건, 닫힌 사유
+  3. T12 ActionSchedule: resume 등가성(폐기가 draw 를 소비해도), sha256 검증, 경계
+  4. T12 bit-generator 상태 저장/복원
 """
 from __future__ import annotations
 
+import json
 import os
+import subprocess
 import sys
+import tempfile
 
 import numpy as np
 
@@ -22,8 +28,9 @@ PROJ = os.path.dirname(ROOT)
 sys.path.insert(0, os.path.join(PROJ, "payload_rl"))
 
 from payload_rl.collection_integrity import (  # noqa: E402
-    AXES, CENSOR_REASONS, DEFAULT_APPLY_TOL, OUTCOME_RETAINED, CensorLedger,
-    check_applied_action, make_rng, rng_provenance, uniform_action,
+    ACTION_DIM, AXES, CENSOR_REASONS, DEFAULT_APPLY_TOL, OUTCOME_RETAINED,
+    ActionSchedule, CensorLedger, check_commanded_action, make_rng, restore_rng,
+    rng_state_dict, uniform_action, validate_action,
 )
 
 FAILS: list[str] = []
@@ -44,70 +51,120 @@ def raises(fn, *a, **k) -> bool:
 
 
 def main() -> int:
-    print("1) T10 — 명령 vs 실행 행동")
     a = [0.01, -0.02, 0.5]
-    check(check_applied_action(a, a) == [], "동일하면 불일치 없음")
-    check(check_applied_action(a, [0.01 + DEFAULT_APPLY_TOL / 2, -0.02, 0.5]) == [],
-          "허용오차 안이면 통과 (float32 왕복)")
-    m = check_applied_action([0.05, -0.02, 0.5], [0.04, -0.02, 0.5])
-    check(len(m) == 1 and m[0].axis == "dx", "clip 된 축을 잡는다", str(m))
-    check(abs(m[0].delta + 0.01) < 1e-12, "delta = applied − requested", f"{m[0].delta}")
-    m3 = check_applied_action([0.05, 0.07, 3.0], [0.04, 0.06, 2.0])
-    check([x.axis for x in m3] == list(AXES), "세 축 모두 잡는다")
-    check(len(check_applied_action(a, [0.01, float("nan"), 0.5])) == 1,
-          "비유한 값도 불일치로 본다")
-    check(raises(check_applied_action, [0.0, 0.0], [0.0, 0.0]), "3축 아니면 예외")
-    check(raises(check_applied_action, [0.0, 0.0, 0.0], [0.0, 0.0]), "차원 불일치면 예외")
 
-    print("\n2) T11 — 검열 원장")
+    print("1) T10 — 요청값 vs 명령값(post-clip)")
+    check(check_commanded_action(a, a) == [], "동일하면 불일치 없음")
+    check(check_commanded_action(a, [0.01 + DEFAULT_APPLY_TOL / 2, -0.02, 0.5]) == [],
+          "허용오차 안이면 통과 (float32 왕복)")
+    m = check_commanded_action([0.05, -0.02, 0.5], [0.04, -0.02, 0.5])
+    check(len(m) == 1 and m[0].axis == "dx", "clip 된 축을 잡는다", str(m))
+    check(abs(m[0].delta + 0.01) < 1e-12, "delta = commanded − requested")
+    check(m[0].to_dict()["commanded"] == 0.04, "직렬화 키가 'commanded' 다 (용어 정정)")
+    check([x.axis for x in check_commanded_action([0.05, 0.07, 3.0], [0.04, 0.06, 2.0])]
+          == list(AXES), "세 축 모두 잡는다")
+    check(raises(check_commanded_action, a, [0.01, float("nan"), 0.5]),
+          "비유한 명령값은 예외 (fail-closed)")
+    check(raises(validate_action, [0.0, 0.0], "x"), "3축 아니면 예외")
+    check(raises(validate_action, [0.0, float("inf"), 0.0], "x"), "inf 거부")
+
+    print("\n2) T11 — 시행별 원장·durability·fail-closed")
     L = CensorLedger()
-    L.record(1, "C", a, OUTCOME_RETAINED, applied=a)
-    L.record(2, "C", a, "low_frames_forward")
-    L.record(3, "B", a, "apply_action_failed")
-    L.record(4, "C", a, "low_frames_forward")
+    L.record(0, 1, "C", a, OUTCOME_RETAINED, commanded=a, apply_ok=True)
+    L.record(1, 2, "C", a, "low_frames_forward")
+    L.record(2, 3, "B", a, "apply_action_failed", commanded=a, apply_ok=False)
+    L.record(3, 4, "C", a, "low_frames_forward")
     d = L.to_dict()
     check(d["n_attempted"] == 4 and d["n_retained"] == 1 and d["n_censored"] == 3,
-          "항등식 attempted = retained + censored", str(d))
+          "항등식 attempted = retained + censored", str(d["n_attempted"]))
     check(d["censored_by_reason"] == {"low_frames_forward": 2, "apply_action_failed": 1},
-          "사유별 집계", str(d["censored_by_reason"]))
-    check(abs(d["retention_frac"] - 0.25) < 1e-12, "보존율")
-    check(raises(L.record, 5, "C", a, "made_up_reason"),
-          "닫힌 집합 밖 사유는 거부 (조용한 집계 오류 방지)")
-    check(raises(L.record, 5, "C", a, "other"), "other 는 note 없으면 거부")
-    L.record(5, "C", a, "other", note="ZED 드라이버 재기동")
-    check(L.n_attempted == 5, "note 있으면 other 허용")
+          "사유별 집계")
+    check(d["draw_index_range"] == [0, 3] and d["draw_index_contiguous"] is True,
+          "draw_index 범위·연속성 보고")
+    check(len(d["attempts"]) == 4, "**시행별** 기록이 남는다 (집계만이 아니다)")
+    rec0 = d["attempts"][0]
+    check({"draw_index", "trial_idx", "requested", "commanded", "apply_ok", "outcome",
+           "note", "mismatch", "condition"} == set(rec0), "시행 기록 필드", ",".join(sorted(rec0)))
+    check(raises(L.record, 4, 5, "C", a, "made_up_reason"), "닫힌 집합 밖 사유 거부")
+    check(raises(L.record, 4, 5, "C", a, "other"), "other 는 note 없으면 거부")
+    check(raises(L.record, 4, 5, "C", a, OUTCOME_RETAINED, None, True),
+          "retained 인데 commanded 없으면 거부")
+    check(raises(L.record, 4, 5, "C", a, OUTCOME_RETAINED, a, False),
+          "retained 인데 apply_ok=False 면 거부")
+    check(raises(L.record, 4, 5, "C", [0.05, 0, 0], OUTCOME_RETAINED, [0.04, 0, 0], True),
+          "retained 인데 clip 되면 거부 (R120 에서 계약 위반)")
+    check(raises(L.record, 4, 5, "C", [0.01, float("nan"), 0], "user_discard"),
+          "비유한 requested 거부")
+    check(raises(L.record, -1, 5, "C", a, "user_discard"), "음수 draw_index 거부")
     check(set(L.by_reason()) == set(CENSOR_REASONS), "by_reason 은 모든 사유 키를 갖는다")
-    check(L.retained_actions().shape == (1, 3), "보존 행동 배열 shape")
-    check(CensorLedger().to_dict()["retention_frac"] is None, "빈 원장은 None (0 나눗셈 금지)")
+    check(L.retained_actions().shape == (1, ACTION_DIM), "보존 행동 배열 shape")
+    check(CensorLedger().to_dict()["retention_frac"] is None, "빈 원장은 None")
 
-    print("\n3) T12 — seed·표집·provenance")
-    check(raises(make_rng, None), "seed=None 거부 (provenance 가 거짓이 된다)")
-    check(raises(make_rng, 1.5) and raises(make_rng, "7") and raises(make_rng, True),
-          "정수만 허용 (bool·str·float 거부)")
-    check(raises(make_rng, -1) and raises(make_rng, 2 ** 32), "범위 밖 거부")
-    x1 = uniform_action(make_rng(20260825), 0.04, 0.06, 2.0)
-    x2 = uniform_action(make_rng(20260825), 0.04, 0.06, 2.0)
-    x3 = uniform_action(make_rng(20260826), 0.04, 0.06, 2.0)
-    check(np.allclose(x1, x2), "같은 seed → 같은 행동 (재현성)")
-    check(not np.allclose(x1, x3), "다른 seed → 다른 행동")
-    rng = make_rng(1)
-    n = 4000
-    A = np.stack([uniform_action(rng, 0.04, 0.06, 2.0) for _ in range(n)])
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "sub", "censor.jsonl")
+        J = CensorLedger(jsonl_path=path)
+        J.record(0, 1, "C", a, OUTCOME_RETAINED, commanded=a, apply_ok=True)
+        J.record(1, 2, "C", a, "marker_lost")
+        rows = CensorLedger.read_jsonl(path)
+        check(len(rows) == 2, "record 시점마다 JSONL append (프로세스 사망 대비)")
+        check(rows[1]["outcome"] == "marker_lost" and rows[1]["draw_index"] == 1,
+              "JSONL 내용 일치")
+        # 별 프로세스에서 읽어도 유효한 JSON 이어야 한다
+        out = subprocess.run([sys.executable, "-c",
+                              f"import json;[json.loads(l) for l in open({path!r})];print('ok')"],
+                             capture_output=True, text=True)
+        check(out.stdout.strip() == "ok", "외부 프로세스에서 파싱 가능", out.stderr[:40])
+
+    print("\n3) T12 — ActionSchedule resume 등가성")
+    S = ActionSchedule(20260825, 0.04, 0.06, 2.0, 140)
+    check(S.actions.shape == (140, ACTION_DIM), "표 크기")
     halves = np.array([0.04, 0.06, 2.0])
-    check(bool(np.all(np.abs(A) <= halves + 1e-12)), "상자 밖 표본 0개")
-    check(bool(np.all(A.max(axis=0) > 0.95 * halves)) and
-          bool(np.all(A.min(axis=0) < -0.95 * halves)), "양쪽 경계 근처까지 채운다")
-    frac = float(np.mean(np.abs(A[:, 1]) >= 0.04))
-    check(abs(frac - 1 / 3) < 0.03, "y 외측 밴드 비율 ≈ 1/3 (균등)", f"{frac:.3f}")
-    check(raises(uniform_action, rng, 0.0, 0.06, 2.0), "반폭 0 거부")
-    check(raises(uniform_action, rng, 0.04, -0.06, 2.0), "반폭 음수 거부")
-    prov = rng_provenance(20260825, 0.04, 0.06, 2.0, 120)
-    need = {"generator", "numpy_version", "seed", "behavior", "box_half", "n_planned"}
+    check(bool(np.all(np.abs(S.actions) <= halves + 1e-12)), "상자 밖 표본 0개")
+    frac = float(np.mean(np.abs(S.actions[:, 1]) >= 0.04))
+    check(abs(frac - 1 / 3) < 0.12, "y 외측 밴드 비율 ≈ 1/3", f"{frac:.3f}")
+    S2 = ActionSchedule(20260825, 0.04, 0.06, 2.0, 140)
+    check(np.array_equal(S.actions, S2.actions), "같은 seed → 같은 표")
+    check(not np.array_equal(S.actions, ActionSchedule(20260826, 0.04, 0.06, 2.0, 140).actions),
+          "다른 seed → 다른 표")
+    # 중단 없이 12회 vs 재시작 후 이어받기 — 폐기가 draw 를 소비하는 상황 포함
+    uninterrupted = [S.draw(i) for i in range(12)]
+    first_half = [S.draw(i) for i in range(5)]
+    R = ActionSchedule.from_provenance(S.provenance())      # 재시작: provenance 로 복원
+    second_half = [R.draw(i) for i in range(5, 12)]
+    check(all(np.array_equal(x, y) for x, y in
+              zip(uninterrupted, first_half + second_half)),
+          "재시작 후 draw_index 를 이어받으면 수열이 동일하다")
+    check(not np.array_equal(uninterrupted[5], make_rng(20260825).uniform(
+              -halves, halves, size=(1, ACTION_DIM))[0]),
+          "seed 만 다시 쓰면 draw 0 으로 되돌아간다 (그래서 표가 필요하다)")
+    prov_bad = dict(S.provenance())
+    prov_bad["actions_sha256"] = "0" * 64
+    check(raises(ActionSchedule.from_provenance, prov_bad), "sha256 불일치 거부")
+    check(raises(ActionSchedule.from_provenance, {"seed": 1}), "필수 키 없으면 거부")
+    check(raises(S.draw, 140), "표 길이를 넘는 draw 거부")
+    check(raises(S.draw, -1) and raises(S.draw, 1.5), "음수·실수 draw_index 거부")
+    check(raises(ActionSchedule, 1, 0.0, 0.06, 2.0, 10), "반폭 0 거부")
+    check(raises(ActionSchedule, 1, 0.04, 0.06, 2.0, 0), "n_draws 0 거부")
+    prov = S.provenance()
+    need = {"generator", "numpy_version", "seed", "behavior", "box_half", "n_draws",
+            "actions_sha256"}
     check(need <= set(prov), "provenance 필수 필드", ",".join(sorted(need - set(prov))) or "ok")
-    check(prov["behavior"] == "commanded_uniform_random",
-          "behavior 는 '명령된' 균등이라고 적는다")
-    check(prov["box_half"] == {"dx": 0.04, "dy": 0.06, "dmass": 2.0}, "상자 반폭 기록")
-    check(raises(rng_provenance, None, 0.04, 0.06, 2.0, 120), "provenance 도 seed 를 강제")
+    check(prov["behavior"] == "commanded_uniform_random", "behavior 는 '명령된' 균등")
+    check(prov["n_draws"] == 140 and prov["n_draws"] > 120,
+          "표는 폐기 여유를 두고 120보다 길다", str(prov["n_draws"]))
+
+    print("\n4) T12 — bit-generator 상태 저장/복원")
+    g = make_rng(7)
+    _ = [uniform_action(g, 0.04, 0.06, 2.0) for _ in range(3)]
+    st = rng_state_dict(g)
+    check(json.loads(json.dumps(st)) == st, "상태가 JSON 직렬화 가능")
+    nxt = uniform_action(g, 0.04, 0.06, 2.0)
+    g2 = restore_rng(st)
+    check(np.allclose(uniform_action(g2, 0.04, 0.06, 2.0), nxt),
+          "복원한 Generator 가 같은 다음 값을 낸다")
+    check(raises(make_rng, None) and raises(make_rng, 1.5) and raises(make_rng, True)
+          and raises(make_rng, -1) and raises(make_rng, 2 ** 32),
+          "seed 강제 (None·float·bool·범위 밖 거부)")
 
     print()
     if FAILS:
