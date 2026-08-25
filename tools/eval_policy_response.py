@@ -96,6 +96,46 @@ def q_sweep(ck, states, buffer_actions, det_actions, *, mode: str,
     }
 
 
+AXES = ("dx", "dy", "dmass")
+# 사전등록 §3.2 의 축별 국소 창 (±). `offline_selection.S_LOCAL_WINDOWS` 와 같은 값이어야 한다.
+LOCAL_WINDOWS = {"dx": 0.010, "dy": 0.015, "dmass": 0.50}
+LOCAL_MIN_COUNT = 3
+
+
+def support_report(det: np.ndarray, actions: np.ndarray) -> dict:
+    """축별 support + 국소 창 밀도 (T3).
+
+    ① 축별 min/max 안인가 ② 각 채점 행동 주변 국소 창에 관측이 `LOCAL_MIN_COUNT` 개 이상인가.
+    `dy` 가 밖이면 보상모형이 외삽하므로 **채점 불가**, `dx`·`dmass` 는 warn 이다
+    (사전등록 §4 게이트 (a) 두 층 중 선택-support 층).
+    """
+    per = {}
+    lo, hi = actions.min(axis=0), actions.max(axis=0)
+    for i, ax in enumerate(AXES):
+        inside = (det[:, i] >= lo[i]) & (det[:, i] <= hi[i])
+        win = LOCAL_WINDOWS[ax]
+        dense = np.array([
+            int(np.sum(np.abs(actions[:, i] - v) <= win)) >= LOCAL_MIN_COUNT
+            for v in det[:, i]])
+        per[ax] = {
+            "buffer_min": float(lo[i]), "buffer_max": float(hi[i]),
+            "inside_frac": float(inside.mean()),
+            "window": win, "min_count": LOCAL_MIN_COUNT,
+            "dense_frac": float(dense.mean()),
+            "eligible_frac": float((inside & dense).mean()),
+        }
+    dy_ok = per["dy"]["eligible_frac"] >= 1.0
+    all_ok = all(per[ax]["eligible_frac"] >= 1.0 for ax in AXES)
+    return {
+        "per_axis": per,
+        "dy_eligible": bool(dy_ok),          # 실패 = 채점 불가 (외삽)
+        "all_axes_eligible": bool(all_ok),   # 실패 = 물리 승격 불가
+        "verdict": ("eligible" if all_ok else
+                    "dy_ok_other_warn" if dy_ok else "dy_out_of_support"),
+        "note": "dy 실패는 채점 불가, dx·dmass 실패는 warn (사전등록 §3.2·§4(a)).",
+    }
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -149,6 +189,9 @@ def main() -> int:
               f"(x={sc[0]:.6f} / y={sc[1]:.6f})")
     det, norm = actor_forward(ck, states)
     dy = det[:, 1]
+    # ⚠ T4 (사전등록 §5): `y*` 는 **채점 경로에서 제거**했다. 상수 `DEFAULT_Y_STAR` 는 채점
+    #   대상 행까지 포함해 추정한 값이고, 블록별로 1.85 cm 나 움직인다(효과 크기와 같은 규모).
+    #   아래 `dist` 는 **기술통계**로만 남기고 주 지표는 예측보상 순위(별도 selector)가 맡는다.
     dist = np.abs(dy - args.y_star)
     pred_bias = args.intercept + args.slope * dy
 
@@ -171,8 +214,18 @@ def main() -> int:
         "box_half_source": "ckpt_action_scale_y" if box_half_from_ckpt else "cli",
         "response_model": {"intercept": args.intercept, "slope": args.slope,
                            "y_star": args.y_star},
-        # ── 주 지표 ──
+        # ── 기술통계 (T4: 더 이상 "주 지표" 가 아니다) ──
+        # `median |det_dy − y*|` 는 y* 추정 불확실성(블록별 1.85 cm)을 그대로 물려받는다.
+        # 모형 선택은 `tools/select_by_reward_model.py` 의 예측보상 **순위**가 맡는다.
+        "descriptive_y_star": {
+            "note": "y* 는 기술통계다. 채점·선택에 쓰지 않는다 (사전등록 §5, T4).",
+            "median_abs_dy_minus_ystar": float(np.median(dist)),
+            "mean_abs_dy_minus_ystar": float(dist.mean()),
+        },
+        # 하위 호환: 기존 집계 스크립트가 `primary` 키를 읽는다. 값은 같지만 이름으로
+        # "주 지표가 아님" 을 알린다.
         "primary": {
+            "deprecated": "T4 — 채점 경로에서 제거됨. descriptive_y_star 를 볼 것",
             "median_abs_dy_minus_ystar": float(np.median(dist)),
             "mean_abs_dy_minus_ystar": float(dist.mean()),
         },
@@ -191,6 +244,11 @@ def main() -> int:
             "max": [float(v) for v in det.max(axis=0)],
         },
         "saturation_frac": [float(v) for v in (np.abs(norm) > 0.99).mean(axis=0)],
+        # ── T3: support 를 **축별**로 본다 ────────────────────────────────────
+        # 3차원 동시조건은 주 지표가 보지도 않는 축이 판정을 지배한다 — h128 의
+        # temporal-val support 붕괴(1.00→0.00)는 **dx 단독**이 원인이었다(dy·dmass 는 상자 안).
+        "support": support_report(det, actions),
+        # 하위 호환(3차원 동시). 새 판정은 위 `support` 를 쓴다.
         "support_inside_frac": float(np.mean(
             np.all((det >= actions.min(axis=0)) & (det <= actions.max(axis=0)), axis=1))),
         "box_edge_frac": float(np.mean(np.abs(dy) > args.box_half - 1e-4)),
@@ -204,12 +262,17 @@ def main() -> int:
     print(f"  상태 {rep['states_used']['n']}개 ({args.states}) / "
           f"det_dy 중앙 {rep['det_action']['median'][1]:+.5f} "
           f"sd {rep['det_action']['sd'][1]:.5f}")
-    print(f"  주 지표  median |det_dy - y*| = {rep['primary']['median_abs_dy_minus_ystar']:.5f}"
-          f"   (y* {args.y_star:+.4f})")
+    print(f"  기술통계 median |det_dy - y*| = "
+          f"{rep['descriptive_y_star']['median_abs_dy_minus_ystar']:.5f}"
+          f"   (y* {args.y_star:+.4f}, **채점에 쓰지 않는다** — T4)")
     print(f"  보조     예측 |bias| 중앙 = {rep['supporting']['median_abs_pred_bias']:.5f}"
           f"   (y=0 이면 {abs(rep['supporting']['pred_bias_at_y0']):.5f})")
-    print(f"  포화 {rep['saturation_frac']}  support 내부 {rep['support_inside_frac']:.3f}"
-          f"  box 경계 {rep['box_edge_frac']:.3f}")
+    sup = rep["support"]
+    print(f"  포화 {rep['saturation_frac']}  box 경계 {rep['box_edge_frac']:.3f}")
+    print("  support(축별) " + "  ".join(
+        f"{ax}: 범위내 {sup['per_axis'][ax]['inside_frac']:.2f}/"
+        f"국소 {sup['per_axis'][ax]['dense_frac']:.2f}" for ax in AXES)
+        + f"  → {sup['verdict']}")
     if "q_sweep" in rep:
         q = rep["q_sweep"]
         # 경계 표시를 조건부 접미사로 붙인다 — 예전엔 `range …:.5f} ` 뒤에 빈 문자열이

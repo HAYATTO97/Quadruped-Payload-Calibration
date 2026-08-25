@@ -144,6 +144,9 @@ def train_val_split(data: Dict[str, np.ndarray],
 
     mode="random"   기존 동작. 버퍼 순서를 섞는다.
     mode="temporal" **뒤쪽** val_ratio 를 검증으로 쓴다 (수집 순서 = 시간 순서).
+    mode="psh"      R120 사전등록 3분할 P/S/H 중 **P 로만 학습**한다 (T1, 2026-08-25).
+                    val 은 S 블록이며, **H 는 어느 쪽에도 들어가지 않는다** — 선택이 끝난 뒤
+                    딱 한 번 열어야 하므로 학습 파이프라인이 만져서는 안 된다.
 
     왜 temporal 이 필요한가 (2026-08-21) — 세션 안에서 응답이 표류한다
     (O100 에서 `bias ~ y + time` 의 time 계수 t=+3.06, 83분에 y* 가 1.8 cm 이동).
@@ -153,7 +156,13 @@ def train_val_split(data: Dict[str, np.ndarray],
     """
     n = len(data["rewards"])
     n_val = max(1, int(n * val_ratio))
-    if mode == "temporal":
+    if mode == "psh":
+        # 사전등록 §4: 시간순 연속 P 60% / S 20% / H 20%. `offline_selection` 이 정본이다.
+        from payload_rl.offline_selection import time_ordered_split
+        sp = time_ordered_split(n)
+        train_idx, val_idx = sp.P, sp.S
+        # H(sp.H) 는 반환하지 않는다 — 학습·조기종료·모형선택 어디에도 쓰지 않는다.
+    elif mode == "temporal":
         val_idx = np.arange(n - n_val, n)
         train_idx = np.arange(0, n - n_val)
     elif mode == "random":
@@ -530,8 +539,9 @@ def parse_args():
     p.add_argument("--split-seed", type=int, default=-1,
                    help="train/val 분할 전용 seed. -1 이면 --seed 를 쓴다(구 동작). "
                         "ablation 에서는 이걸 고정하고 --seed 만 바꿀 것")
-    p.add_argument("--val-split", choices=["random", "temporal"], default="random",
-                   help="temporal = 뒤쪽 val_ratio 를 검증으로 (세션 내 표류 대응)")
+    p.add_argument("--val-split", choices=["random", "temporal", "psh"], default="random",
+                   help="temporal = 뒤쪽 val_ratio 를 검증으로 (세션 내 표류 대응). "
+                        "psh = R120 사전등록 3분할, **P 로만 학습하고 H 는 건드리지 않는다**")
     p.add_argument("--entropy-coords", choices=["normalized", "real"],
                    default="normalized",
                    help="SAC/CQL 엔트로피 항의 좌표계. real 은 2026-08-21 수정 이전 "
@@ -622,6 +632,16 @@ def main():
     print(f"  [split] train={len(train['rewards'])} val={len(val['rewards'])} "
           f"mode={args.val_split} split_seed={split_seed} "
           f"(init/batch seed={args.seed})")
+    if args.val_split == "psh":
+        # H 가 학습·검증 어디에도 없음을 매 실행에서 확인한다 (사전등록 §3.3 "1회 개봉").
+        from payload_rl.offline_selection import time_ordered_split
+        _sp = time_ordered_split(n)
+        _n_h = len(_sp.H)
+        assert len(train["rewards"]) == len(_sp.P), "P 블록 크기 불일치"
+        assert len(val["rewards"]) == len(_sp.S), "S 블록 크기 불일치"
+        assert len(train["rewards"]) + len(val["rewards"]) + _n_h == n, "분할 합 불일치"
+        print(f"  [split] psh — P={len(_sp.P)}(학습) S={len(_sp.S)}(검증) "
+              f"H={_n_h}(**미개봉**: 학습·조기종료·모형선택에 쓰지 않는다)")
     if args.val_split == "random" and args.split_seed < 0:
         print("  [split] 주의: 분할 seed 가 init seed 와 묶여 있다 — seed 민감도를 "
               "재려면 --split-seed 를 고정할 것")
