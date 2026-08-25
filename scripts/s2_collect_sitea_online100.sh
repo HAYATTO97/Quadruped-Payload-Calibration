@@ -19,8 +19,9 @@
 #   이 스크립트도 아래에서 한 번 더 막는다.
 #
 # 사용:
-#   bash scripts/s2_collect_sitea_online100.sh --check <세션명>   # 로봇 안 움직임
-#   bash scripts/s2_collect_sitea_online100.sh <세션명> [추가 -p ...]
+#   ⛔ 기본 실행 차단. 이력 재현 목적일 때만 --allow-deprecated-o100 을 명시한다:
+#   bash scripts/s2_collect_sitea_online100.sh --allow-deprecated-o100 --check <세션명>
+#   bash scripts/s2_collect_sitea_online100.sh --allow-deprecated-o100 <세션명> [추가 -p ...]
 set -euo pipefail
 
 X_HALF=0.04
@@ -29,6 +30,30 @@ MASS_HALF=2.0
 WARMUP=32
 N_TRIALS=100
 MAX_HALF=0.15          # 노드의 SS_DELTA_XY_MAX 와 같은 값. 어긋나면 아래에서 잡는다
+
+# ── 폐기 계약 실행 차단 (2026-08-25, Codex 반려 20260824_194602 결함 4) ──────────
+# 이전 판은 폐기 배너만 출력하고 정상 실행 경로로 계속 갔다. build 후 이 스크립트를 잘못
+# 부르면 폐기된 100/32/online 계약이 **실제로 돌았다**. 이제 기본은 중단이고, 08-21 세션
+# 재현 같은 이력 목적일 때만 `--allow-deprecated-o100` 로 명시 승인해야 열린다.
+# `--check` 에도 같은 규칙이 적용된다 — 확인만 해도 폐기 계약을 정본처럼 보이게 하지 않는다.
+ALLOW_DEPRECATED=0
+ARGS=()
+for a in "$@"; do
+  if [ "$a" = "--allow-deprecated-o100" ]; then ALLOW_DEPRECATED=1; else ARGS+=("$a"); fi
+done
+set -- ${ARGS[@]+"${ARGS[@]}"}
+
+if [ "$ALLOW_DEPRECATED" != "1" ]; then
+  echo "════════════════════════════════════════════════════════" >&2
+  echo " ⛔ 폐기된 계약: O100 (warmup 32 / 100 trial / online SAC)" >&2
+  echo "    2026-08-24 사용자 결정으로 R120 으로 전환됐다." >&2
+  echo "    수집 명령은 → scripts/s2_collect_sitea_r120.sh" >&2
+  echo "════════════════════════════════════════════════════════" >&2
+  echo "[FAIL] 폐기된 O100 계약은 기본 실행이 차단된다." >&2
+  echo "       R120 수집:  bash scripts/s2_collect_sitea_r120.sh --check <세션명>" >&2
+  echo "       08-21 이력 재현이 목적이라면 --allow-deprecated-o100 를 명시할 것." >&2
+  exit 1
+fi
 
 CHECK=0
 if [ "${1:-}" = "--check" ]; then CHECK=1; shift; fi

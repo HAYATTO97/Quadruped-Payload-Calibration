@@ -12,12 +12,23 @@
   그래서 두 레버(`updates_per_step=0`, `learning_starts>ss_n_trials`)를 함께 걸고
   `--check` 가 **양쪽을** 검증해야 한다.
 
+2026-08-25 Codex 반려(20260824_194602) 후속 — 이 테스트가 달라진 점
+  결함 2 가 이 파일에 있었다. 변형 launcher 를 `/tmp/.../bad_*.sh` 에 쓰면 스크립트의
+  `PROJECT="$(dirname $0)/.."` 가 `/tmp` 가 되어, 기대한 계약 FAIL 이 아니라
+  `grep: /tmp/payload_rl/...: No such file` → `SS_DELTA_XY_MAX 를 못 읽었다` 로 죽는다.
+  `returncode != 0` 만 보던 옛 검사는 그 **엉뚱한 실패도 PASS** 처리했다. 그래서
+    ① 변형 파일을 **프로젝트 안**(`PROJ/<tmpdir>/bad.sh` → PROJECT 가 PROJ 로 해석) 에 두고
+    ② case 별 **정확한 실패 메시지**를 assert 하고
+    ③ 선행 gate 통과와 "source-not-found 가 아님" 을 함께 assert 한다.
+  결함 1(추가 `-p` 로 보호 파라미터 override)과 결함 4(폐기 O100 기본 실행)도 여기서 막는다.
+
 검사 항목:
   1. 스크립트가 R120 값을 갖는다 (warmup>=trials, updates_per_step=0, learning_starts>trials)
-  2. 두 레버를 노드에 실제로 전달한다
+  2. 두 레버를 노드에 전달하고, 실행 명령에 무검증 `"$@"` 가 없다
   3. `--check` 가 정책 0회·학습 0회를 **출력**한다
-  4. 계약을 깨는 값이면 `--check` 가 **실패**한다 (fail-closed, 4경우)
-  5. 폐기된 O100 launcher 가 그 사실과 대체 스크립트를 알린다
+  4. 계약을 깨는 값이면 `--check` 가 **정확한 메시지로** 실패한다 (fail-closed, 4경우)
+  5. 추가 CLI 인자로 보호 파라미터를 override 할 수 없다 (6경우) / 화이트리스트만 통과
+  6. 폐기된 O100 은 기본 차단이고 명시 opt-in 에서만 열린다
 """
 from __future__ import annotations
 
@@ -46,12 +57,10 @@ def var(src: str, name: str):
     return float(m.group(1)) if m else None
 
 
-def run_check(path: str, session: str, env_over: dict | None = None):
-    env = dict(os.environ)
-    if env_over:
-        env.update(env_over)
-    return subprocess.run(["bash", path, "--check", session],
-                          capture_output=True, text=True, env=env)
+def run_check(path: str, session: str, extra: list[str] | None = None,
+              pre: list[str] | None = None):
+    cmd = ["bash", path] + (pre or []) + ["--check", session] + (extra or [])
+    return subprocess.run(cmd, capture_output=True, text=True, env=dict(os.environ))
 
 
 def main() -> int:
@@ -69,10 +78,16 @@ def main() -> int:
     check(var(src, "X_HALF") == 0.04 and var(src, "Y_HALF") == 0.06,
           "x±0.04 / y±0.06 유지")
 
-    print("\n2) 두 레버를 노드에 실제로 전달한다")
+    print("\n2) 두 레버를 전달하고 무검증 passthrough 가 없다")
     check("-p updates_per_step:=" in src, "updates_per_step 전달")
     check("-p learning_starts:=" in src, "learning_starts 전달")
     check("-p warmup_steps:=" in src, "warmup_steps 전달")
+    execline = src[src.index("exec ros2"):]
+    check('"$@"' not in execline,
+          "실행 명령에 무검증 \"$@\" 없음 (결함 1)", execline.split("\n")[-2][:60])
+    check("EXTRA" in execline, "검증된 EXTRA 배열만 전달")
+    check("PROTECTED_KEYS" in src and "ALLOWED_EXTRA_KEYS" in src,
+          "보호/화이트리스트 목록 존재")
 
     print("\n3) --check 가 정책 0회·학습 0회를 출력한다")
     with tempfile.TemporaryDirectory() as td:
@@ -81,40 +96,84 @@ def main() -> int:
         check("정책 행동 0회" in out, "'정책 행동 0회' 표시")
         check("online update = 0회" in out or "학습 0회" in out, "'학습 0회' 표시")
         check("offline_after_collection" in out, "학습 단계 표시")
-        check("노드가 그 네 게이트로 실제 분기함을 소스에서 확인" in out,
-              "노드 소스 게이트 확인 단계 통과")
-        # 설치본 미반영이면 여기서 FAIL 하는 것이 정상이다
-        check("ss_delta_y_range" in out or r.returncode == 0,
-              "설치본 미반영은 의도된 FAIL 로 보고된다", f"rc={r.returncode}")
+        check("저장소 소스 게이트 5건 통과" in out, "저장소 소스 게이트 통과")
+        check("추가 인자 = 없음" in out, "추가 인자 없음을 명시")
+        # 빌드 미반영이면 여기서 FAIL 하는 것이 정상이다. 단 **빌드 게이트로** 실패해야 한다.
+        build_gate = ("실행 모듈" in out) or ("설치본" in out)
+        check(r.returncode == 0 or build_gate,
+              "빌드 미반영은 실행-모듈/설치본 게이트로 보고된다", f"rc={r.returncode}")
 
-    print("\n4) 계약을 깨면 --check 가 실패한다 (fail-closed)")
+    print("\n4) 계약을 깨면 --check 가 정확한 메시지로 실패한다 (fail-closed)")
+    # 변형 파일을 **프로젝트 안** 임시 디렉토리에 둔다 → dirname/.. == PROJ 로 해석돼
+    # 노드 소스를 정상적으로 찾는다. /tmp 에 두면 source-not-found 로 오탐한다.
     cases = [
-        ("WARMUP=119", "warmup < trials"),
-        ("UPDATES_PER_STEP=1", "updates_per_step != 0"),
-        ("LEARNING_STARTS=100", "learning_starts <= trials"),
-        ("Y_HALF=0.6", "단위 착오 y=0.6"),
+        ("WARMUP=119", "warmup(119) < ss_n_trials(120)", True),
+        ("UPDATES_PER_STEP=1", "updates_per_step=1 — R120 은 수집 중 학습 0회다", True),
+        ("LEARNING_STARTS=100", "learning_starts(100) <= ss_n_trials(120)", True),
+        ("Y_HALF=0.6", "Δy=0.6 가 (0,0.15] 밖이다", False),
     ]
-    with tempfile.TemporaryDirectory() as td:
-        for repl, label in cases:
+    with tempfile.TemporaryDirectory(dir=PROJ) as td:
+        for repl, expect, needs_range_ok in cases:
             k, v = repl.split("=")
             bad = re.sub(rf"^{k}=[0-9.]+", f"{k}={v}", src, count=1, flags=re.M)
             bp = os.path.join(td, f"bad_{k}.sh")
             open(bp, "w").write(bad)
             rb = run_check(bp, os.path.join(td, f"s_{k}"))
             out = rb.stdout + rb.stderr
-            # 설치본 FAIL 보다 **먼저** 계약 FAIL 이 나야 한다
-            early = "설치본에" not in out
-            check(rb.returncode != 0 and early,
-                  f"{label} → 계약 단계에서 FAIL", f"rc={rb.returncode}")
+            check(rb.returncode != 0, f"{repl} → rc != 0", f"rc={rb.returncode}")
+            check(expect in out, f"{repl} → 기대 메시지", expect)
+            # 엉뚱한 이유로 죽으면 테스트 실패다 (옛 오탐의 정체)
+            wrong = [t for t in ("No such file", "SS_DELTA_XY_MAX 를 못 읽었다",
+                                 "코드가 없다") if t in out]
+            check(not wrong, f"{repl} → source-not-found 오탐 아님", ",".join(wrong))
+            # 계약 단계에서 죽어야 한다. 빌드 게이트까지 가면 안 된다.
+            late = [t for t in ("설치본", "실행 모듈") if t in out]
+            check(not late, f"{repl} → 빌드 게이트 이전에 FAIL", ",".join(late))
+            if needs_range_ok:
+                check("[ok] 계약 검증" in out, f"{repl} → 선행 range gate 는 통과했다")
 
-    print("\n5) 폐기된 O100 launcher 가 대체 스크립트를 알린다")
+    print("\n5) 추가 CLI 인자로 계약을 못 바꾼다 (결함 1)")
+    over = [
+        (["-p", "updates_per_step:=1"], "보호 파라미터 override 금지: 'updates_per_step'"),
+        (["-p", "warmup_steps:=32"], "보호 파라미터 override 금지: 'warmup_steps'"),
+        (["-p", "ss_delta_y_range:=0.6"], "보호 파라미터 override 금지: 'ss_delta_y_range'"),
+        (["-p", "ss_n_trials:=100"], "보호 파라미터 override 금지: 'ss_n_trials'"),
+        (["--params-file", "/tmp/x.yaml"], "허용되지 않은 추가 인자: '--params-file'"),
+        (["-p", "unknown_key:=1"], "화이트리스트에 없는 파라미터: 'unknown_key'"),
+        (["-p", "updates_per_step=1"], "파라미터 형식이 아니다"),
+    ]
+    with tempfile.TemporaryDirectory() as td:
+        for extra, expect in over:
+            ro = run_check(R120, os.path.join(td, "ov"), extra=extra)
+            out = ro.stdout + ro.stderr
+            label = " ".join(extra)
+            check(ro.returncode != 0, f"{label} → 거부", f"rc={ro.returncode}")
+            check(expect in out, f"{label} → 기대 메시지", expect)
+            check("[ok]" not in out, f"{label} → 게이트 진입 전 거부")
+        # 화이트리스트 키는 통과하고 --check 에 그대로 보인다
+        rw = run_check(R120, os.path.join(td, "wl"), extra=["-p", "rich_display:=true"])
+        outw = rw.stdout + rw.stderr
+        check("추가 인자(표시 전용" in outw, "화이트리스트 키는 배너에 표시")
+        check("[ok] R120 계약" in outw, "화이트리스트 키는 계약 게이트를 막지 않는다")
+
+    print("\n6) 폐기된 O100 은 기본 차단, 명시 opt-in 에서만 열린다 (결함 4)")
     o = open(O100).read()
     check("폐기" in o, "O100 에 폐기 표시")
     check("s2_collect_sitea_r120.sh" in o, "대체 스크립트 경로 명시")
+    check("--allow-deprecated-o100" in o, "명시 opt-in 플래그 존재")
     with tempfile.TemporaryDirectory() as td:
-        ro = run_check(O100, os.path.join(td, "o100_probe"))
-        check("s2_collect_sitea_r120.sh" in (ro.stdout + ro.stderr),
-              "--check 출력에도 대체 경로가 보인다")
+        rd = run_check(O100, os.path.join(td, "o100_default"))
+        outd = rd.stdout + rd.stderr
+        check(rd.returncode != 0, "opt-in 없으면 실행 차단", f"rc={rd.returncode}")
+        check("기본 실행이 차단된다" in outd, "차단 이유 표시")
+        check("s2_collect_sitea_r120.sh" in outd, "차단 메시지에 대체 경로")
+        check("[ok]" not in outd, "차단은 어떤 게이트보다 먼저다")
+
+        ra = run_check(O100, os.path.join(td, "o100_optin"),
+                       pre=["--allow-deprecated-o100"])
+        outa = ra.stdout + ra.stderr
+        check("기본 실행이 차단된다" not in outa, "opt-in 이면 차단 해제")
+        check("[ok]" in outa, "opt-in 이면 계약 게이트까지 진행")
 
     print()
     if FAILS:

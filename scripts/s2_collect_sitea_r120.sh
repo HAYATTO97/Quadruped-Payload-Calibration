@@ -25,6 +25,20 @@
 # 이 스크립트가 정하지 않는다. IS/DM/DR 은 학습법이 아니라 OPE estimator 이고 현 정본 주 OPE 는
 # cross-fitted DM 이다.
 #
+# ── 2026-08-25 Codex 반려(20260824_194602) 후속 수정 3건 ────────────────────────
+# ① **추가 CLI 인자 기본 거부.** 이전 판은 고정 PARAMS 뒤에 `"$@"` 를 그대로 붙여서
+#    `-p updates_per_step:=1` 같은 뒤 인자가 계약을 덮어쓸 수 있었고 `--check` 는 그것을
+#    보지도 않았다. 이제 남는 인자를 **아래 파서 하나**로 검사하고, PROTECTED 키는 거부하며
+#    ALLOWED_EXTRA(표시 전용) 밖의 키·`-p` 아닌 토큰은 전부 거부한다.
+#    `--check` 와 실제 실행이 **같은 파서·같은 EXTRA 배열**을 쓴다.
+# ② **실행 모듈 게이트.** 이전 판은 계약 게이트를 저장소 소스에서만 grep 하고 실행은 설치본을
+#    했다. 게다가 `install/payload_rl/lib/payload_rl/sac_calibrator` 는 **easy-install stub
+#    (≈1KB entry script)** 이라 `grep ss_delta_y_range` 가 **어떤 빌드에서도 통과할 수 없는**
+#    영구 red gate 였다. 실제 import 되는 모듈(egg-link/.pth 대상)을 찾아 **같은 게이트 5건을
+#    거기서도** 돌리고 `session_contract.py` 필드까지 확인한다.
+# ③ 변형 테스트는 프로젝트 경로 안에서 돌리고 case 별 **정확한 실패 메시지**를 검사한다
+#    (tools/tests/test_r120_launcher_contract.py).
+#
 # ⚠ y 만 넓힌다. x 까지 0.06 이 되면 회귀다 — 08-10 실측에서 d_lateral_limit 4건이 전부
 #   y>=+0.0508 이고 x축·음수쪽 실패는 0건이라 축·방향별 위험이 다르다.
 # ⚠ 단위: 0.6 m 는 0.06 m 의 10배다. 노드가 SS_DELTA_XY_MAX=0.15 로 거부하지만
@@ -32,7 +46,8 @@
 #
 # 사용:
 #   bash scripts/s2_collect_sitea_r120.sh --check <세션명>   # 로봇 안 움직임
-#   bash scripts/s2_collect_sitea_r120.sh <세션명> [추가 -p ...]
+#   bash scripts/s2_collect_sitea_r120.sh <세션명>
+#   추가 인자는 기본 거부다. 표시 전용 키만 예외: -p rich_display:=true
 set -euo pipefail
 
 X_HALF=0.04
@@ -44,14 +59,54 @@ UPDATES_PER_STEP=0
 LEARNING_STARTS=1000000   # ss_n_trials 보다 훨씬 크게 → 버퍼가 학습 문턱에 못 닿는다
 MAX_HALF=0.15          # 노드의 SS_DELTA_XY_MAX 와 같은 값. 어긋나면 아래에서 잡는다
 
+# 이 키들은 R120 계약을 정의한다 — CLI override 를 **절대** 허용하지 않는다.
+PROTECTED_KEYS="ss_n_trials warmup_steps updates_per_step learning_starts batch_size \
+ss_delta_x_range ss_delta_y_range ss_delta_mass_range ss_buffer_success_only \
+resume results_dir ss_checkpoint_every_trials mode lateral_source enable_marker \
+ss_forward_distance_source ss_min_marker_dist_m enable_rosbag \
+init_offset_x init_offset_y payload_mass auto_continue"
+# 계약과 무관한 표시 전용 키만 허용한다.
+ALLOWED_EXTRA_KEYS="rich_display"
+
+fail() { echo "[FAIL] $*" >&2; exit 1; }
+
 CHECK=0
 if [ "${1:-}" = "--check" ]; then CHECK=1; shift; fi
 SESSION="${1:?세션명을 주세요 (예: sitea_4.0m_r120_20260825_v1)}"; shift || true
 
+# ── 추가 인자 파서 (fail closed, --check 와 실행이 공유한다) ───────────────────
+EXTRA=()
+while [ "$#" -gt 0 ]; do
+  a="$1"; shift
+  case "$a" in
+    -p)
+      [ "$#" -gt 0 ] || fail "'-p' 뒤에 파라미터가 없다"
+      kv="$1"; shift ;;
+    -p*)
+      kv="${a#-p}" ;;
+    *)
+      fail "허용되지 않은 추가 인자: '$a'
+       이 launcher 는 '-p <허용키>:=<값>' 만 받는다 (--ros-args/--params-file 포함 금지).
+       계약을 바꾸려면 이 스크립트를 고치고 커밋할 것 — CLI 로는 못 바꾼다." ;;
+  esac
+  [ "${kv%%:=*}" != "$kv" ] || fail "파라미터 형식이 아니다: '$kv' (key:=value 여야 한다)"
+  key="${kv%%:=*}"
+  case " $PROTECTED_KEYS " in
+    *" $key "*) fail "보호 파라미터 override 금지: '$key'
+       R120 계약(전량 무작위·수집 중 학습 0회·상자·보상·경로)을 정의하는 키다.
+       바꿔야 한다면 스크립트를 수정·커밋하고 Codex 재검증을 받을 것." ;;
+  esac
+  case " $ALLOWED_EXTRA_KEYS " in
+    *" $key "*) : ;;
+    *) fail "화이트리스트에 없는 파라미터: '$key' (허용: $ALLOWED_EXTRA_KEYS)" ;;
+  esac
+  EXTRA+=(-p "$kv")
+done
+
 PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
 WS=~/chamdog_ws
 RESULTS="$WS/results/payload_rl_stationary/$SESSION"
-fail() { echo "[FAIL] $*" >&2; exit 1; }
+SRC_NODE="$PROJECT/payload_rl/payload_rl/sac_calibrator.py"
 
 echo "════════════════════════════════════════════════════════"
 echo " Site-A R120 수집 계약 (전량 무작위 · 수집 중 학습 없음)"
@@ -63,6 +118,11 @@ echo "   online update = 0회  (updates_per_step=$UPDATES_PER_STEP, learning_sta
 echo "   학습 단계    = offline_after_collection (B/C 모두 이 buffer 로 사후 학습)"
 echo "   ss_n_trials  = $N_TRIALS  (정확히 $N_TRIALS valid transition 에서 정지)"
 echo "   resume = false / 결과 경로 = $RESULTS"
+if [ "${#EXTRA[@]}" -gt 0 ]; then
+  echo "   추가 인자(표시 전용, 계약 무관) = ${EXTRA[*]}"
+else
+  echo "   추가 인자 = 없음 (보호 파라미터 override 는 거부된다)"
+fi
 echo "════════════════════════════════════════════════════════"
 
 # ── 계약 자체 검증 (fail closed) ─────────────────────────────
@@ -73,28 +133,35 @@ awk -v x="$X_HALF" -v y="$Y_HALF" -v m="$MAX_HALF" 'BEGIN{
     3) fail "Δy=$Y_HALF 가 (0,$MAX_HALF] 밖이다 — 0.06 을 0.6 으로 적지 않았나" ;;
     4) fail "Δx($X_HALF) > Δy($Y_HALF) — 이 계약은 y 만 넓히는 것이다" ;;
   esac
-NODE_MAX=$(grep -oP '^SS_DELTA_XY_MAX\s*=\s*\K[0-9.]+' \
-           "$PROJECT/payload_rl/payload_rl/sac_calibrator.py" || true)
-[ -n "$NODE_MAX" ] || fail "노드에서 SS_DELTA_XY_MAX 를 못 읽었다"
-[ "$NODE_MAX" = "$MAX_HALF" ] || fail "노드 상한($NODE_MAX) 과 스크립트 상한($MAX_HALF) 불일치"
-echo "[ok] 계약 검증: Δx<Δy, 둘 다 (0,$MAX_HALF], 노드 상한과 일치"
+echo "[ok] 계약 검증: Δx<Δy, 둘 다 (0,$MAX_HALF]"
 
-# ── R120 고유 계약: 정책 행동 0회 · 학습 0회 (fail closed) ──────
+# ── R120 고유 계약: 정책 행동 0회 · 학습 0회 (파일 접근 없는 수치 게이트) ──────
 [ "$WARMUP" -ge "$N_TRIALS" ] || fail "warmup($WARMUP) < ss_n_trials($N_TRIALS) — 전량 무작위가 아니다"
 [ "$UPDATES_PER_STEP" -eq 0 ] || fail "updates_per_step=$UPDATES_PER_STEP — R120 은 수집 중 학습 0회다"
 [ "$LEARNING_STARTS" -gt "$N_TRIALS" ] || fail "learning_starts($LEARNING_STARTS) <= ss_n_trials($N_TRIALS) — 버퍼가 학습 문턱에 닿는다"
-# 노드가 정말 이 두 레버로 게이팅하는지 소스에서 확인한다 (계약이 코드와 어긋나면 거부)
-grep -q 'n_updates = int(self._p("updates_per_step"))' "$PROJECT/payload_rl/payload_rl/sac_calibrator.py" \
-  || fail "노드가 updates_per_step 으로 갱신 횟수를 정하지 않는다 — 계약이 코드와 어긋난다"
-grep -q 'if n < self._learning_starts():' "$PROJECT/payload_rl/payload_rl/sac_calibrator.py" \
-  || fail "노드가 learning_starts 문턱으로 조기 반환하지 않는다 — 계약이 코드와 어긋난다"
-grep -q 'return max(int(self._p("batch_size")), int(self._p("learning_starts")))' \
-  "$PROJECT/payload_rl/payload_rl/sac_calibrator.py" \
-  || fail "_learning_starts() 정의가 예상과 다르다 — 문턱 계산을 재확인할 것"
-grep -q "_total_steps < warmup_steps" "$PROJECT/payload_rl/payload_rl/sac_calibrator.py" \
-  || fail "노드가 warmup_steps 로 무작위/정책을 가르지 않는다 — 계약이 코드와 어긋난다"
 echo "[ok] R120 계약: 정책 행동 0회(warmup>=trials) · 학습 0회(updates_per_step=0 AND learning_starts>trials)"
-echo "[ok] 노드가 그 네 게이트로 실제 분기함을 소스에서 확인"
+
+# ── 계약이 코드와 어긋나면 거부한다. 소스와 **실행 모듈** 양쪽에서 같은 5건을 본다 ──
+gate_node() {
+  local f="$1" lbl="$2" nm
+  [ -f "$f" ] || fail "$lbl 코드가 없다: $f"
+  nm=$(grep -oP '^SS_DELTA_XY_MAX\s*=\s*\K[0-9.]+' "$f" || true)
+  [ -n "$nm" ] || fail "$lbl: SS_DELTA_XY_MAX 를 못 읽었다 ($f)
+       stale/부분 빌드이거나 파일이 노드 소스가 아니다 — sync/build 필요"
+  [ "$nm" = "$MAX_HALF" ] || fail "$lbl 상한($nm) 과 스크립트 상한($MAX_HALF) 불일치"
+  grep -q 'n_updates = int(self._p("updates_per_step"))' "$f" \
+    || fail "$lbl: 노드가 updates_per_step 으로 갱신 횟수를 정하지 않는다 — 계약이 코드와 어긋난다"
+  grep -q 'if n < self._learning_starts():' "$f" \
+    || fail "$lbl: 노드가 learning_starts 문턱으로 조기 반환하지 않는다 — 계약이 코드와 어긋난다"
+  grep -q 'return max(int(self._p("batch_size")), int(self._p("learning_starts")))' "$f" \
+    || fail "$lbl: _learning_starts() 정의가 예상과 다르다 — 문턱 계산을 재확인할 것"
+  grep -q '_total_steps < warmup_steps' "$f" \
+    || fail "$lbl: 노드가 warmup_steps 로 무작위/정책을 가르지 않는다 — 계약이 코드와 어긋난다"
+  grep -q 'ss_delta_y_range' "$f" \
+    || fail "$lbl: ss_delta_y_range 가 없다 — 축 분리(x±0.04/y±0.06) 변경이 반영되지 않았다"
+}
+gate_node "$SRC_NODE" "저장소 소스"
+echo "[ok] 저장소 소스 게이트 5건 통과 (updates_per_step·learning_starts·_learning_starts·warmup·y축)"
 
 # ── 출력 충돌 ────────────────────────────────────────────────
 [ -e "$RESULTS" ] && fail "결과 경로가 이미 있다: $RESULTS (세션명을 바꿀 것)"
@@ -113,16 +180,45 @@ for pat in "lib/payload_rl/sac_calibrator" "ros2 bag record"; do
 done
 echo "[ok] calibrator/rosbag 미실행"
 
-# ── 설치본 config 존재 ───────────────────────────────────────
+# ── 설치본 config·entry point 존재 ───────────────────────────
 CFG="$WS/install/payload_rl/share/payload_rl/config/sac_stationary_config.yaml"
 [ -f "$CFG" ] || fail "설치본 config 가 없다: $CFG (sync/build 필요)"
 INSTALLED_NODE="$WS/install/payload_rl/lib/payload_rl/sac_calibrator"
 [ -f "$INSTALLED_NODE" ] || fail "설치본 노드가 없다: $INSTALLED_NODE"
-if ! grep -q "ss_delta_y_range" "$INSTALLED_NODE"; then
-  fail "설치본에 ss_delta_y_range 가 없다 — 축 분리 변경이 아직 반영되지 않았다.
-       사용자 승인 아래 'bash scripts/sync_to_ws.sh --apply --build' 를 먼저 할 것"
-fi
-echo "[ok] 설치본에 축 분리 파라미터 반영됨"
+
+# ── 실행 시 실제로 import 되는 모듈에서 같은 게이트를 다시 본다 ────────────────
+# `$INSTALLED_NODE` 자체는 easy-install entry script(≈1KB) 라서 계약 문자열이 들어 있을
+# 수 없다. 그것을 grep 하는 건 영구 red gate 였다. develop/egg-link 설치에서는 코드가
+# `build/payload_rl/payload_rl/` 에 있으므로 egg-link/.pth 를 따라가 실물을 찾는다.
+resolve_runtime_pkg() {
+  local sp lnk target
+  for sp in "$WS"/install/payload_rl/lib/python3*/site-packages; do
+    [ -d "$sp" ] || continue
+    if [ -f "$sp/payload_rl/sac_calibrator.py" ]; then echo "$sp/payload_rl"; return 0; fi
+    for lnk in "$sp"/*.egg-link "$sp"/*.pth; do
+      [ -f "$lnk" ] || continue
+      target="$(head -1 "$lnk" | tr -d '[:space:]')"
+      case "$target" in /*) ;; *) continue ;; esac
+      if [ -f "$target/payload_rl/sac_calibrator.py" ]; then echo "$target/payload_rl"; return 0; fi
+    done
+  done
+  return 1
+}
+RUNTIME_PKG="$(resolve_runtime_pkg || true)"
+[ -n "$RUNTIME_PKG" ] || fail "실행 시 import 되는 payload_rl 모듈을 못 찾았다.
+       site-packages 의 egg-link/.pth 대상을 확인하고, 사용자 승인 아래
+       'bash scripts/sync_to_ws.sh --apply --build' 를 먼저 할 것"
+echo "[ok] 실행 모듈 경로: $RUNTIME_PKG"
+gate_node "$RUNTIME_PKG/sac_calibrator.py" "실행 모듈"
+echo "[ok] 실행 모듈 게이트 5건 통과 — 소스와 실행 대상이 같은 계약을 구현한다"
+
+SC="$RUNTIME_PKG/session_contract.py"
+[ -f "$SC" ] || fail "실행 모듈에 session_contract.py 가 없다: $SC
+       세션 provenance(behavior/online_updates/stage)가 기록되지 않는다 — sync/build 필요"
+for tok in 'def online_updates_enabled' 'uniform_random' 'offline_after_collection' 'planned_valid_trials'; do
+  grep -q "$tok" "$SC" || fail "실행 모듈 session_contract.py 에 '$tok' 이 없다 — stale build 다"
+done
+echo "[ok] 실행 모듈 session_contract 필드 확인 (online_updates_enabled·uniform_random·offline_after_collection·planned_valid_trials)"
 
 PARAMS=(
   -p mode:=stationary -p lateral_source:=marker -p enable_marker:=true
@@ -147,6 +243,12 @@ if [ "$CHECK" = "1" ]; then
   echo
   echo "[--check] 로봇을 움직이지 않았다. 아래 인자로 기동한다:"
   printf '  %s\n' "${PARAMS[@]}"
+  if [ "${#EXTRA[@]}" -gt 0 ]; then
+    echo "[--check] 허용된 추가 인자 (계약 키 아님):"
+    printf '  %s\n' "${EXTRA[@]}"
+  else
+    echo "[--check] 추가 인자 없음 — 실행 명령은 위 목록과 정확히 같다"
+  fi
   echo
   echo "[--check] 전부 통과. 실기 전 별도로 확인할 것: marker/ZED rate·freshness,"
   echo "          바구니·배터리 체결, 출발선, E-stop 접근성."
@@ -159,4 +261,5 @@ source ~/torch_env/bin/activate
 source "$WS/install/setup.bash"
 set -u
 export PYTHONFAULTHANDLER=1
-exec ros2 run payload_rl sac_calibrator --ros-args --params-file "$CFG" "${PARAMS[@]}" "$@"
+exec ros2 run payload_rl sac_calibrator --ros-args --params-file "$CFG" \
+     "${PARAMS[@]}" ${EXTRA[@]+"${EXTRA[@]}"}
