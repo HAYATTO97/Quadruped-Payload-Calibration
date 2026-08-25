@@ -139,6 +139,24 @@ def join_or_die(ledger: CensorLedger, by_uid: dict, dup_uids: list,
         sys.exit(f"ERROR: buffer 행 수 {buf_actions.shape[0]} != {R120_N}")
 
     # ── 집합 결속: **원장 UID→outcome 이 권위** (Codex `20260825_213100` 요구 1) ──
+    # dict 로 접기 **전에** 원장 final 전역 UID 유일성을 본다. 접은 뒤에는 검열↔보존
+    # 사이의 중복이 조용히 사라져, 검열 행이 보존 행으로 덮이고 그 검열 stats 행을
+    # 지우면 1:1 검사를 전부 통과한다 (Codex `20260825_233200` 재현).
+    seen_uid: dict = {}
+    uid_collisions = []
+    for a in ledger.attempts:
+        if a.trial_uid is None:
+            continue
+        prev = seen_uid.get(a.trial_uid)
+        if prev is not None:
+            uid_collisions.append((a.trial_uid, prev.draw_index, prev.outcome,
+                                   a.draw_index, a.outcome))
+        else:
+            seen_uid[a.trial_uid] = a
+    if uid_collisions:
+        sys.exit("ERROR: 원장 final 의 trial_uid 가 전역 중복이다 (uid, draw/outcome 쌍): "
+                 f"{uid_collisions[:5]} — 검열↔보존 중복은 UID 1:1 결속을 무의미하게 "
+                 "만든다. 원장을 먼저 확인할 것")
     led_final = {a.trial_uid: a for a in ledger.attempts if a.trial_uid is not None}
     retained_uids = {a.trial_uid for a in retained}
     stats_uids = set(by_uid)

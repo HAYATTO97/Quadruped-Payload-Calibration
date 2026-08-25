@@ -320,6 +320,38 @@ def main() -> int:
               "retained 인데 bias 없음 → B 사용 불가로 명시 실패",
               (r4.stdout + r4.stderr).strip()[-52:])
 
+    print("\n4c) 검열↔보존 cross-outcome UID 중복 거부 (Codex `20260825_233200` 재현)")
+    with tempfile.TemporaryDirectory() as td:
+        s6 = build_session(td, n_censor=1)
+        led_lines = [json.loads(l) for l in open(s6["ledger"]) if l.strip()]
+        finals = [d for d in led_lines if d.get("phase", "final") == "final"]
+        cen = next(d for d in finals if d["outcome"] != "retained")
+        victim = s6["uids"][60]          # 뒤쪽 retained UID 로 검열 UID 를 덮는다
+        dup_path = os.path.join(td, "dup_ledger.jsonl")
+        with open(dup_path, "w") as f:
+            for d in led_lines:
+                if d["draw_index"] == cen["draw_index"]:
+                    d = dict(d, trial_uid=victim)
+                f.write(json.dumps(d) + "\n")
+        # 덮인 검열 stats 행을 지운다 → draw prefix·행동·retained 120 은 모두 유지되고
+        # UID 집합 검사도 통과한다. 전역 유일성 검사만 이걸 잡는다.
+        st_dup = os.path.join(td, "dup_stats.csv")
+        rows = [r for r in csv.DictReader(open(s6["stats"]))
+                if int(r["trial_uid"]) != cen["trial_uid"]]
+        with open(st_dup, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
+            w.writeheader()
+            [w.writerow(x) for x in rows]
+        r6 = run(s6, expect_fail=True, ledger=dup_path, stats=st_dup)
+        msg6 = r6.stdout + r6.stderr
+        check(r6.returncode != 0 and "전역 중복" in msg6,
+              "**검열 UID 를 보존 UID 로 덮고 그 stats 행을 지운 세션 거부**",
+              msg6.strip()[-58:])
+        # 같은 조작에서 원본 원장은 여전히 통과해야 한다 (거부가 과도하지 않음을 확인)
+        r6b = run(s6, "--out", os.path.join(td, "ok.json"))
+        check(r6b.returncode == 0, "조작 전 원본 세션은 통과",
+              f"rc={r6b.returncode} {(r6b.stdout + r6b.stderr).strip()[-50:]}")
+
     print("\n5) 검열 draw gap 은 허용")
     with tempfile.TemporaryDirectory() as td:
         s = build_session(td, n_censor=3)
