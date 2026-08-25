@@ -634,7 +634,10 @@ def main():
           f"(init/batch seed={args.seed})")
     if args.val_split == "psh":
         # H 가 학습·검증 어디에도 없음을 매 실행에서 확인한다 (사전등록 §3.3 "1회 개봉").
-        from payload_rl.offline_selection import time_ordered_split
+        from payload_rl.offline_selection import assert_r120_buffer, time_ordered_split
+        err = assert_r120_buffer(data)      # F2: 정확히 120행·3축·유한값 (fail-closed)
+        if err:
+            sys.exit(f"ERROR: psh(R120) 계약 위반 — {err}")
         _sp = time_ordered_split(n)
         _n_h = len(_sp.H)
         assert len(train["rewards"]) == len(_sp.P), "P 블록 크기 불일치"
@@ -664,10 +667,25 @@ def main():
         print(f"  [warn] train set ({len(train['rewards'])}) < batch_size "
               f"({args.batch_size}) — sampling with replacement")
 
+    # ── F1 (Codex `20260825_193212`) — 학습 경로에 넘기는 "buffer_data" 는
+    #    action bounds/scale/bias 와 validation coverage 의 근거다. 전체 data 를 넘기면
+    #    **H 가 checkpoint 의 action scale 에 들어간다** → "H 는 어디에도 없다" 가 거짓이 된다.
+    #    psh 모드에서는 **P(train) 만** 넘긴다.
+    bounds_data = train if args.val_split == "psh" else data
+    if args.val_split == "psh":
+        print("  [split] psh — action bounds/coverage 근거도 **P 만** 쓴다 "
+              "(H 는 scale·통계·진단 어디에도 들어가지 않는다)")
+        # 승격 자유도 차단: final checkpoint 만 채점한다는 사전등록 §3 을 코드로 강제한다.
+        if args.patience and args.patience > 0:
+            sys.exit("ERROR: psh(R120) 경로에서는 early stop 을 쓰지 않는다 — "
+                     "--patience 0 으로 실행할 것 (사전등록 §3: final checkpoint 만 채점)")
+        if getattr(args, "require_beat_baseline", False):
+            sys.exit("ERROR: psh(R120) 경로에서는 --require-beat-baseline 을 쓰지 않는다 "
+                     "(기준선 비교는 H 에서 한 번만 의미를 갖는다)")
     if args.mode in ("offline_sac", "td3_bc", "cql"):
-        train_offline_sac(args, data, train, val)
+        train_offline_sac(args, bounds_data, train, val)
     elif args.mode == "bc":
-        train_bc(args, data, train, val)
+        train_bc(args, bounds_data, train, val)
 
 
 if __name__ == "__main__":

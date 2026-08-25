@@ -124,15 +124,21 @@ def support_report(det: np.ndarray, actions: np.ndarray) -> dict:
             "dense_frac": float(dense.mean()),
             "eligible_frac": float((inside & dense).mean()),
         }
+    # 사전등록 §3.2/§4(a): **세 축 중 하나라도** S 국소 support 실패면 채점·승격 불가다.
+    # 이전 판은 구 `model_selection_spec` 의 "dy 만 부적격, dx·dmass warn" 규칙을 썼다 —
+    # 동결 문서가 이긴다 (Codex `20260825_193212` F5). 축별 상세는 진단으로 남긴다.
+    failing = [ax for ax in AXES if per[ax]["eligible_frac"] < 1.0]
+    all_ok = not failing
     dy_ok = per["dy"]["eligible_frac"] >= 1.0
-    all_ok = all(per[ax]["eligible_frac"] >= 1.0 for ax in AXES)
     return {
         "per_axis": per,
-        "dy_eligible": bool(dy_ok),          # 실패 = 채점 불가 (외삽)
-        "all_axes_eligible": bool(all_ok),   # 실패 = 물리 승격 불가
-        "verdict": ("eligible" if all_ok else
-                    "dy_ok_other_warn" if dy_ok else "dy_out_of_support"),
-        "note": "dy 실패는 채점 불가, dx·dmass 실패는 warn (사전등록 §3.2·§4(a)).",
+        "eligible": bool(all_ok),            # **판정**: 세 축 모두 통과해야 채점·승격 가능
+        "failing_axes": failing,
+        "dy_eligible": bool(dy_ok),          # 진단: 어느 축이 깼는지 구분용 (판정 아님)
+        "all_axes_eligible": bool(all_ok),   # 하위 호환 (= eligible)
+        "verdict": "eligible" if all_ok else "ineligible",
+        "note": ("세 축 중 하나라도 S 국소 support 실패 → 채점·승격 불가 (사전등록 §3.2·§4(a)). "
+                 "failing_axes 는 진단용이며 판정은 eligible 한 필드다."),
     }
 
 
@@ -272,7 +278,8 @@ def main() -> int:
     print("  support(축별) " + "  ".join(
         f"{ax}: 범위내 {sup['per_axis'][ax]['inside_frac']:.2f}/"
         f"국소 {sup['per_axis'][ax]['dense_frac']:.2f}" for ax in AXES)
-        + f"  → {sup['verdict']}")
+        + f"  → {sup['verdict']}"
+        + (f" (실패축 {sup['failing_axes']})" if sup["failing_axes"] else ""))
     if "q_sweep" in rep:
         q = rep["q_sweep"]
         # 경계 표시를 조건부 접미사로 붙인다 — 예전엔 `range …:.5f} ` 뒤에 빈 문자열이

@@ -78,6 +78,35 @@ def time_ordered_split(n: int, fracs: Sequence[float] = SPLIT_FRACS) -> Split:
     return sp
 
 
+R120_N = 120                          # 사전등록이 인덱스 0–71/72–95/96–119 로 고정한 행 수
+
+
+def assert_r120_buffer(data: dict, n_expected: int = R120_N) -> str:
+    """R120 계약을 fail-closed 로 검사한다 (Codex `20260825_193212` F2).
+
+    `time_ordered_split(n)` 은 임의 n 을 60/20/20 으로 나눈다 — n=100 이 조용히 통과하면
+    사전등록의 고정 인덱스(0–71/72–95/96–119)와 실제 분할이 어긋난다.
+    문제가 있으면 사유 문자열, 정상이면 빈 문자열.
+    """
+    need = ("states", "actions", "rewards", "d_laterals")
+    missing = [k for k in need if k not in data]
+    if missing:
+        return f"필수 배열이 없다: {missing}"
+    n = len(np.asarray(data["rewards"]).reshape(-1))
+    if n != int(n_expected):
+        return f"행 수가 {n} 이다 — R120 은 정확히 {n_expected} 행이어야 한다"
+    for k in need:
+        arr = np.asarray(data[k])
+        if arr.shape[0] != n:
+            return f"'{k}' 행 수 불일치: {arr.shape[0]} != {n}"
+        if not np.all(np.isfinite(np.asarray(arr, dtype=float))):
+            return f"'{k}' 에 비유한 값이 있다"
+    a = np.asarray(data["actions"], dtype=float)
+    if a.ndim != 2 or a.shape[1] != 3:
+        return f"actions 는 (n, 3) 이어야 한다: {a.shape}"
+    return ""
+
+
 def non_cliff_mask(d_lateral: Sequence[float],
                    limit: float = CLIFF_D_LATERAL) -> np.ndarray:
     """cliff 는 보상 크기가 아니라 **별개의 안전 사건**이다 → DM 적합에서만 제외한다.
@@ -244,6 +273,17 @@ def s_local_support(candidate: Sequence[float], s_actions: np.ndarray,
 
 
 # ── 후보 순위 ────────────────────────────────────────────────────────────────
+def cid_sort_key(cid: str):
+    """동률 tiebreak 키 — **seed 번호(수치)** 우선, 그 다음 문자열.
+
+    사전등록은 "seed 번호 최소" 다. 사전순만 쓰면 `seed9` 가 `seed11` 보다 커진다
+    (Codex `20260825_193212` F3).
+    """
+    import re
+    m = re.search(r"(\d+)\s*$", str(cid))
+    return (int(m.group(1)) if m else float("inf"), str(cid))
+
+
 @dataclass
 class Candidate:
     """후보 정책. `actions` 는 **S 상태별 결정적 행동** 행렬 `(n_states, 3)` 이다.
@@ -294,13 +334,13 @@ def rank_candidates(fit: DMFit, candidates: Sequence[Candidate],
         g = None if ps_actions is None else global_support(c.actions, ps_actions)["promotable"]
         out.append(Candidate(c.cid, c.actions, score, sup, sup["eligible"], g))
     elig = [c for c in out if c.eligible]
-    ranked = sorted(elig, key=lambda c: (-c.score, c.cid))
+    ranked = sorted(elig, key=lambda c: (-c.score, cid_sort_key(c.cid)))
     tie: List[str] = []
     winner = None
     if ranked:
         top = ranked[0].score
         tie = [c.cid for c in ranked if (top - c.score) < float(tie_margin)]
-        winner = sorted(tie)[0] if len(tie) > 1 else ranked[0].cid
+        winner = sorted(tie, key=cid_sort_key)[0] if len(tie) > 1 else ranked[0].cid
     return {"underdetermined": False, "winner": winner, "tie_group": tie,
             "tie_margin": float(tie_margin),
             "ranked": [c.to_dict() for c in ranked],

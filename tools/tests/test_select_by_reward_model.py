@@ -56,8 +56,11 @@ def make_buffer(path: str, n: int = 120, seed: int = 3, cliffs=(5, 80)) -> dict:
     return {"A": A, "R": R, "D": D, "S": S}
 
 
-def run_sel(*extra, expect_fail=False):
-    r = subprocess.run([PY_BIN, SELECTOR, *extra], capture_output=True, text=True)
+def run_sel(*extra, expect_fail=False, env=None):
+    e = dict(os.environ)
+    if env:
+        e.update(env)
+    r = subprocess.run([PY_BIN, SELECTOR, *extra], capture_output=True, text=True, env=e)
     if not expect_fail and r.returncode != 0:
         print(r.stdout[-1500:]); print(r.stderr[-1500:])
     return r
@@ -84,16 +87,18 @@ def main() -> int:
     check(r_mid["verdict"] == "eligible" and r_mid["dy_eligible"], "중앙 후보는 자격 있음")
     check(set(r_mid["per_axis"]) == set(AXES), "축별 보고")
     r_dy = support_report(np.tile([0.0, 0.10, 0.0], (20, 1)), actions)
-    check(r_dy["verdict"] == "dy_out_of_support" and not r_dy["dy_eligible"],
-          "dy 가 밖이면 **채점 불가**")
+    check(r_dy["verdict"] == "ineligible" and r_dy["failing_axes"] == ["dy"],
+          "dy 가 밖이면 채점 불가")
     r_dx = support_report(np.tile([0.10, 0.02, 0.0], (20, 1)), actions)
-    check(r_dx["verdict"] == "dy_ok_other_warn" and r_dx["dy_eligible"]
-          and not r_dx["all_axes_eligible"],
-          "dx 만 밖이면 dy 는 채점 가능하고 물리 승격은 불가 (두 층 분리)")
+    check(r_dx["verdict"] == "ineligible" and r_dx["failing_axes"] == ["dx"],
+          "**dx 만 밖이어도 부적격** — 세 축 모두 fail-closed (F5, 사전등록 §3.2)")
+    r_dm = support_report(np.tile([0.0, 0.02, 5.0], (20, 1)), actions)
+    check(r_dm["verdict"] == "ineligible" and r_dm["failing_axes"] == ["dmass"],
+          "dmass 만 밖이어도 부적격")
     check(LOCAL_WINDOWS == {"dx": 0.010, "dy": 0.015, "dmass": 0.50},
           "국소 창이 사전등록 값과 같다")
     sparse = np.array([[0.0, 0.0, 0.0], [0.03, 0.05, 1.5]])
-    check(support_report(np.array([[0.03, 0.05, 1.5]]), sparse)["dy_eligible"] is False,
+    check(support_report(np.array([[0.03, 0.05, 1.5]]), sparse)["eligible"] is False,
           "국소 표본 부족도 채점 불가")
 
     print("\n3) T4 — y* 가 채점 경로에 없다")
@@ -112,12 +117,12 @@ def main() -> int:
         acts = {}
         for cid, dy in (("seed11", 0.015), ("seed12", -0.02), ("seed13", 0.30)):
             p = os.path.join(td, f"{cid}.json")
-            json.dump([[0.0, dy, 0.0]] * 24, open(p, "w"))
+            json.dump([[0.0, dy, 0.0]] * 24, open(p, "w"))   # S 행 수(24)와 같아야 한다
             acts[cid] = p
         r = run_sel("--buffer", buf, "--results-dir", td,
-                    *[f"--candidate-actions={cid}={p}" for cid, p in acts.items()])
+                    *[f"--test-only-candidate-actions={cid}={p}" for cid, p in acts.items()])
         check(r.returncode == 0, "정상 종료", f"rc={r.returncode}")
-        rep = json.load(open(os.path.join(td, "selection_report.json")))
+        rep = json.load(open(os.path.join(td, "selection_report.test_only.json")))
         check(rep["split"] == {"P": [0, 71], "S": [72, 95], "H": [96, 119]},
               "3분할 기록", str(rep["split"]))
         check(rep["s_non_cliff_rows"] == 23, "S 의 cliff 1행(80) 제외",
@@ -137,41 +142,148 @@ def main() -> int:
               "coverage 판정 기록", rep["coverage"]["verdict"])
         # H 를 열지 않는 실행은 몇 번이든 안전하다
         r2 = run_sel("--buffer", buf, "--results-dir", td,
-                     *[f"--candidate-actions={cid}={p}" for cid, p in acts.items()])
+                     *[f"--test-only-candidate-actions={cid}={p}" for cid, p in acts.items()])
         check(r2.returncode == 0, "H 미개봉 실행은 반복 가능")
 
-        print("\n5) T2 — H 개봉 1회 가드")
+        print("\n5) T2 — 격리 경로는 H 를 열 수 없다 (F3)")
         hp = os.path.join(td, "seed11_h.json")
         json.dump([[0.0, 0.015, 0.0]] * 24, open(hp, "w"))
-        # S 상태 행동을 H 에 재사용하면 안 되므로 --h-actions 를 따로 준다
-        r_noh = run_sel("--buffer", buf, "--results-dir", td,
-                        f"--candidate-actions=seed11={acts['seed11']}",
-                        "--winner", "seed11", "--open-h", expect_fail=True)
-        check(r_noh.returncode != 0 and "H 상태별 행동" in (r_noh.stdout + r_noh.stderr),
-              "H 상태 행동 없이 개봉하면 거부한다 (S 행동 재사용 금지)")
-        check(not os.path.exists(os.path.join(td, "h_opened.json")),
-              "거부됐으면 표식도 남지 않는다")
         r3 = run_sel("--buffer", buf, "--results-dir", td,
-                     f"--candidate-actions=seed11={acts['seed11']}",
-                     "--winner", "seed11", "--h-actions", hp, "--open-h")
-        check(r3.returncode == 0, "첫 개봉은 성공", f"rc={r3.returncode}")
-        marker = os.path.join(td, "h_opened.json")
-        check(os.path.exists(marker), "개봉 표식이 남는다")
-        mk = json.load(open(marker))
-        check(mk["winner"] == "seed11" and "pass" in mk, "표식에 승자·판정 기록")
-        rep3 = json.load(open(os.path.join(td, "selection_report.json")))
-        check(rep3["h_opened"] is True and "h_gate" in rep3, "보고서에 H 게이트")
-        g = rep3["h_gate"]
-        check("mse_h_dm" in g and "mse_h_const" in g, "MSE 비교가 근거")
-        check(g["mse_h_dm"] < g["mse_h_const"], "옳은 DM 은 상수예측을 이긴다",
-              f"{g['mse_h_dm']:.4f} < {g['mse_h_const']:.4f}")
-        check(g["pass"] is True, "H 게이트 통과")
-        r4 = run_sel("--buffer", buf, "--results-dir", td,
-                     f"--candidate-actions=seed11={acts['seed11']}",
-                     "--winner", "seed11", "--h-actions", hp, "--open-h",
-                     expect_fail=True)
-        check(r4.returncode != 0, "**두 번째 개봉은 거부**", f"rc={r4.returncode}")
-        check("이미 열렸다" in (r4.stdout + r4.stderr), "거부 사유 명시")
+                     f"--test-only-candidate-actions=seed11={acts['seed11']}",
+                     "--h-actions", hp, "--open-h", expect_fail=True)
+        check(r3.returncode != 0 and "격리 경로" in (r3.stdout + r3.stderr),
+              "격리 경로에서 --open-h 는 거부된다")
+        check(not os.path.exists(os.path.join(td, "h_result.json")),
+              "H 산출물이 생기지 않는다")
+        check(not os.path.exists(os.path.join(td, "pre_h_manifest.json")),
+              "격리 경로는 production manifest 도 만들지 않는다")
+
+        print("\n5b) F3 — 격리 경로 입력 검증")
+        one = os.path.join(td, "one.json")
+        json.dump([[0.0, 0.015, 0.0]], open(one, "w"))
+        r_one = run_sel("--buffer", buf, "--results-dir", td,
+                        f"--test-only-candidate-actions=seed11={one}", expect_fail=True)
+        check(r_one.returncode != 0 and "(24, 3)" in (r_one.stdout + r_one.stderr),
+              "행 수가 S 와 다르면 거부 (1행 통과 재현 차단)")
+        r_mix = run_sel("--buffer", buf, "--results-dir", td,
+                        "--candidate=seed11=/dev/null",
+                        f"--test-only-candidate-actions=seed12={acts['seed12']}",
+                        expect_fail=True)
+        check(r_mix.returncode != 0, "production 과 격리 경로를 섞을 수 없다")
+        src_sel = open(SELECTOR).read()
+        for flag in ("--tie-margin", "--beta", "--min-df"):
+            check(flag not in src_sel, f"{flag} CLI override 제거됨 (동결 상수)")
+        check("PREREGISTERED_CIDS = (\"seed11\", \"seed12\", \"seed13\")" in src_sel,
+              "사전등록 후보 집합이 코드에 고정됐다")
+        check("CKPT_REQUIRED" in src_sel and "_best" in src_sel,
+              "ckpt metadata(hidden·update·entropy)와 _best 금지를 검사한다")
+        check("O_CREAT | os.O_EXCL" in src_sel, "H claim 이 원자적이다")
+        check("claim_key(" in src_sel and "results_dir 에 묶으면" in src_sel,
+              "claim 키가 buffer+사전등록 기준이다 (results_dir 무관)")
+        check("--winner" in src_sel and "override 는 허용하지 않는다" in src_sel,
+              "--winner 는 확인용이며 override 가 아니다")
+
+    print("\n5c) F4 — production H 개봉 프로토콜 (원자 claim·전역·1회)")
+    import torch
+    with tempfile.TemporaryDirectory() as td:
+        buf = os.path.join(td, "buf.npz")
+        make_buffer(buf)
+        claim_dir = os.path.join(td, "claims")
+        env = {"R120_CLAIM_DIR": claim_dir,
+               "R120_H_LEDGER": os.path.join(td, "ledger.jsonl")}
+
+        def fake_ckpt(path, dy):
+            """상수 정책 ckpt — 사전등록 계약(hidden 128·update 15000·normalized)을 만족."""
+            sd = {
+                "net.0.weight": torch.zeros(128, 35), "net.0.bias": torch.zeros(128),
+                "net.2.weight": torch.zeros(128, 128), "net.2.bias": torch.zeros(128),
+                "mean_head.weight": torch.zeros(3, 128),
+                "mean_head.bias": torch.tensor([0.0, float(np.arctanh(dy / 0.06)), 0.0]),
+            }
+            torch.save({"actor": sd, "critic": {},
+                        "action_scale": torch.tensor([0.04, 0.06, 2.0]),
+                        "action_bias": torch.zeros(3),
+                        "arch": {"hidden": 128}, "update_count": 15000,
+                        "entropy_coords": "normalized"}, path)
+            return path
+
+        cks = {cid: fake_ckpt(os.path.join(td, f"{cid}.pt"), dy)
+               for cid, dy in (("seed11", 0.015), ("seed12", 0.010), ("seed13", 0.005))}
+        prod = [f"--candidate={cid}={p}" for cid, p in cks.items()]
+        r1 = run_sel("--buffer", buf, "--results-dir", td, *prod, env=env)
+        check(r1.returncode == 0, "production 실행 성공", f"rc={r1.returncode}")
+        man = json.load(open(os.path.join(td, "pre_h_manifest.json")))
+        check(man["production"] is True and set(man["candidates"]) == set(cks),
+              "pre-H manifest 에 후보 3개")
+        check(all("sha256" in v for v in man["candidates"].values()),
+              "후보 ckpt hash 기록")
+        check(man["frozen_constants"]["tie_margin"] == 0.02
+              and man["frozen_constants"]["beta"] == 0.5,
+              "동결 상수 기록")
+        check(man["buffer"]["sha256"] and man["prereg"]["sha256"],
+              "buffer·사전등록 hash 기록")
+        winner = man["ranking"]["winner"]
+        check(winner == "seed11", "승자", str(winner))
+
+        # --winner override 금지
+        r_ov = run_sel("--buffer", buf, "--results-dir", td, *prod,
+                       "--winner", "seed13", "--open-h", expect_fail=True, env=env)
+        check(r_ov.returncode != 0 and "override" in (r_ov.stdout + r_ov.stderr),
+              "동결 승자와 다른 --winner 는 거부된다")
+        check(not os.path.exists(claim_dir) or not os.listdir(claim_dir),
+              "거부됐으면 claim 도 생기지 않는다")
+
+        # 첫 개봉
+        r_h = run_sel("--buffer", buf, "--results-dir", td, *prod, "--open-h", env=env)
+        check(r_h.returncode == 0, "첫 H 개봉 성공", f"rc={r_h.returncode}")
+        claims = os.listdir(claim_dir)
+        check(len(claims) == 1, "claim 파일 1개", str(claims))
+        cl = json.load(open(os.path.join(claim_dir, claims[0])))
+        check(cl["state"] == "finalized" and cl["winner"] == winner,
+              "claim 이 finalized 로 남는다", cl["state"])
+        led = [json.loads(x) for x in open(env["R120_H_LEDGER"]) if x.strip()]
+        check(len(led) == 1 and led[0]["state"] == "finalized", "전역 원장에 1행")
+        hres = json.load(open(os.path.join(td, "h_result.json")))
+        check(hres["gate"]["mse_h_dm"] < hres["gate"]["mse_h_const"],
+              "H 게이트 MSE 비교", f"{hres['gate']['mse_h_dm']:.4f}")
+
+        # 두 번째 개봉 거부
+        r_h2 = run_sel("--buffer", buf, "--results-dir", td, *prod, "--open-h",
+                       expect_fail=True, env=env)
+        check(r_h2.returncode != 0 and "이미 claim" in (r_h2.stdout + r_h2.stderr),
+              "**두 번째 개봉 거부**")
+
+        # **fresh results_dir 로도 재개봉 불가** (claim 이 buffer+prereg 기준)
+        td2 = os.path.join(td, "fresh")
+        r_h3 = run_sel("--buffer", buf, "--results-dir", td2, *prod, "--open-h",
+                       expect_fail=True, env=env)
+        check(r_h3.returncode != 0, "새 results_dir 로도 재개봉 불가 (전역 claim)")
+        check(len(os.listdir(claim_dir)) == 1, "claim 이 늘어나지 않는다")
+
+        # 개봉 뒤 비-H 실행이 보고서를 덮어쓰지 못한다
+        before = open(os.path.join(td, "selection_report.json")).read()
+        r_np = run_sel("--buffer", buf, "--results-dir", td, *prod,
+                       expect_fail=True, env=env)
+        check(r_np.returncode != 0 and "덮어쓰지 않는다" in (r_np.stdout + r_np.stderr),
+              "H 개봉 뒤 비-H 실행은 거부된다")
+        check(open(os.path.join(td, "selection_report.json")).read() == before,
+              "보고서가 그대로다")
+
+        # ckpt 계약 위반 (hidden 64) 거부
+        bad = os.path.join(td, "bad.pt")
+        torch.save({"actor": {}, "critic": {},
+                    "action_scale": torch.tensor([0.04, 0.06, 2.0]),
+                    "action_bias": torch.zeros(3), "arch": {"hidden": 64},
+                    "update_count": 15000, "entropy_coords": "normalized"}, bad)
+        r_bad = run_sel("--buffer", buf, "--results-dir", os.path.join(td, "x"),
+                        f"--candidate=seed11={bad}", f"--candidate=seed12={cks['seed12']}",
+                        f"--candidate=seed13={cks['seed13']}", expect_fail=True, env=env)
+        check(r_bad.returncode != 0 and "계약 위반" in (r_bad.stdout + r_bad.stderr),
+              "hidden 128 아니면 거부")
+        r_set = run_sel("--buffer", buf, "--results-dir", os.path.join(td, "y"),
+                        f"--candidate=seed11={cks['seed11']}", expect_fail=True, env=env)
+        check(r_set.returncode != 0 and "후보 집합" in (r_set.stdout + r_set.stderr),
+              "후보가 3개가 아니면 거부")
 
     print("\n6) T2 — 필수 입력 검증")
     with tempfile.TemporaryDirectory() as td:
@@ -180,13 +292,22 @@ def main() -> int:
         np.savez(bad, states=rng2.normal(size=(120, 35)),
                  actions=rng2.normal(size=(120, 3)), rewards=rng2.normal(size=120))
         r5 = run_sel("--buffer", bad, "--results-dir", td,
-                     "--candidate-actions=x=/dev/null", expect_fail=True)
+                     "--test-only-candidate-actions=x=/dev/null", expect_fail=True)
         check(r5.returncode != 0 and "d_laterals" in (r5.stdout + r5.stderr),
               "d_laterals 없으면 거부 (cliff 식별 기준)")
         buf2 = os.path.join(td, "b.npz")
         make_buffer(buf2)
         r6 = run_sel("--buffer", buf2, "--results-dir", td, expect_fail=True)
         check(r6.returncode != 0, "후보 없으면 거부")
+        # F2 — 정확히 120행이어야 한다
+        small = os.path.join(td, "n100.npz")
+        make_buffer(small, n=100, cliffs=(5,))
+        a100 = os.path.join(td, "a100.json")
+        json.dump([[0.0, 0.015, 0.0]] * 20, open(a100, "w"))
+        r7 = run_sel("--buffer", small, "--results-dir", td,
+                     f"--test-only-candidate-actions=seed11={a100}", expect_fail=True)
+        check(r7.returncode != 0 and "120 행" in (r7.stdout + r7.stderr),
+              "n=100 buffer 는 거부된다 (R120 계약)")
 
     print()
     if FAILS:
