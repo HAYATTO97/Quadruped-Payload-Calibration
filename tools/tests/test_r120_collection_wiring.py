@@ -329,7 +329,11 @@ def main() -> int:
           "post-action 종료 경로가 종료 지점에서 닫힌다", str(fsm.count("_close_attempt_if_open(")))
     for reason in ("marker_lost", "emergency_abort", "user_discard", "low_frames_forward"):
         check(f'"{reason}"' in fsm, f"종료 경로 사유 {reason} 사상")
-    check("draw 위치 불일치" in fsm, "원장 next index 와 상태 index 동등성 fail-closed")
+    # 2026-08-25 18:0x 결함 3 반영 — 정상 크래시 창은 복구하고, 유실·누락만 fail-closed 다.
+    # (동작 검증은 `test_r120_session_lifecycle.py` 의 크래시 창 매트릭스가 한다.)
+    check("세션 상태가 원장보다 앞선다" in fsm and "원장에 빠진 draw" in fsm,
+          "복원은 원장을 진실원으로 삼고 유실·누락만 fail-closed")
+    check("rotate_collection_ledger" in fsm, "force_new 는 원장 회전/거부를 거친다")
     check("incomplete_for_training" in fsm and "session_verdict.json" in fsm,
           "세션 처분(학습 부적격)을 파일로 남긴다")
     lch = open(os.path.join(PROJ, "scripts", "s2_collect_sitea_r120.sh")).read()

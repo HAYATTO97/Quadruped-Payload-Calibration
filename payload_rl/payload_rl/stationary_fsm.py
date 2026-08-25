@@ -177,13 +177,39 @@ class StationarySession:
 
         sched = self._schedule()
         # 이미 끝난 세션에서 [f] 를 누른 경우(SS_DONE)는 재개가 아니라 새 세션이다.
-        if sched:
+        # R120 계약(행동 표)이 있으면 **판정 함수**에 위임한다 — `_trial_idx` 는 폐기를 포함해
+        # 올라가므로 "119 valid / 125 시도" 에서 중단 후 재시작하면 새 세션으로 오인됐다
+        # (Codex `20260825_180401` 결함 2).
+        if getattr(self.node, "_action_schedule", None) is not None:
+            has_remaining = (self.session_stop_decision()[0] == "continue")
+        elif sched:
             has_remaining = self._sched_pos < len(sched)
         else:
             has_remaining = self._trial_idx < self._session_trials
         resuming = ((not force_new)
                     and (self._sched_pos > 0 or self._trial_idx > 0)
                     and has_remaining)
+
+        # R120 계약에서 force_new 는 원장이 비어 있을 때만 허용한다. 같은 results 디렉토리에서
+        # "새" 세션이 이전 n_retained·시도·draw 를 물려받으면 즉시 완료될 수 있다
+        # (Codex `20260825_180401` 결함 4).
+        if force_new and getattr(self.node, "_action_schedule", None) is not None:
+            led = getattr(self.node, "_censor_ledger", None)
+            if led is not None and led.n_attempted > 0:
+                if bool(self.node._p("ss_rotate_ledger_on_new")):
+                    rotated = self.node.rotate_collection_ledger()
+                    self.node.get_logger().warn(
+                        f"[STATIONARY] 세션 회전 — 이전 원장 {rotated} 로 보관, "
+                        "draw 위치 0 으로 초기화")
+                    self.node._log_event("SS_LEDGER_ROTATE", str(rotated))
+                else:
+                    self.node.get_logger().error(
+                        f"[STATIONARY] 새 세션을 시작하지 않는다 — 원장에 이미 "
+                        f"{led.n_attempted} 시도(보존 {led.n_retained})가 있다. "
+                        "새 results_dir 을 쓰거나 ss_rotate_ledger_on_new:=true 로 명시 회전할 것")
+                    self.node._log_event("SS_SESSION_REFUSED",
+                        f"force_new_with_ledger attempted={led.n_attempted}")
+                    return
 
         if force_new and (self._sched_pos > 0 or self._trial_idx > 0):
             self.node.get_logger().warn(
@@ -650,21 +676,46 @@ class StationarySession:
                     saved_sched.get("actions_sha256") == cur_prov.get("actions_sha256")):
                 restored = int(data.get("action_draw_index", 0))
                 led = getattr(self.node, "_censor_ledger", None)
-                led_next = 0
-                if led is not None and led.attempts:
-                    led_next = int(max(a.draw_index for a in led.attempts)) + 1
-                if led is not None and restored != led_next:
-                    # 원장과 세션 상태가 어긋나면 어느 쪽이 진실인지 알 수 없다 → 복원 거부.
-                    self.node.get_logger().error(
-                        f"draw 위치 불일치 — 세션 상태 {restored} vs 원장 다음 {led_next}. "
-                        "복원하지 않는다 (fail-closed). 원장을 진실원으로 보고 조사할 것")
-                    self.node._collection_fatal = (
-                        f"draw_index 불일치: state={restored} ledger_next={led_next}")
-                else:
+                # **원장이 진실원**이다. 세션 상태는 trial 시작 시점에 저장되므로, 성공한
+                # record 직후 죽으면 state = ledger_next − 1 이 된다 — 이것은 resume 계약이
+                # 살려야 하는 **정상 크래시 창**이고 정합성 실패가 아니다
+                # (Codex `20260825_180401` 결함 3).
+                led_next, gaps = 0, []
+                if led is not None:
+                    led_idx = [a.draw_index for a in led.attempts]   # `idx`(trial) 와 다른 것
+                    if led_idx:
+                        led_next = max(led_idx) + 1
+                        gaps = led.missing_draw_indices()
+                if led is None:
                     self.node._action_draw_index = restored
+                    self.node.get_logger().warn(f"행동 표 draw 위치 복원: {restored}")
+                elif gaps:
+                    # 기록이 빠진 draw 가 있으면 어떤 시도가 사라졌는지 알 수 없다.
+                    self.node.get_logger().error(
+                        f"원장에 빠진 draw 가 있다: {gaps[:8]} — 복원하지 않는다 (fail-closed)")
+                    self.node._collection_fatal = f"원장 draw 누락: {gaps[:8]}"
+                elif restored > led_next:
+                    # 상태가 원장보다 앞서 있다 = 기록이 유실됐다. 이건 진짜 정합성 실패다.
+                    self.node.get_logger().error(
+                        f"세션 상태가 원장보다 앞선다 — state {restored} > 원장 다음 "
+                        f"{led_next}. 기록 유실이므로 복원하지 않는다 (fail-closed)")
+                    self.node._collection_fatal = (
+                        f"draw_index 유실: state={restored} ledger_next={led_next}")
+                else:
+                    # 원장을 따른다. 정상 창(차이 0~1)은 조용히, 그보다 크면 경고를 남긴다.
+                    self.node._action_draw_index = led_next
+                    lag = led_next - restored
+                    if lag > 1:
+                        self.node.get_logger().warn(
+                            f"세션 상태가 원장보다 {lag} 뒤처져 있다 — 원장을 따른다 "
+                            f"(state {restored} → {led_next})")
                     self.node.get_logger().warn(
-                        f"행동 표 draw 위치 복원: {self.node._action_draw_index} "
-                        f"(원장 다음 {led_next})")
+                        f"행동 표 draw 위치 복원: {led_next} (원장 기준, 상태 {restored})")
+                    # trial 메타데이터도 원장과 맞춘다 — 폐기를 포함한 시도 수가 진실이다.
+                    if led.n_attempted and idx < led.n_attempted:
+                        self.node.get_logger().warn(
+                            f"trial_idx 를 원장 시도 수로 맞춘다: {idx} → {led.n_attempted}")
+                        idx = int(led.n_attempted)
             else:
                 self.node.get_logger().warn(
                     "이전 세션의 행동 표(seed/sha256)가 현재와 달라 draw 위치를 복원하지 않는다 "
@@ -892,9 +943,14 @@ class StationarySession:
         매 trial 올라가므로 폐기가 한 번이라도 나면 **valid 가 120 미만**으로 끝났다
         (Codex `20260825_172600` 결함 1). 원장이 없는 세션(평가 등)은 trial 수로 대체한다.
         """
-        led = getattr(self.node, "_censor_ledger", None)
         sched = getattr(self.node, "_action_schedule", None)
-        cap = int(sched.n_draws) if sched is not None else 0
+        if sched is None:
+            # **R120 행동 표가 없으면 레거시 세션**이다 (정책/평가). 원장 객체는 어느 세션에서나
+            # 만들어지므로 "원장 유무" 로 갈랐던 이전 판은 평가 세션을 영원히 끝나지 않게 했다
+            # (Codex `20260825_180401` 결함 1 — 회귀). 기준은 계약(표) 유무다.
+            return int(self._trial_idx), int(self._trial_idx), 0
+        led = getattr(self.node, "_censor_ledger", None)
+        cap = int(sched.n_draws)
         if led is None:
             return int(self._trial_idx), int(self._trial_idx), cap
         return int(led.n_retained), int(led.n_attempted), cap

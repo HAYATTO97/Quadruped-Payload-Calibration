@@ -151,6 +151,9 @@ sac_calibrator:
     ss_action_schedule_len: 180
     # 시행별 검열 원장(JSONL). 빈 값이면 <results_dir>/censor_ledger.jsonl 로 둔다.
     ss_censor_ledger_path: ""
+    # force_new([n] 두 번) 시 원장을 보관하고 새로 시작할지. 기본 false = 거부 —
+    # 같은 results_dir 에서 "새" 세션이 이전 시도·draw 를 물려받으면 즉시 완료될 수 있다.
+    ss_rotate_ledger_on_new: false
     warmup_episodes: 0
     updates_per_step: 30                 # 3 → 30 (고UTD)
 
