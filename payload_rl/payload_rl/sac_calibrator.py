@@ -1871,7 +1871,16 @@ class SACCalibratorNode(Node):
         "seed 없음" 세션이 조용히 통과해 propensity provenance 가 거짓이 된다.
         표를 미리 만드는 이유는 재시작 등가성이다(seed 만 저장하면 draw 0 으로 되돌아간다).
         """
-        if self._action_schedule is not None:
+        # **불변식: 표가 있으면 원장도 있어야 한다.** 이전 판은 표만 publish 된 상태에서 이 줄이
+        # 조기 성공을 돌려줘, 원장 open 이 실패한 뒤 [f] 를 다시 누르면 **원장 없이 R120 이
+        # 시작**됐다 (Codex `20260825_185420` F6). 둘 다 준비됐을 때만 성공이다.
+        if self._action_schedule is not None and self._censor_ledger is not None:
+            return ""
+        if self._action_schedule is not None and self._censor_ledger is None:
+            # 표는 있는데 원장이 없다 → **반드시 재시도**하고 실패하면 거부한다.
+            err = self._open_censor_ledger()
+            if err:
+                return err
             return ""
         # ⚠ `int(...)` 로 감싸면 True/1.5/'7' 이 통과한다 (Codex `20260825_172600` 결함 6).
         #   raw 값을 그대로 검사한다. -1 은 "미지정" 센티널이므로 형 검사 뒤에 본다.
@@ -1889,7 +1898,7 @@ class SACCalibratorNode(Node):
         except ValueError as e:
             return f"ss_action_seed 검증 실패: {e}"
         try:
-            self._action_schedule = ActionSchedule(
+            schedule = ActionSchedule(          # 지역 변수 — 원장까지 성공한 뒤 publish 한다
                 seed=seed,
                 x_half=float(self._p("ss_delta_x_range")),
                 y_half=float(self._p("ss_delta_y_range")),
@@ -1898,23 +1907,11 @@ class SACCalibratorNode(Node):
         except Exception as e:
             return f"행동 표를 만들 수 없다: {e}"
         # 원장은 **R120 계약(표) 세션에만** 만든다. 표가 없는 정책·평가 세션에서도 원장을 만들면
-        # 재기동 시 draw 복원 분기를 타지 못해 `begin_attempt` 가 실패한다
-        # (Codex `20260825_184317` F5). 레거시 경로는 원장 없이 그대로 돈다.
-        if self._censor_ledger is None:
-            path = str(self._p("ss_censor_ledger_path")).strip()
-            if not path:
-                path = os.path.join(os.path.expanduser(str(self._p("results_dir"))),
-                                    "censor_ledger.jsonl")
-            try:
-                os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
-                self._censor_ledger = CensorLedger.resume_from(path)
-                if self._censor_ledger.resumed_rows:
-                    self.get_logger().warn(
-                        f"검열 원장 이어받기: {self._censor_ledger.resumed_rows}행 "
-                        f"({path})")
-            except Exception as e:
-                return f"검열 원장을 열 수 없다: {e}"
-
+        # 재기동 시 draw 복원 분기를 타지 못해 다음 trial 이 실패한다 (F5).
+        err = self._open_censor_ledger()
+        if err:
+            return err                          # 표를 publish 하지 않는다 (F6 불변식)
+        self._action_schedule = schedule
 
         prov = self._action_schedule.provenance()
         self.get_logger().info(
@@ -1925,6 +1922,25 @@ class SACCalibratorNode(Node):
     def action_schedule_provenance(self) -> dict:
         return {} if self._action_schedule is None else self._action_schedule.provenance()
 
+    def _open_censor_ledger(self) -> str:
+        """검열 원장을 연다(이어받기 포함). 실패 사유 문자열, 성공은 빈 문자열."""
+        if self._censor_ledger is not None:
+            return ""
+        path = str(self._p("ss_censor_ledger_path")).strip()
+        if not path:
+            path = os.path.join(os.path.expanduser(str(self._p("results_dir"))),
+                                "censor_ledger.jsonl")
+        try:
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+            led = CensorLedger.resume_from(path)
+        except Exception as e:
+            return f"검열 원장을 열 수 없다: {e}"
+        self._censor_ledger = led
+        if led.resumed_rows:
+            self.get_logger().warn(
+                f"검열 원장 이어받기: {led.resumed_rows}행 ({path})")
+        return ""
+
     def begin_attempt(self, *, draw_index: int, trial_idx: int, condition=None,
                       requested=None) -> bool:
         """행동을 **적용하기 전에** pending 을 durable 하게 남긴다 (F1).
@@ -1934,7 +1950,13 @@ class SACCalibratorNode(Node):
         프로세스 사망에서 깨진다. 실패하면 fail-closed 로 표시하고 False 를 돌린다.
         """
         if self._censor_ledger is None:
-            return True
+            # R120 계약이면(표가 있든, 설정상 전량 무작위든) 원장 없이 행동을 적용할 수 없다 (F6).
+            if self._action_schedule is not None or self._all_random_session():
+                self._collection_fatal = (
+                    "R120 계약인데 검열 원장이 없다 — 기록 없이 행동을 적용할 수 없다")
+                self.get_logger().error(f"[정합성 실패] {self._collection_fatal}")
+                return False
+            return True                          # 레거시(정책·평가 세션)만 no-op
         try:
             self._censor_ledger.record_pending(
                 int(draw_index), int(trial_idx), condition,
@@ -1956,6 +1978,11 @@ class SACCalibratorNode(Node):
         """
         # 행동을 뽑지 않은 trial(=decide 이전 중단)은 표를 소비하지 않았으므로 기록하지 않는다.
         if not self._attempt_open:
+            return
+        if self._censor_ledger is None and self._action_schedule is not None:
+            self._collection_fatal = (
+                "R120 계약인데 검열 원장이 없다 — 보존/폐기를 기록할 수 없다")
+            self.get_logger().error(f"[정합성 실패] {self._collection_fatal}")
             return
         if self._censor_ledger is None or self._prev_action is None:
             self._attempt_open = False

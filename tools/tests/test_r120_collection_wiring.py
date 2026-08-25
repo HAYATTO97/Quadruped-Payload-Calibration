@@ -89,6 +89,7 @@ class FakeNode:
     ensure_collection_provenance = SACCalibratorNode.ensure_collection_provenance
     action_schedule_provenance = SACCalibratorNode.action_schedule_provenance
     record_attempt = SACCalibratorNode.record_attempt
+    _open_censor_ledger = SACCalibratorNode._open_censor_ledger
 
 
 class FakeFSM:

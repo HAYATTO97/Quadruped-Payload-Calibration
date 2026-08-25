@@ -103,6 +103,7 @@ class LifeNode:
     action_schedule_provenance = SACCalibratorNode.action_schedule_provenance
     record_attempt = SACCalibratorNode.record_attempt
     begin_attempt = SACCalibratorNode.begin_attempt
+    _open_censor_ledger = SACCalibratorNode._open_censor_ledger
 
 
 class LifeFSM:
@@ -388,6 +389,38 @@ def main() -> int:
         check(not m._collection_fatal, "record_attempt 도 안전하게 no-op")
         mf2 = LifeFSM(m, session_trials=100, trial_idx=100)
         check(mf2.session_stop_decision()[0] == "complete", "레거시 종료 판정 유지")
+
+    print("\n3c) 원장 open 실패 — 재시도도 거부한다 (F6)")
+    with tempfile.TemporaryDirectory() as td:
+        pr = params(td)
+        pr["ss_censor_ledger_path"] = td          # 디렉토리 → open 실패
+        n = LifeNode(pr)
+        first = n.ensure_collection_provenance()
+        check("원장을 열 수 없다" in first, "첫 호출 거부", first[:34])
+        check(n._action_schedule is None and n._censor_ledger is None,
+              "**표를 publish 하지 않는다** — 표만 남으면 다음 호출이 조용히 성공한다")
+        second = n.ensure_collection_provenance()
+        check("원장을 열 수 없다" in second,
+              "**같은 노드 두 번째 호출도 거부**한다 (이전 판은 성공했다)", second[:34])
+        check(n.begin_attempt(draw_index=0, trial_idx=0, condition="C",
+                              requested=[0.0, 0.0, 0.0]) is False,
+              "R120 설정인데 원장이 없으면 begin_attempt 가 False")
+        check("원장이 없다" in n._collection_fatal, "fatal 로 표시된다",
+              n._collection_fatal[:30])
+        fsm = LifeFSM(n)
+        fsm._state = SS_IDLE
+        fsm.start_session(120, force_new=False)
+        check(fsm.began == 0, "세션이 시작되지 않는다 (행동을 적용하지 않는다)")
+        # 경로를 고치면 정상 복구된다
+        pr2 = dict(pr)
+        pr2["ss_censor_ledger_path"] = os.path.join(td, "sub", "led.jsonl")
+        m = LifeNode(pr2)
+        check(m.ensure_collection_provenance() == "" and m._censor_ledger is not None
+              and m._action_schedule is not None, "경로를 고치면 둘 다 준비된다")
+        f2 = LifeFSM(m)
+        f2._state = SS_IDLE
+        f2.start_session(120, force_new=False)
+        check(f2.began == 1, "그 뒤에는 세션이 시작된다")
 
     print("\n4) force_new — 회전 없이 fresh results_dir 만 (F3)")
     with tempfile.TemporaryDirectory() as td:
