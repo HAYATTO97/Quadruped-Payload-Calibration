@@ -32,6 +32,7 @@ from payload_rl.collection_integrity import (  # noqa: E402
     ActionSchedule, CensorLedger, OUTCOME_RETAINED, check_commanded_action,
 )
 from payload_rl.sac_calibrator import SACCalibratorNode  # noqa: E402
+from payload_rl.stationary_fsm import StationarySession  # noqa: E402
 
 SEED = 20260826
 SCHED_LEN = 180
@@ -79,11 +80,27 @@ class FakeNode:
     def get_logger(self):
         return self._log
 
+    def _log_event(self, tag, msg="", **kw):
+        self.events = getattr(self, "events", [])
+        self.events.append((tag, msg))
+
     # 실제 구현을 그대로 붙인다 (bound method 로)
     _all_random_session = SACCalibratorNode._all_random_session
     ensure_collection_provenance = SACCalibratorNode.ensure_collection_provenance
     action_schedule_provenance = SACCalibratorNode.action_schedule_provenance
     record_attempt = SACCalibratorNode.record_attempt
+
+
+class FakeFSM:
+    """`session_stop_decision`·`collection_progress` 만 실제 구현으로 돌린다."""
+
+    collection_progress = StationarySession.collection_progress
+    session_stop_decision = StationarySession.session_stop_decision
+
+    def __init__(self, node, session_trials=120, trial_idx=0):
+        self.node = node
+        self._session_trials = session_trials
+        self._trial_idx = trial_idx
 
 
 def make_node(tmp: str, *, seed=SEED, warmup=120, trials=120) -> FakeNode:
@@ -202,11 +219,87 @@ def main() -> int:
                          commanded=commanded, apply_ok=True)
         d = n._censor_ledger.to_dict()
         check(d["n_retained"] == 0, "retained 로 남지 않는다 (원장이 거부)")
-        check(any("검열 원장 기록 실패" in m for m in n._log.msgs),
-              "실패를 조용히 넘기지 않고 error 로 남긴다")
-        check(n._action_draw_index == 1, "그래도 draw 는 소비된다 (시도는 있었다)")
+        # 2026-08-25 결함 2 — 이전 판은 로그만 남기고 계속 갔다(fail-open). 이제 치명 실패다.
+        check(bool(n._collection_fatal), "원장 실패는 **fail-closed** — fatal 로 표시된다",
+              n._collection_fatal[:40])
+        check(n._action_draw_index == 0, "draw 를 소비하지 않는다 (세션이 멈춘다)")
+        check(n._attempt_open is True, "attempt 를 열어 둔다 (회계가 어긋나지 않게)")
+        fsm_f = FakeFSM(n)
+        dec, detail = fsm_f.session_stop_decision()
+        check(dec == "incomplete_integrity", "정합성 실패 → 세션 중단 판정", dec)
 
-    print("\n5) FSM·launcher·config 배선 지점 (정적)")
+    print("\n5) 정지 규칙 — valid 수로 센다 (시도 수가 아니다)")
+    with tempfile.TemporaryDirectory() as td:
+        n = make_node(td)
+        n.ensure_collection_provenance()
+        fsm = FakeFSM(n, session_trials=120)
+
+        def do_trial(idx: int, retained: bool) -> None:
+            act = n._action_schedule.draw(n._action_draw_index)
+            n._prev_action = act
+            n._attempt_open = True
+            if retained:
+                n.record_attempt(OUTCOME_RETAINED, trial_idx=idx, condition="C",
+                                 commanded=[float(v) for v in act], apply_ok=True)
+            else:
+                n.record_attempt("low_frames_forward", trial_idx=idx, condition="C")
+
+        # 119 valid + 폐기 6 = 시도 125 → **시도 120 을 넘겨도 계속**되어야 한다
+        for k in range(119):
+            do_trial(k, True)
+        for k in range(6):
+            do_trial(200 + k, False)
+        valid, attempted, cap = fsm.collection_progress()
+        check((valid, attempted, cap) == (119, 125, SCHED_LEN),
+              "valid 119 / 시도 125 / 상한 180", f"{valid}/{attempted}/{cap}")
+        dec, detail = fsm.session_stop_decision()
+        check(dec == "continue",
+              "시도 120 을 넘겨도 valid 가 모자라면 **계속**한다 (이전 판은 여기서 끝났다)",
+              f"{dec} {detail}")
+        do_trial(119, True)                      # 120번째 valid
+        dec, detail = fsm.session_stop_decision()
+        check(dec == "complete", "valid 120 에서 정확히 종료", f"{dec} {detail}")
+        check(fsm.collection_progress()[0] == 120, "valid 정확히 120")
+
+    print("\n6) 시도 상한 180 도달 → 학습 부적격 처분")
+    with tempfile.TemporaryDirectory() as td:
+        n = make_node(td)
+        n.ensure_collection_provenance()
+        fsm = FakeFSM(n, session_trials=120)
+        for k in range(SCHED_LEN):               # 100 valid + 80 폐기 = 시도 180
+            act = n._action_schedule.draw(n._action_draw_index)
+            n._prev_action = act
+            n._attempt_open = True
+            if k < 100:
+                n.record_attempt(OUTCOME_RETAINED, trial_idx=k, condition="C",
+                                 commanded=[float(v) for v in act], apply_ok=True)
+            else:
+                n.record_attempt("marker_lost", trial_idx=k, condition="C")
+        valid, attempted, cap = fsm.collection_progress()
+        check((valid, attempted) == (100, 180), "valid 100 / 시도 180", f"{valid}/{attempted}")
+        dec, detail = fsm.session_stop_decision()
+        check(dec == "incomplete_cap", "상한 소진 + valid 미달 → incomplete_cap", dec)
+        check("180" in detail and "100" in detail, "판정 근거에 수치 포함", detail)
+        # 표를 넘기는 draw 는 예외다 — 표를 늘려 다시 채우지 않는다
+        try:
+            n._action_schedule.draw(SCHED_LEN)
+            over = False
+        except IndexError:
+            over = True
+        check(over, "표 길이를 넘는 draw 는 IndexError (상한이 실재한다)")
+
+    print("\n7) 엄격 seed — 강제변환 우회 없음 (결함 6)")
+    with tempfile.TemporaryDirectory() as td:
+        for bad in (True, 1.5, "7", None):
+            nb = make_node(td, seed=bad)
+            err = nb.ensure_collection_provenance()
+            check(bool(err) and nb._action_schedule is None,
+                  f"seed={bad!r} 거부", err[:40])
+        ng = make_node(td, seed=SEED)
+        check(ng.ensure_collection_provenance() == "" and
+              ng.action_schedule_provenance()["seed"] == SEED, "정상 seed 만 통과")
+
+    print("\n8) FSM·launcher·config 배선 지점 (정적)")
     fsm = open(os.path.join(PROJ, "payload_rl", "payload_rl", "stationary_fsm.py")).read()
     cal = open(os.path.join(PROJ, "payload_rl", "payload_rl", "sac_calibrator.py")).read()
     cfg = open(os.path.join(PROJ, "payload_rl", "config",
@@ -214,9 +307,9 @@ def main() -> int:
     check("ensure_collection_provenance()" in fsm, "start_session 이 provenance 를 세운다")
     check("self.node._attempt_open = True" in fsm, "_do_decide 가 attempt 를 연다")
     check("check_commanded_action(" in fsm, "_do_decide 가 명령 델타를 대조한다")
-    check(fsm.count("record_attempt(OUTCOME_RETAINED") == 2,
-          "보존 기록이 두 push 경로(정상·penalty) 모두에 있다",
-          str(fsm.count("record_attempt(OUTCOME_RETAINED")))
+    # import 1회 + 기록 3곳(fall / penalty / 정상 _do_measure) = 4
+    n_ret = fsm.count("OUTCOME_RETAINED")
+    check(n_ret == 4, "보존 기록이 buffer push 세 경로(정상·penalty·fall)에 있다", str(n_ret))
     check("_censor_and_return(" in fsm and fsm.count("_censor_and_return(") >= 13,
           "폐기 경로가 사유와 함께 원장에 남는다", str(fsm.count("_censor_and_return(")))
     check("unmapped_exit_path" in fsm, "미사상 종료 경로 알람이 있다")
@@ -227,6 +320,20 @@ def main() -> int:
     check("ss_action_seed" in cfg and "ss_action_schedule_len: 180" in cfg,
           "config 에 seed(-1 기본)·표 길이 180")
     check("ss_action_seed: -1" in cfg, "seed 기본값은 -1(미지정) 이다")
+    # 2026-08-25 결함 3·4·5 정적 확인
+    check(cal.index("ensure_collection_provenance()") < cal.index("StationarySession(self)"),
+          "생성자가 provenance 를 load_session_state 보다 먼저 세운다 (실제 순서)")
+    check("validate_seed(raw)" in cal and "seed = int(self._p(" not in cal,
+          "노드가 raw 값을 validate_seed 로 넘긴다 (int() 강제변환 없음)")
+    check(fsm.count("_close_attempt_if_open(") >= 4,
+          "post-action 종료 경로가 종료 지점에서 닫힌다", str(fsm.count("_close_attempt_if_open(")))
+    for reason in ("marker_lost", "emergency_abort", "user_discard", "low_frames_forward"):
+        check(f'"{reason}"' in fsm, f"종료 경로 사유 {reason} 사상")
+    check("draw 위치 불일치" in fsm, "원장 next index 와 상태 index 동등성 fail-closed")
+    check("incomplete_for_training" in fsm and "session_verdict.json" in fsm,
+          "세션 처분(학습 부적격)을 파일로 남긴다")
+    lch = open(os.path.join(PROJ, "scripts", "s2_collect_sitea_r120.sh")).read()
+    check("APPROVED_SEED=20260826" in lch, "launcher 가 승인 seed 를 고정한다")
 
     print()
     if FAILS:

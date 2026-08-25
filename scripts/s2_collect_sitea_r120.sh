@@ -79,6 +79,9 @@ LEARNING_STARTS=1000000   # ss_n_trials 보다 훨씬 크게 → 버퍼가 학�
 # 기본값을 두면 "seed 없음" 세션이 조용히 통과해 propensity provenance 가 거짓이 된다.
 #   SEED=20260826 bash scripts/s2_collect_sitea_r120.sh --check <세션명>
 SCHEDULE_LEN=180          # = 최대 시도 횟수. 120 valid + 폐기 여유 60 (사용자 결정)
+# 사전등록에 못 박힌 **승인 seed**. 다른 값으로는 이 계약을 돌릴 수 없다 — 아무 정수나 받으면
+# 사전등록의 "seed 20260826" 주장과 실제 실행이 어긋난다 (Codex `20260825_172600` 결함 5).
+APPROVED_SEED=20260826
 MAX_HALF=0.15          # 노드의 SS_DELTA_XY_MAX 와 같은 값. 어긋나면 아래에서 잡는다
 
 # 이 키들은 R120 계약을 정의한다 — CLI override 를 **절대** 허용하지 않는다.
@@ -163,6 +166,9 @@ case "$SEED" in
   ''|*[!0-9]*) fail "SEED 는 음이 아닌 정수여야 한다: '\$SEED'" ;;
 esac
 [ "$SEED" -lt 4294967296 ] || fail "SEED 는 2^32 미만이어야 한다: $SEED"
+[ "$SEED" = "$APPROVED_SEED" ] || fail "SEED=$SEED 는 사전등록된 승인 seed 가 아니다 (승인값 $APPROVED_SEED)
+       seed 를 바꾸려면 사전등록 문서를 먼저 고치고(버전 변경) Codex 재검증을 받을 것 —
+       임의 seed 로 돌리면 사전등록의 표집 주장과 실제 실행이 어긋난다"
 
 PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
 WS=~/chamdog_ws

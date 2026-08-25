@@ -96,6 +96,7 @@ from payload_rl.replay_buffer import ReplayBuffer
 from payload_rl.agent import SACAgent, BCPolicyWrapper, checkpoint_arch
 from payload_rl.collection_integrity import (
     ActionSchedule, CensorLedger, OUTCOME_RETAINED, check_commanded_action,
+    validate_seed,
 )
 from payload_rl.session_contract import build_session_contract
 from payload_rl.lidar_wall_guard import snapshot_from_state
@@ -547,6 +548,7 @@ class SACCalibratorNode(Node):
         self._action_draw_index = 0       # 표 소비 위치. **폐기도 소비한다**
         self._censor_ledger = None        # 시행별 검열 원장 (durable JSONL)
         self._attempt_open = False        # 행동을 뽑은 순간 True. 기록되면 False
+        self._collection_fatal = ""       # 원장 기록 실패 = 정합성 실패 (fail-closed)
 
         # ── Stats CSV ──
         # 새 컬럼은 뒤에 붙인다 (기존 분석 스크립트가 DictReader 로 읽어도 안 깨지게)
@@ -582,6 +584,12 @@ class SACCalibratorNode(Node):
         self._stationary: Optional["StationarySession"] = None
         if self._mode == "stationary":
             from payload_rl.stationary_fsm import StationarySession
+            # 표집 provenance 를 **load_session_state 보다 먼저** 세운다. 순서가 뒤바뀌면
+            # 저장된 표 provenance 가 빈 dict 와 비교돼 draw 위치가 항상 거부된다
+            # (Codex `20260825_172600` 결함 4).
+            prov_err = self.ensure_collection_provenance()
+            if prov_err:
+                self.get_logger().warn(f"수집 provenance 준비 보류 — {prov_err}")
             self._stationary = StationarySession(self)
             # 끝나지 않은 세션이 있으면 스케줄 위치를 복원한다 (노드가 죽었다 살아난 경우).
             # 복원해도 자동 진행은 하지 않는다 — [f] 를 누르면 재개된다.
@@ -1880,12 +1888,21 @@ class SACCalibratorNode(Node):
 
         if self._action_schedule is not None:
             return ""
-        seed = int(self._p("ss_action_seed"))
-        if seed < 0:
+        # ⚠ `int(...)` 로 감싸면 True/1.5/'7' 이 통과한다 (Codex `20260825_172600` 결함 6).
+        #   raw 값을 그대로 검사한다. -1 은 "미지정" 센티널이므로 형 검사 뒤에 본다.
+        raw = self._p("ss_action_seed")
+        if isinstance(raw, bool) or not isinstance(raw, (int, np.integer)):
+            return (f"ss_action_seed 형식 오류: {raw!r} (형 {type(raw).__name__}) — "
+                    "정수만 허용한다")
+        if int(raw) < 0:
             if self._all_random_session():
                 return ("ss_action_seed 가 지정되지 않았다 (-1). 전량 무작위 세션은 표집을 "
                         "재현할 수 없으면 시작하지 않는다 — 사용자 승인 정수를 주고 다시 호출할 것")
             return ""            # 정책/평가 세션은 표가 필요 없다
+        try:
+            seed = validate_seed(raw)          # 강제변환 전에 검증
+        except ValueError as e:
+            return f"ss_action_seed 검증 실패: {e}"
         try:
             self._action_schedule = ActionSchedule(
                 seed=seed,
@@ -1926,10 +1943,16 @@ class SACCalibratorNode(Node):
                 commanded=None if commanded is None else [float(v) for v in commanded],
                 apply_ok=apply_ok, note=note)
         except Exception as e:
-            self.get_logger().error(f"검열 원장 기록 실패({outcome}): {e}")
-        finally:
-            self._action_draw_index += 1
-            self._attempt_open = False
+            # **fail-closed** — 이전 판은 로그만 남기고 draw 를 소비하며 계속 갔다. 그러면
+            # 보존 transition 이 원장 없이 buffer 에 남는다(디스크 풀·계약 위반·중복 index).
+            # 이제 치명 실패로 표시하고 FSM 이 다음 trial 진입을 막는다. draw 를 올리지 않고
+            # attempt 도 열어 둔다 — 세션이 여기서 멈추므로 회계가 어긋나지 않는다.
+            self._collection_fatal = f"원장 기록 실패({outcome}): {e}"
+            self.get_logger().error(f"[정합성 실패] {self._collection_fatal}")
+            self._log_event("SS_LEDGER_FAIL", f"{outcome}:{str(e)[:60]}")
+            return
+        self._action_draw_index += 1
+        self._attempt_open = False
 
     def _apply_action(self, action: np.ndarray) -> bool:
         dx, dy, dm = self.mdp.clip_action(

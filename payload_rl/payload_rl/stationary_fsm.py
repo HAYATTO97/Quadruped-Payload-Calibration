@@ -226,6 +226,21 @@ class StationarySession:
     # 규칙: **행동을 뽑은 순간부터 시도가 존재한다.** `_do_decide` 가 `_prev_action` 을 정하고
     # `_attempt_open=True` 로 표시하며, 보존/폐기 어느 쪽이든 정확히 한 번 기록하고 draw 를
     # 소비한다. decide 이전에 중단된 경로는 표를 소비하지 않았으므로 기록하지 않는다.
+    def _close_attempt_if_open(self, reason: str, note: str = "") -> None:
+        """열린 attempt 를 **그 종료 지점에서** 원래 메타데이터로 닫는다.
+
+        다음-decide 알람은 backstop 일 뿐이다 — 너무 늦고, 안 돌 수도 있고,
+        `trial_idx-1`·다음 조건을 쓰므로 메타데이터가 틀린다
+        (Codex `20260825_172600` 결함 3).
+        """
+        if not getattr(self.node, "_attempt_open", False):
+            return
+        self.node.record_attempt(reason, trial_idx=self._trial_idx,
+                                 condition=self._condition,
+                                 commanded=getattr(self, "_last_commanded", None),
+                                 apply_ok=getattr(self, "_last_apply_ok", None),
+                                 note=note)
+
     def _censor_and_return(self, reason: str, note: str = "") -> None:
         """폐기 사유를 원장에 남기고 WAIT_RETURN 으로 돌아간다."""
         self.node.record_attempt(reason, trial_idx=self._trial_idx,
@@ -354,6 +369,7 @@ class StationarySession:
 
         self.node._log_event("SS_ABORT",
             f"state={prev_state} trial={self._trial_idx}")
+        self._close_attempt_if_open("user_discard", note="session_abort")
         self._state = SS_IDLE
 
     def clear_emergency(self) -> None:
@@ -433,6 +449,13 @@ class StationarySession:
                         next_state, True, 0.0)
                     self.node._total_steps += 1
                     self.node._total_episodes += 1
+                    # fall transition 도 buffer 에 들어가므로 **보존**이다.
+                    self.node.record_attempt(
+                        OUTCOME_RETAINED, trial_idx=self._trial_idx,
+                        condition=self._condition,
+                        commanded=getattr(self, "_last_commanded", None),
+                        apply_ok=getattr(self, "_last_apply_ok", None),
+                        note=f"fall:{reason}")
                 self.node.get_logger().warn(
                     f"  fall transition → buffer (reward={fall_reward:+.1f})")
 
@@ -476,6 +499,9 @@ class StationarySession:
         # fall transition 도 buffer 에 들어갔으니 checkpoint
         self._maybe_checkpoint()
 
+        # fall transition 이 buffer 에 들어갔으면 위 push 경로가 이미 보존으로 기록했다.
+        # 안 들어갔으면(eval_mode / success_only) 폐기로 닫는다.
+        self._close_attempt_if_open("emergency_abort", note=f"fall:{reason}")
         self._state = SS_EMERGENCY
         self.node.get_logger().error(
             "\n  ============================================\n"
@@ -622,9 +648,23 @@ class StationarySession:
         if saved_sched or cur_prov:
             if (saved_sched.get("seed") == cur_prov.get("seed") and
                     saved_sched.get("actions_sha256") == cur_prov.get("actions_sha256")):
-                self.node._action_draw_index = int(data.get("action_draw_index", 0))
-                self.node.get_logger().warn(
-                    f"행동 표 draw 위치 복원: {self.node._action_draw_index}")
+                restored = int(data.get("action_draw_index", 0))
+                led = getattr(self.node, "_censor_ledger", None)
+                led_next = 0
+                if led is not None and led.attempts:
+                    led_next = int(max(a.draw_index for a in led.attempts)) + 1
+                if led is not None and restored != led_next:
+                    # 원장과 세션 상태가 어긋나면 어느 쪽이 진실인지 알 수 없다 → 복원 거부.
+                    self.node.get_logger().error(
+                        f"draw 위치 불일치 — 세션 상태 {restored} vs 원장 다음 {led_next}. "
+                        "복원하지 않는다 (fail-closed). 원장을 진실원으로 보고 조사할 것")
+                    self.node._collection_fatal = (
+                        f"draw_index 불일치: state={restored} ledger_next={led_next}")
+                else:
+                    self.node._action_draw_index = restored
+                    self.node.get_logger().warn(
+                        f"행동 표 draw 위치 복원: {self.node._action_draw_index} "
+                        f"(원장 다음 {led_next})")
             else:
                 self.node.get_logger().warn(
                     "이전 세션의 행동 표(seed/sha256)가 현재와 달라 draw 위치를 복원하지 않는다 "
@@ -845,10 +885,58 @@ class StationarySession:
                 return False, "load input changed after trial start"
         return ok, reason
 
+    def collection_progress(self) -> tuple:
+        """(valid, attempted, cap) — **원장이 진실원**이다 (사전등록 §1: "120 valid transition").
+
+        이전 판은 `_trial_idx >= _session_trials` 로 끝냈다. `_trial_idx` 는 결과와 무관하게
+        매 trial 올라가므로 폐기가 한 번이라도 나면 **valid 가 120 미만**으로 끝났다
+        (Codex `20260825_172600` 결함 1). 원장이 없는 세션(평가 등)은 trial 수로 대체한다.
+        """
+        led = getattr(self.node, "_censor_ledger", None)
+        sched = getattr(self.node, "_action_schedule", None)
+        cap = int(sched.n_draws) if sched is not None else 0
+        if led is None:
+            return int(self._trial_idx), int(self._trial_idx), cap
+        return int(led.n_retained), int(led.n_attempted), cap
+
+    def session_stop_decision(self) -> tuple:
+        """정지 판정 — `("continue"|"complete"|"incomplete_cap"|"incomplete_integrity", detail)`.
+
+        `_begin_next_trial` 에서 분리해 **순수 함수로 테스트**할 수 있게 한다.
+        판정 근거는 valid 수(원장)와 시도 상한(표 길이)이다. trial 번호가 아니다.
+        """
+        fatal = getattr(self.node, "_collection_fatal", "")
+        if fatal:
+            return "incomplete_integrity", fatal
+        valid, attempted, cap = self.collection_progress()
+        if valid >= self._session_trials:
+            return "complete", f"valid={valid}/{self._session_trials}"
+        if cap and attempted >= cap:
+            return ("incomplete_cap",
+                    f"attempted={attempted}/{cap} valid={valid}/{self._session_trials}")
+        return "continue", f"valid={valid}/{self._session_trials} attempted={attempted}"
+
     def _begin_next_trial(self) -> None:
         """다음 trial 진입. standstill 수집 시작."""
-        if self._trial_idx >= self._session_trials:
+        decision, detail = self.session_stop_decision()
+        if decision == "incomplete_integrity":
+            # 원장 기록 실패는 fail-closed 다 — 더 움직이지 않는다 (결함 2).
+            self.node.get_logger().error(
+                f"[STATIONARY] 수집 정합성 실패로 세션을 중단한다 — {detail}")
+            self.node._log_event("SS_INTEGRITY_ABORT", detail[:80])
+            self._finish_session(incomplete=True, verdict=f"integrity:{detail[:60]}")
+            return
+        if decision == "complete":
+            self.node.get_logger().info(f"[STATIONARY] {detail} 달성 — 세션 종료")
             self._finish_session()
+            return
+        if decision == "incomplete_cap":
+            # 표(=최대 시도 횟수)를 다 썼는데 valid 가 모자라다. 표를 늘리지 않는다 —
+            # 폐기를 본 뒤 상한을 늘리면 사전등록이 무의미해진다 (결함 7, Codex 권고).
+            self.node.get_logger().error(
+                f"[STATIONARY] {detail} — 세션을 **학습 부적격**으로 종료한다")
+            self.node._log_event("SS_ATTEMPT_CAP", detail)
+            self._finish_session(incomplete=True, verdict=f"attempt_cap:{detail}")
             return
 
         # 스케줄을 다 소비했으면 종료한다. ss_n_trials 는 폐기 trial 재시행 여유를 두고
@@ -1878,6 +1966,8 @@ class StationarySession:
                 f"trial={self._trial_idx} reason={reason} "
                 f"d_lat=nan reward=skip{snap_str}", reward=NAN)
             self._maybe_checkpoint()
+            # buffer 에 넣지 않았으므로 **폐기**다 — 종료 지점에서 원장에 남긴다.
+            self._close_attempt_if_open("marker_lost", note=f"skip_buffer:{reason}")
             self._to_wait_return()
             self.node.get_logger().info(
                 f"\n  === Trial #{self._trial_idx} 종료 ({reason}, buffer 제외). "
@@ -1972,6 +2062,8 @@ class StationarySession:
         # 실패 경로에서도 buffer 소실 방지를 위해 checkpoint
         self._maybe_checkpoint()
 
+        # push 가 없었던 경우(eval_mode / ss_buffer_success_only=true)는 보존이 아니다.
+        self._close_attempt_if_open("other", note=f"penalty_no_push:{reason}")
         self._to_wait_return()
         self.node.get_logger().info(
             f"\n  === Trial #{self._trial_idx} 종료 ({reason}). "
@@ -1998,7 +2090,7 @@ class StationarySession:
             self.node.get_logger().error(
                 f"전진 중 유효 프레임 부족 ({n_used}) — trial 폐기, WAIT_RETURN")
             self.node._log_event("SS_LOW_FRAMES", f"n={n_used}")
-            self._to_wait_return()
+            self._censor_and_return("low_frames_forward", note=f"n={n_used}")
             return
 
         self.node.get_logger().info(
@@ -2140,13 +2232,19 @@ class StationarySession:
             except Exception as e:
                 self.node.get_logger().warn(f"checkpoint 실패: {e}")
 
-    def _finish_session(self) -> None:
+    def _finish_session(self, incomplete: bool = False, verdict: str = "") -> None:
         elapsed = time.time() - self._session_start_time
+        valid, attempted, cap = self.collection_progress()
         self.node.get_logger().info(
-            f"[STATIONARY] 세션 종료 — {self._session_trials} trials, "
-            f"{elapsed/60:.1f}분, buffer={len(self.node.buffer)}")
+            f"[STATIONARY] 세션 종료 — valid {valid}/{self._session_trials}, "
+            f"시도 {attempted}"+(f"/{cap}" if cap else "")+f", "
+            f"{elapsed/60:.1f}분, buffer={len(self.node.buffer)}"
+            + ("  ⛔ 학습 부적격" if incomplete else ""))
         self.node._log_event("SS_SESSION_END",
-            f"n_trials={self._session_trials} elapsed={elapsed:.0f}")
+            f"valid={valid} attempted={attempted} cap={cap} "
+            f"incomplete={int(bool(incomplete))} elapsed={elapsed:.0f}")
+        self._write_session_verdict(incomplete=incomplete, verdict=verdict,
+                                    valid=valid, attempted=attempted, cap=cap)
         # done 표시 — 다음 기동이 끝난 세션을 재개하지 않게
         self.save_session_state(done=True)
         try:
@@ -2154,6 +2252,37 @@ class StationarySession:
         except Exception as e:
             self.node.get_logger().warn(f"finish_session: checkpoint 실패: {e}")
         self._state = SS_DONE
+
+    def _write_session_verdict(self, *, incomplete: bool, verdict: str,
+                               valid: int, attempted: int, cap: int) -> None:
+        """세션 처분을 파일로 남긴다 (사전등록 §1: 표 소진 시 **학습 부적격**).
+
+        `incomplete_for_training` 이 true 면 이 세션은 B/C 학습에 쓰지 않고 진단 자료로만
+        보존한다. 폐기를 본 뒤 표를 늘려 다시 채우는 것은 금지다.
+        """
+        try:
+            base = os.path.expanduser(str(self.node._p("results_dir")))
+            os.makedirs(base, exist_ok=True)
+            led = getattr(self.node, "_censor_ledger", None)
+            payload = {
+                "valid_transitions": int(valid),
+                "planned_valid_trials": int(self._session_trials),
+                "attempted": int(attempted),
+                "attempt_cap": int(cap),
+                "incomplete_for_training": bool(incomplete),
+                "verdict": verdict or ("complete" if not incomplete else "incomplete"),
+                "action_schedule": self.node.action_schedule_provenance(),
+                "censor_ledger": (led.to_dict(include_attempts=False)
+                                  if led is not None else None),
+                "updated_at": time.time(),
+            }
+            path = os.path.join(base, "session_verdict.json")
+            tmp = path + ".tmp"
+            with open(tmp, "w") as f:
+                json.dump(payload, f, indent=2, ensure_ascii=False)
+            os.replace(tmp, path)
+        except Exception as e:
+            self.node.get_logger().error(f"세션 처분 기록 실패: {e}")
 
     def _cancel_timers(self) -> None:
         if self._standstill_timer is not None:
