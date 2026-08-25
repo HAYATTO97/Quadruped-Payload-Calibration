@@ -29,6 +29,8 @@
   4. 계약을 깨는 값이면 `--check` 가 **정확한 메시지로** 실패한다 (fail-closed, 4경우)
   5. 추가 CLI 인자로 보호 파라미터를 override 할 수 없다 (6경우) / 화이트리스트만 통과
   6. 폐기된 O100 은 실행 경로 자체가 없다 (opt-in 도 불가)
+  7. installed config 에서 보상 6계수·계측 8건을 검증한다 (T7·T8, fail-closed)
+  8. provenance JSON (T9): launcher·installed config·실행 모듈 hash, 기동 전 기록
 """
 from __future__ import annotations
 
@@ -186,6 +188,87 @@ def main() -> int:
         outz = r.stdout + r.stderr
         check("ss_delta_y_range" not in outz and "설치본" not in outz,
               "설치본 stub grep 경로를 더 이상 타지 않는다")
+
+    print("\n7) installed config 계약 검증 T7·T8 (사전등록 §7)")
+    check("d_lateral_terminal_reward=-10.0" in src,
+          "보상 계약에 d_lateral_terminal_reward 포함 (초안 누락분)")
+    rc_line = re.search(r"REWARD_CONTRACT=\"(.*?)\"", src, re.S)
+    mc_line = re.search(r"MEASURE_CONTRACT=\"(.*?)\"", src, re.S)
+    rc_keys = re.findall(r"(\w+)=", rc_line.group(1)) if rc_line else []
+    mc_keys = re.findall(r"(\w+)=", mc_line.group(1)) if mc_line else []
+    check(len(rc_keys) == 6, "보상 계약 6건", ",".join(rc_keys))
+    check({"ss_reset_offset_each_trial", "randomize_init_offset"} <= set(mc_keys),
+          "계측 계약에 reset_offset·randomize_init 포함", ",".join(mc_keys))
+    check('cfg_val() {' in src and '"$CFG"' in src,
+          "installed config 에서 읽는다 (소스 config 아님)")
+    with tempfile.TemporaryDirectory() as td:
+        r = run_check(R120, os.path.join(td, "t78"))
+        out = r.stdout + r.stderr
+        check("installed config 보상 계약" in out, "보상 계약 게이트 통과 표시")
+        check("installed config 계측 계약" in out, "계측 계약 게이트 통과 표시")
+
+    print("\n7b) 계약 기대값을 바꾸면 FAIL 한다 (fail-closed)")
+    with tempfile.TemporaryDirectory(dir=PROJ) as td:
+        # 보상 계약 기대값 변조
+        rc_text = rc_line.group(1)
+        bad = src.replace(rc_text, rc_text.replace("reward_alpha=14.0", "reward_alpha=99.0", 1), 1)
+        check(bad != src, "REWARD_CONTRACT 블록을 실제로 변조했다")
+        bp = os.path.join(td, "bad_reward.sh")
+        open(bp, "w").write(bad)
+        rb = run_check(bp, os.path.join(td, "s_rw"))
+        out = rb.stdout + rb.stderr
+        check(rb.returncode != 0, "보상 기대값 변조 → rc != 0", f"rc={rb.returncode}")
+        check("보상 계약 불일치: reward_alpha" in out, "보상 기대값 변조 → 기대 메시지")
+        check("실행 모듈" not in out, "보상 게이트가 실행 모듈 게이트보다 먼저다")
+        # 계측 계약 기대값 변조 — 주석이 아니라 MEASURE_CONTRACT 블록 안을 고친다
+        mc_text = mc_line.group(1)
+        bad2 = src.replace(mc_text,
+                           mc_text.replace("ss_reset_offset_each_trial=true",
+                                           "ss_reset_offset_each_trial=false", 1), 1)
+        check(bad2 != src, "MEASURE_CONTRACT 블록을 실제로 변조했다")
+        bp2 = os.path.join(td, "bad_measure.sh")
+        open(bp2, "w").write(bad2)
+        rb2 = run_check(bp2, os.path.join(td, "s_ms"))
+        out2 = rb2.stdout + rb2.stderr
+        check(rb2.returncode != 0, "계측 기대값 변조 → rc != 0", f"rc={rb2.returncode}")
+        check("계측 계약 불일치: ss_reset_offset_each_trial" in out2,
+              "계측 기대값 변조 → 기대 메시지")
+
+    print("\n8) provenance T9")
+    import hashlib
+    import json
+    with tempfile.TemporaryDirectory() as td:
+        rp = subprocess.run(["bash", R120, "--provenance-only", os.path.join(td, "prov")],
+                            capture_output=True, text=True)
+        outp = rp.stdout
+        check(rp.returncode == 0, "--provenance-only rc == 0", f"rc={rp.returncode}")
+        body = outp[outp.index("{"):] if "{" in outp else ""
+        try:
+            d = json.loads(body)
+        except Exception as e:
+            d = None
+            check(False, "provenance 가 유효한 JSON", str(e)[:60])
+        if d is not None:
+            check(True, "provenance 가 유효한 JSON")
+            need = {"session", "utc", "launcher_sha256", "installed_config",
+                    "runtime_pkg", "runtime_module_sha256", "contract"}
+            check(need <= set(d), "필수 키 전부", ",".join(sorted(need - set(d))) or "ok")
+            want_sha = hashlib.sha256(open(R120, "rb").read()).hexdigest()
+            check(d.get("launcher_sha256") == want_sha, "launcher sha256 일치")
+            ic = d.get("installed_config", {})
+            check({"path", "realpath", "sha256"} <= set(ic), "installed config provenance 3필드")
+            check("sac_calibrator.py" in d.get("runtime_module_sha256", {}),
+                  "실행 모듈 파일별 sha256")
+            c = d.get("contract", {})
+            check(c.get("n_trials") == 120 and c.get("updates_per_step") == 0
+                  and c.get("behavior") == "commanded_uniform_random",
+                  "계약 필드 = 120 / update 0 / commanded_uniform_random")
+        # 읽기 전용이어야 한다
+        check(not os.path.exists(os.path.join(td, "prov")),
+              "--provenance-only 는 파일을 쓰지 않는다")
+    check('[ -e "$PREFLIGHT" ] && fail' in src, "실 수집은 기존 preflight 를 덮어쓰지 않는다")
+    check(src.index('prov_json > "$PREFLIGHT"') < src.index("exec ros2"),
+          "provenance 를 노드 기동 **전에** 기록한다")
 
     print()
     if FAILS:

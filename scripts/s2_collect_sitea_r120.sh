@@ -39,6 +39,23 @@
 # ③ 변형 테스트는 프로젝트 경로 안에서 돌리고 case 별 **정확한 실패 메시지**를 검사한다
 #    (tools/tests/test_r120_launcher_contract.py).
 #
+# ── 2026-08-25 사전등록 §7 T7~T9 (Codex 20260825_142211 권고) ──────────────────
+# ④ **보상·계측 계약을 installed config 에서 읽어 검증한다.** 소스 config 만 믿으면
+#    실행되는 값과 다를 수 있다. 보상 6계수(alpha/beta/soft/boundary/max_d/terminal)와
+#    계측 계약(ss_reset_offset_each_trial=true, randomize_init_offset=false,
+#    ss_min_frames_forward, ss_ref_refresh_sec/min_frames/discard_on_low,
+#    ss_post_forward_settle_sec)을 기대값과 대조한다.
+#    ⚠ `d_lateral_terminal_reward` 는 보상 계약의 일부인데 이전 목록에서 빠져 있었다.
+#    ⚠ **이 워크스페이스에서 installed config 는 symlink 체인이다** (2026-08-25 실측):
+#      install/…/config/sac_stationary_config.yaml → build/… → `~/chamdog_ws/src/payload_rl/config/…`
+#      그리고 그 src config 는 현재 저장소 config 와 동일하다. 즉 **config 는 빌드 없이 즉시
+#      반영되고, 이 검증은 이 레이아웃에서 소스와 독립적인 확인이 아니다.** 반면 `.py` 는
+#      build 로 **복사**되어 08-18 판으로 stale 하다 — config 와 코드가 갈라질 수 있다는 뜻이며
+#      그래서 실행 모듈 게이트를 별도로 둔다. provenance 에 realpath 를 남겨 이 사실이 보이게 한다.
+# ⑤ **provenance 를 남긴다.** installed config 실경로·sha256 과 실행 모듈 파일별 sha256,
+#    launcher 자신의 sha256 을 `<results>_preflight.json` 에 기록한다(실 수집 때만 기록,
+#    --check 는 출력만). 결과 디렉토리는 노드가 만들어야 하므로 그 **밖에** 쓴다.
+#
 # ⚠ y 만 넓힌다. x 까지 0.06 이 되면 회귀다 — 08-10 실측에서 d_lateral_limit 4건이 전부
 #   y>=+0.0508 이고 x축·음수쪽 실패는 0건이라 축·방향별 위험이 다르다.
 # ⚠ 단위: 0.6 m 는 0.06 m 의 10배다. 노드가 SS_DELTA_XY_MAX=0.15 로 거부하지만
@@ -47,6 +64,7 @@
 # 사용:
 #   bash scripts/s2_collect_sitea_r120.sh --check <세션명>   # 로봇 안 움직임
 #   bash scripts/s2_collect_sitea_r120.sh <세션명>
+#   bash scripts/s2_collect_sitea_r120.sh --provenance-only <세션명>  # provenance JSON 만
 #   추가 인자는 기본 거부다. 표시 전용 키만 예외: -p rich_display:=true
 set -euo pipefail
 
@@ -68,10 +86,21 @@ init_offset_x init_offset_y payload_mass auto_continue"
 # 계약과 무관한 표시 전용 키만 허용한다.
 ALLOWED_EXTRA_KEYS="rich_display"
 
+# ── installed config 에서 검증할 계약값 (key=expected) ──────────────────────────
+# 보상 계약 6건. d_lateral_terminal_reward 를 포함한다 (2026-08-25 추가).
+REWARD_CONTRACT="reward_alpha=14.0 reward_beta=0.5 soft_d_lateral_m=0.25 \
+reward_boundary=100.0 max_d_lateral_m=0.5 d_lateral_terminal_reward=-10.0"
+# 유효 transition 의 정의에 관여하는 계측 계약.
+MEASURE_CONTRACT="ss_reset_offset_each_trial=true randomize_init_offset=false \
+ss_min_frames_forward=14 ss_ref_refresh_sec=4.0 ss_ref_refresh_min_frames=5 \
+ss_ref_discard_on_low=true ss_post_forward_settle_sec=0.5 marker_min_frames_per_step=5"
+
 fail() { echo "[FAIL] $*" >&2; exit 1; }
 
 CHECK=0
-if [ "${1:-}" = "--check" ]; then CHECK=1; shift; fi
+PROV_ONLY=0
+if [ "${1:-}" = "--check" ]; then CHECK=1; shift
+elif [ "${1:-}" = "--provenance-only" ]; then PROV_ONLY=1; shift; fi
 SESSION="${1:?세션명을 주세요 (예: sitea_4.0m_r120_20260825_v1)}"; shift || true
 
 # ── 추가 인자 파서 (fail closed, --check 와 실행이 공유한다) ───────────────────
@@ -186,6 +215,58 @@ CFG="$WS/install/payload_rl/share/payload_rl/config/sac_stationary_config.yaml"
 INSTALLED_NODE="$WS/install/payload_rl/lib/payload_rl/sac_calibrator"
 [ -f "$INSTALLED_NODE" ] || fail "설치본 노드가 없다: $INSTALLED_NODE"
 
+# ── installed config 계약 검증 (T7·T8) ───────────────────────────────────────
+cfg_val() {  # $1 = key. installed config 에서 값을 읽는다 (주석·공백 제거)
+  grep -oP "^\s*$1:\s*\K[^ #]+" "$CFG" | head -1
+}
+check_contract() {  # $1 = "k=v k=v ...", $2 = 라벨
+  local kv k want got
+  for kv in $1; do
+    k="${kv%%=*}"; want="${kv#*=}"
+    got="$(cfg_val "$k")"
+    [ -n "$got" ] || fail "$2: installed config 에 '$k' 가 없다 ($CFG)
+       stale/부분 빌드거나 계약 키가 사라졌다 — sync/build 필요"
+    [ "$got" = "$want" ] || fail "$2 불일치: $k = $got (기대 $want)
+       installed config: $CFG
+       계약을 바꾸려면 사전등록을 먼저 고치고 Codex 재검증을 받을 것"
+  done
+}
+check_contract "$REWARD_CONTRACT" "보상 계약"
+echo "[ok] installed config 보상 계약 6건 일치 (alpha·beta·soft·boundary·max_d·terminal)"
+check_contract "$MEASURE_CONTRACT" "계측 계약"
+echo "[ok] installed config 계측 계약 8건 일치 (reset_offset·randomize_init·프레임/기준선/settle)"
+
+# ── provenance (T9) ──────────────────────────────────────────────────────────
+# installed config 는 symlink 일 수 있다 (build 트리를 가리킨다) → 실경로도 남긴다.
+CFG_REAL="$(readlink -f "$CFG")"
+PREFLIGHT="$WS/results/payload_rl_stationary/${SESSION}_preflight.json"
+sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
+prov_json() {
+  printf '{\n'
+  printf '  "session": "%s",\n' "$SESSION"
+  printf '  "utc": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '  "launcher_sha256": "%s",\n' "$(sha "$0")"
+  printf '  "installed_config": {"path": "%s", "realpath": "%s", "sha256": "%s"},\n' \
+         "$CFG" "$CFG_REAL" "$(sha "$CFG_REAL")"
+  printf '  "runtime_pkg": "%s",\n' "$RUNTIME_PKG"
+  printf '  "runtime_module_sha256": {'
+  local first=1 f
+  for f in sac_calibrator stationary_fsm mdp session_contract marker_tracker; do
+    [ -f "$RUNTIME_PKG/$f.py" ] || continue
+    [ $first -eq 1 ] || printf ','
+    printf '\n    "%s.py": "%s"' "$f" "$(sha "$RUNTIME_PKG/$f.py")"
+    first=0
+  done
+  printf '\n  },\n'
+  printf '  "contract": {"n_trials": %s, "warmup_steps": %s, "updates_per_step": %s, "learning_starts": %s,\n' \
+         "$N_TRIALS" "$WARMUP" "$UPDATES_PER_STEP" "$LEARNING_STARTS"
+  printf '               "x_half": %s, "y_half": %s, "mass_half": %s, "behavior": "commanded_uniform_random"}\n' \
+         "$X_HALF" "$Y_HALF" "$MASS_HALF"
+  printf '}\n'
+}
+
+
+
 # ── 실행 시 실제로 import 되는 모듈에서 같은 게이트를 다시 본다 ────────────────
 # `$INSTALLED_NODE` 자체는 easy-install entry script(≈1KB) 라서 계약 문자열이 들어 있을
 # 수 없다. 그것을 grep 하는 건 영구 red gate 였다. develop/egg-link 설치에서는 코드가
@@ -209,6 +290,13 @@ RUNTIME_PKG="$(resolve_runtime_pkg || true)"
        site-packages 의 egg-link/.pth 대상을 확인하고, 사용자 승인 아래
        'bash scripts/sync_to_ws.sh --apply --build' 를 먼저 할 것"
 echo "[ok] 실행 모듈 경로: $RUNTIME_PKG"
+if [ "$PROV_ONLY" = "1" ]; then
+  # 읽기 전용 진단: provenance JSON 만 내고 끝낸다. 파일을 쓰지 않고 노드를 띄우지 않으며
+  # 계약 게이트를 우회하는 경로가 아니다 (수집으로 이어지지 않는다).
+  prov_json
+  exit 0
+fi
+
 gate_node "$RUNTIME_PKG/sac_calibrator.py" "실행 모듈"
 echo "[ok] 실행 모듈 게이트 5건 통과 — 소스와 실행 대상이 같은 계약을 구현한다"
 
@@ -250,11 +338,20 @@ if [ "$CHECK" = "1" ]; then
     echo "[--check] 추가 인자 없음 — 실행 명령은 위 목록과 정확히 같다"
   fi
   echo
+  echo "[--check] provenance (실 수집 때 $PREFLIGHT 에 기록된다):"
+  prov_json | sed 's/^/  /'
+  echo
   echo "[--check] 전부 통과. 실기 전 별도로 확인할 것: marker/ZED rate·freshness,"
   echo "          바구니·배터리 체결, 출발선, E-stop 접근성."
   echo "          (라이다는 2026-08-21 사용자 결정으로 연구 범위에서 제외됐다)"
   exit 0
 fi
+
+# provenance 를 먼저 남긴다 — 노드가 죽어도 무엇으로 돌렸는지 남아야 한다.
+[ -e "$PREFLIGHT" ] && fail "preflight provenance 가 이미 있다: $PREFLIGHT (세션명을 바꿀 것)"
+mkdir -p "$(dirname "$PREFLIGHT")"
+prov_json > "$PREFLIGHT"
+echo "[ok] provenance 기록: $PREFLIGHT"
 
 set +u
 source ~/torch_env/bin/activate
