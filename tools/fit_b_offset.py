@@ -59,6 +59,11 @@ TIME_ORIGIN = (R120_N - 1) / 2.0                     # 59.5
 TIME_SCALE = float(np.std(np.arange(R120_N)))        # std(0..119) ≈ 34.641
 # retained 로 인정하지 않는 reason 접두 (폐기·중단 흔적)
 BAD_REASON_PREFIX = ("discard", "abort", "fall", "marker_lost", "low_frames", "emergency")
+# stats CSV 는 offset 을 `%.4f`, mass 를 `%.1f` 로 적는다 → 반올림 폭을 허용오차로 잡는다.
+# R120 은 trial 마다 `(0,0,8)` 로 reset 하므로 `offset_x·offset_y·mass−8` 이 곧 행동이다
+# (Codex `20260825_212400` 요구 1).
+OFFSET_TOL = 2e-4
+MASS_TOL = 0.06
 
 
 def sha256_file(path: str) -> str:
@@ -118,6 +123,29 @@ def join_or_die(ledger: CensorLedger, by_uid: dict, dup_uids: list,
     if buf_actions.shape[0] != R120_N:
         sys.exit(f"ERROR: buffer 행 수 {buf_actions.shape[0]} != {R120_N}")
 
+    # ── stats 의 "보존 계열" UID 집합이 원장 retained 와 **정확히 같아야** 한다.
+    #    원장에 없는 extra `success` 행이 조용히 무시되면 다른 세션·재정렬 행이 섞일 수 있다
+    #    (Codex `20260825_212400` 요구 2).
+    retained_uids = {a.trial_uid for a in retained}
+    censored_uids = {a.trial_uid for a in ledger.attempts
+                     if a.outcome != OUTCOME_RETAINED and a.trial_uid is not None}
+    stats_keep, stats_drop = set(), set()
+    for uid, row in by_uid.items():
+        rsn = str(row.get("reason", "")).strip().lower()
+        (stats_drop if any(rsn.startswith(pfx) for pfx in BAD_REASON_PREFIX)
+         else stats_keep).add(uid)
+    extra = sorted(stats_keep - retained_uids)
+    if extra:
+        sys.exit(f"ERROR: 원장 retained 에 없는 보존 계열 stats 행이 있다: uid {extra[:8]} — "
+                 "다른 세션·재정렬 행이 섞였을 수 있다")
+    missing = sorted(retained_uids - stats_keep)
+    if missing:
+        sys.exit(f"ERROR: 원장 retained 인데 stats 에 보존 계열 행이 없다: uid {missing[:8]}")
+    orphan = sorted(stats_drop - censored_uids)
+    if orphan:
+        sys.exit(f"ERROR: 원장에 대응하는 검열 attempt 가 없는 폐기 stats 행이 있다: "
+                 f"uid {orphan[:8]} — 검열 회계가 어긋난다")
+
     joined = []
     for i, a in enumerate(retained):
         row = by_uid.get(a.trial_uid)
@@ -138,6 +166,19 @@ def join_or_die(ledger: CensorLedger, by_uid: dict, dup_uids: list,
         if not np.all(np.abs(req - got) <= 1e-9):
             sys.exit(f"ERROR: draw {a.draw_index}(uid {a.trial_uid}) 의 원장 행동과 buffer "
                      f"행동이 다르다: {req.tolist()} vs {got.tolist()} — 순서 또는 자료가 어긋난다")
+        # **stats 도 같은 행동을 가리켜야 한다.** 이 대조가 없으면 stats 의 y 를 바꿔도
+        # "1:1 확인" 이 통과한다(Codex 재현 1). R120 은 trial 마다 (0,0,8) reset 이므로
+        # `offset_x·offset_y·mass−8` 이 곧 그 trial 의 행동이다.
+        cmd = np.asarray(a.commanded if a.commanded is not None else a.requested,
+                         dtype=float)
+        st_act = np.array([vals["offset_x"], vals["offset_y"],
+                           vals["mass"] - B_MASS_REF], dtype=float)
+        tol = np.array([OFFSET_TOL, OFFSET_TOL, MASS_TOL])
+        for ref, what in ((cmd, "원장 commanded"), (got, "buffer 행동")):
+            if not np.all(np.abs(st_act - ref) <= tol):
+                sys.exit(f"ERROR: uid {a.trial_uid}(draw {a.draw_index}) 의 stats offset/mass 가 "
+                         f"{what} 과 다르다: stats {st_act.round(5).tolist()} vs "
+                         f"{ref.round(5).tolist()} (허용 {tol.tolist()})")
         joined.append({"valid_index": i, "draw_index": a.draw_index,
                        "trial_uid": a.trial_uid, "action": req.tolist(),
                        "stats": vals})

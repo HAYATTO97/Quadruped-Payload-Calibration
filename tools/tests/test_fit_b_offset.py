@@ -217,8 +217,65 @@ def main() -> int:
             w.writeheader()
             [w.writerow(x) for x in rr2]
         r5 = run(s, expect_fail=True, stats=st_bad)
-        check(r5.returncode != 0 and "폐기 계열" in (r5.stdout + r5.stderr),
-              "retained 인데 폐기 reason 이면 거부 (전부 discard 통과 재현 차단)")
+        msg5 = r5.stdout + r5.stderr
+        check(r5.returncode != 0 and ("폐기 계열" in msg5 or "보존 계열 행이 없다" in msg5),
+              "retained 인데 폐기 reason 이면 거부 (전부 discard 통과 재현 차단)",
+              msg5.strip()[-46:])
+
+        # ── 2026-08-25 21:2x Codex 적대 재현 2건 (요구 1·2) ────────────────
+        # (1) stats 의 offset 만 바꿔도 "1:1 확인" 이 통과하던 구멍
+        st_off = os.path.join(td, "offtamper.csv")
+        rr3 = list(csv.DictReader(open(s["stats"])))
+        n_tamper = 0
+        for x in rr3:
+            if x["reason"] == "success" and n_tamper == 0:
+                x["offset_y"] = f"{float(x['offset_y']) + 0.05:.4f}"
+                n_tamper += 1
+        with open(st_off, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
+            w.writeheader()
+            [w.writerow(x) for x in rr3]
+        check(n_tamper == 1, "stats 행 1건의 offset_y 를 +0.05 변조했다")
+        r6 = run(s, expect_fail=True, stats=st_off)
+        check(r6.returncode != 0 and "stats offset/mass" in (r6.stdout + r6.stderr),
+              "**stats offset 이 원장·buffer 행동과 다르면 거부**", (r6.stdout + r6.stderr).strip()[-48:])
+        # mass 변조도 잡는다 (stats 는 %.1f 라 허용오차 0.06)
+        st_mass = os.path.join(td, "masstamper.csv")
+        rr4 = list(csv.DictReader(open(s["stats"])))
+        for x in rr4:
+            if x["reason"] == "success":
+                x["mass"] = f"{float(x['mass']) + 0.5:.1f}"
+                break
+        with open(st_mass, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
+            w.writeheader()
+            [w.writerow(x) for x in rr4]
+        r7 = run(s, expect_fail=True, stats=st_mass)
+        check(r7.returncode != 0 and "stats offset/mass" in (r7.stdout + r7.stderr),
+              "stats mass 변조도 거부")
+        # (2) 원장에 없는 extra success 행이 조용히 무시되던 구멍
+        st_extra = os.path.join(td, "extra.csv")
+        rr5 = list(csv.DictReader(open(s["stats"])))
+        rr5.append(dict(rr5[0], trial_uid="999999", reason="success"))
+        with open(st_extra, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
+            w.writeheader()
+            [w.writerow(x) for x in rr5]
+        r8 = run(s, expect_fail=True, stats=st_extra)
+        check(r8.returncode != 0 and "없는 보존 계열" in (r8.stdout + r8.stderr),
+              "**원장에 없는 extra success 행 거부**", (r8.stdout + r8.stderr).strip()[-44:])
+        # 원장에 대응 없는 폐기 stats 행도 거부
+        st_orph = os.path.join(td, "orphan.csv")
+        rr6 = list(csv.DictReader(open(s["stats"])))
+        rr6.append(dict(rr6[0], trial_uid="888888", reason="discard:low_frames",
+                        d_lat_bias=""))
+        with open(st_orph, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
+            w.writeheader()
+            [w.writerow(x) for x in rr6]
+        r9 = run(s, expect_fail=True, stats=st_orph)
+        check(r9.returncode != 0 and "검열 attempt 가 없는" in (r9.stdout + r9.stderr),
+              "원장에 대응 없는 폐기 stats 행 거부")
 
     print("\n5) 검열 draw gap 은 허용")
     with tempfile.TemporaryDirectory() as td:
