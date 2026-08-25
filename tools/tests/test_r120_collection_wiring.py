@@ -333,7 +333,13 @@ def main() -> int:
     # (동작 검증은 `test_r120_session_lifecycle.py` 의 크래시 창 매트릭스가 한다.)
     check("세션 상태가 원장보다 앞선다" in fsm and "원장에 빠진 draw" in fsm,
           "복원은 원장을 진실원으로 삼고 유실·누락만 fail-closed")
-    check("rotate_collection_ledger" in fsm, "force_new 는 원장 회전/거부를 거친다")
+    # 2026-08-25 18:2x F3 — 회전을 제거했다. force_new 는 원장이 있으면 항상 거부다.
+    check("force_new_with_ledger" in fsm and "새 results_dir" in fsm,
+          "force_new 는 원장이 있으면 거부하고 새 results_dir 를 요구한다")
+    check("rotate_collection_ledger" not in fsm and "rotate_collection_ledger" not in cal,
+          "회전 경로는 제거됐다 (buffer·stats·checkpoint 혼합 위험)")
+    check("begin_attempt(" in fsm and "record_pending" in cal,
+          "적용 전에 pending 을 남긴다 (F1)")
     check("incomplete_for_training" in fsm and "session_verdict.json" in fsm,
           "세션 처분(학습 부적격)을 파일로 남긴다")
     lch = open(os.path.join(PROJ, "scripts", "s2_collect_sitea_r120.sh")).read()

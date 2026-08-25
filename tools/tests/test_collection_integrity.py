@@ -29,6 +29,8 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PROJ = os.path.dirname(ROOT)
 sys.path.insert(0, os.path.join(PROJ, "payload_rl"))
 
+import json  # noqa: E402
+
 from payload_rl.collection_integrity import (  # noqa: E402
     ACTION_DIM, AXES, CENSOR_REASONS, DEFAULT_APPLY_TOL, OUTCOME_RETAINED,
     ActionSchedule, CensorLedger, check_commanded_action, make_rng, restore_rng,
@@ -85,8 +87,11 @@ def main() -> int:
           "draw_index 범위·연속성 보고")
     check(len(d["attempts"]) == 4, "**시행별** 기록이 남는다 (집계만이 아니다)")
     rec0 = d["attempts"][0]
-    check({"draw_index", "trial_idx", "requested", "commanded", "apply_ok", "outcome",
-           "note", "mismatch", "condition"} == set(rec0), "시행 기록 필드", ",".join(sorted(rec0)))
+    # 2026-08-25 18:2x — 2단계 기록(F1) 으로 `phase` 가 추가됐다.
+    check({"phase", "draw_index", "trial_idx", "requested", "commanded", "apply_ok",
+           "outcome", "note", "mismatch", "condition"} == set(rec0),
+          "시행 기록 필드", ",".join(sorted(rec0)))
+    check(rec0["phase"] == "final", "record() 는 final 행을 남긴다")
     check(raises(L.record, 4, 5, "C", a, "made_up_reason"), "닫힌 집합 밖 사유 거부")
     check(raises(L.record, 4, 5, "C", a, "other"), "other 는 note 없으면 거부")
     check(raises(L.record, 4, 5, "C", a, OUTCOME_RETAINED, None, True),
@@ -116,6 +121,50 @@ def main() -> int:
                               f"import json;[json.loads(l) for l in open({path!r})];print('ok')"],
                              capture_output=True, text=True)
         check(out.stdout.strip() == "ok", "외부 프로세스에서 파싱 가능", out.stderr[:40])
+
+    print("\n2b) T11 2단계 기록 — pending/final (2026-08-25 F1)")
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "two_phase.jsonl")
+        P = CensorLedger(jsonl_path=path)
+        P.record_pending(0, 1, "C", a)
+        check(len(P.pending) == 1 and P.n_attempted == 0,
+              "pending 은 final 집계에 들어가지 않는다")
+        P.record(0, 1, "C", a, OUTCOME_RETAINED, commanded=a, apply_ok=True)
+        check(not P.pending and P.n_attempted == 1, "final 이 오면 pending 이 해제된다")
+        P.record_pending(1, 2, "C", a)                 # 적용 후 사망 모사
+        R = CensorLedger.resume_from(path)
+        check([x.draw_index for x in R.unresolved_pending()] == [1],
+              "재기동이 미확정 pending 을 찾아낸다")
+        check(R.n_attempted == 1, "final 만 집계된다")
+        check(raises(R.record_pending, 1, 2, "C", a), "같은 draw 에 pending 중복 금지")
+        check(raises(R.record_pending, 0, 2, "C", a), "pending draw 역순 금지")
+        R.record(1, 2, "C", a, "crash_unresolved", note="pending_without_final")
+        check(R.n_attempted == 2 and not R.unresolved_pending(),
+              "crash_unresolved 로 닫으면 미확정이 사라진다")
+        check("crash_unresolved" in CENSOR_REASONS, "닫힌 사유에 crash_unresolved 포함")
+        check(R.strict_prefix_check() == "", "0..1 연속")
+
+    print("\n2c) 원장 무결성 — prefix 유실·표 대조 (2026-08-25 F2)")
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "strict.jsonl")
+        S = CensorLedger(jsonl_path=path)
+        sch = ActionSchedule(20260826, 0.04, 0.06, 2.0, 10)
+        for i in range(4):
+            act = sch.draw(i)
+            S.record(i, i, "C", act, OUTCOME_RETAINED, commanded=act, apply_ok=True)
+        check(S.strict_prefix_check() == "", "0..3 은 정상")
+        check(S.verify_against_schedule(sch) == "", "표와 일치")
+        rows = [json.loads(x) for x in open(path) if x.strip()]
+        with open(path, "w") as f:                     # draw 0 삭제
+            for r in rows[1:]:
+                f.write(json.dumps(r, sort_keys=True) + "\n")
+        S2 = CensorLedger.resume_from(path)
+        check("draw 0" in S2.strict_prefix_check(),
+              "**prefix 유실을 잡는다**", S2.strict_prefix_check()[:38])
+        check(S2.missing_draw_indices() == [],
+              "missing_draw_indices 는 이것을 못 잡는다 (그래서 strict 검사가 필요)")
+        check(bool(S2.verify_against_schedule(ActionSchedule(20260827, 0.04, 0.06, 2.0, 10))),
+              "다른 표와는 불일치를 잡는다")
 
     print("\n3) T12 — ActionSchedule resume 등가성")
     S = ActionSchedule(20260825, 0.04, 0.06, 2.0, 140)

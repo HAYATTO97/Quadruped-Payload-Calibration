@@ -195,21 +195,19 @@ class StationarySession:
         # (Codex `20260825_180401` 결함 4).
         if force_new and getattr(self.node, "_action_schedule", None) is not None:
             led = getattr(self.node, "_censor_ledger", None)
-            if led is not None and led.n_attempted > 0:
-                if bool(self.node._p("ss_rotate_ledger_on_new")):
-                    rotated = self.node.rotate_collection_ledger()
-                    self.node.get_logger().warn(
-                        f"[STATIONARY] 세션 회전 — 이전 원장 {rotated} 로 보관, "
-                        "draw 위치 0 으로 초기화")
-                    self.node._log_event("SS_LEDGER_ROTATE", str(rotated))
-                else:
-                    self.node.get_logger().error(
-                        f"[STATIONARY] 새 세션을 시작하지 않는다 — 원장에 이미 "
-                        f"{led.n_attempted} 시도(보존 {led.n_retained})가 있다. "
-                        "새 results_dir 을 쓰거나 ss_rotate_ledger_on_new:=true 로 명시 회전할 것")
-                    self.node._log_event("SS_SESSION_REFUSED",
-                        f"force_new_with_ledger attempted={led.n_attempted}")
-                    return
+            if led is not None and (led.n_attempted > 0 or led.pending):
+                # **회전은 제거했다** (Codex `20260825_182521` F3). 원장만 새로 만들어도
+                # `node.buffer`·stats/step CSV·checkpoint 같은 세션 산출물이 그대로 남아
+                # 120 valid 모집단이 섞일 수 있다. R120 은 **fresh results_dir + fresh 프로세스**
+                # 만 허용한다.
+                self.node.get_logger().error(
+                    f"[STATIONARY] 새 세션을 시작하지 않는다 — 원장에 이미 "
+                    f"{led.n_attempted} 시도(보존 {led.n_retained}, 미확정 {len(led.pending)})가 "
+                    "있다. **새 results_dir 로 새 프로세스**를 띄울 것 (원장만 비우면 buffer·"
+                    "stats·checkpoint 가 섞인다)")
+                self.node._log_event("SS_SESSION_REFUSED",
+                    f"force_new_with_ledger attempted={led.n_attempted}")
+                return
 
         if force_new and (self._sched_pos > 0 or self._trial_idx > 0):
             self.node.get_logger().warn(
@@ -689,6 +687,15 @@ class StationarySession:
                 if led is None:
                     self.node._action_draw_index = restored
                     self.node.get_logger().warn(f"행동 표 draw 위치 복원: {restored}")
+                elif led.strict_prefix_check():
+                    # 0번 prefix 유실은 `missing_draw_indices()` 로 안 잡힌다 (F2).
+                    err = led.strict_prefix_check()
+                    self.node.get_logger().error(f"원장 무결성 실패 — {err}")
+                    self.node._collection_fatal = f"원장 무결성: {err}"
+                elif led.verify_against_schedule(self.node._action_schedule):
+                    err = led.verify_against_schedule(self.node._action_schedule)
+                    self.node.get_logger().error(f"원장·표 불일치 — {err}")
+                    self.node._collection_fatal = f"원장·표 불일치: {err}"
                 elif gaps:
                     # 기록이 빠진 draw 가 있으면 어떤 시도가 사라졌는지 알 수 없다.
                     self.node.get_logger().error(
@@ -711,6 +718,22 @@ class StationarySession:
                             f"(state {restored} → {led_next})")
                     self.node.get_logger().warn(
                         f"행동 표 draw 위치 복원: {led_next} (원장 기준, 상태 {restored})")
+                    # 미확정 pending = 적용됐을 수도 있는 draw. `crash_unresolved` 로 닫고
+                    # **다시 쓰지 않는다** (F1).
+                    for pa in led.unresolved_pending():
+                        try:
+                            led.record(pa.draw_index, pa.trial_idx, pa.condition,
+                                       pa.requested, "crash_unresolved",
+                                       note="pending_without_final")
+                            self.node.get_logger().warn(
+                                f"미확정 pending draw {pa.draw_index} 를 crash_unresolved 로 "
+                                "닫는다 (재사용 금지)")
+                        except Exception as e:
+                            self.node.get_logger().error(f"pending 닫기 실패: {e}")
+                            self.node._collection_fatal = f"pending 닫기 실패: {e}"
+                    if led.attempts:
+                        self.node._action_draw_index = (
+                            int(max(a.draw_index for a in led.attempts)) + 1)
                     # trial 메타데이터도 원장과 맞춘다 — 폐기를 포함한 시도 수가 진실이다.
                     if led.n_attempted and idx < led.n_attempted:
                         self.node.get_logger().warn(
@@ -1242,6 +1265,16 @@ class StationarySession:
         self.node._attempt_open = True          # 이 순간부터 시도가 존재한다
         self._last_commanded = None
         self._last_apply_ok = None
+        # **적용 전에** pending 을 fsync 로 남긴다 — 적용 후 기록 전 크래시에서도 그 draw 가
+        # 시도됐음이 남아야 한다 (Codex `20260825_182521` F1).
+        if not self.node.begin_attempt(
+                draw_index=int(getattr(self.node, "_action_draw_index", 0)),
+                trial_idx=self._trial_idx, condition=self._condition,
+                requested=self._prev_action):
+            self.node.get_logger().error(
+                "pending 기록 실패 — 행동을 적용하지 않고 세션을 중단한다")
+            self._to_wait_return()
+            return
         applied = self.node._apply_action(action)
         self._last_apply_ok = bool(applied)
         if not applied:

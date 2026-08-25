@@ -663,9 +663,6 @@ class SACCalibratorNode(Node):
         D("ss_action_seed", -1)
         D("ss_action_schedule_len", 180)     # = 최대 시도 횟수 (120 valid + 폐기 여유 60)
         D("ss_censor_ledger_path", "")
-        # force_new 시 원장을 보관하고 새로 시작할지. 기본 false = **거부**(같은 results_dir 에서
-        # "새" 세션이 이전 시도·draw 를 물려받는 것을 막는다).
-        D("ss_rotate_ledger_on_new", False)
         # trial 시작 offset 적용 후 standstill 시작 전 대기. 보정값이 바뀌면 로봇 자세가 다시
         #   균형을 잡는 데 시간이 걸리는데, 그 전에 측정하면 이전 설정의 자세를 재게 된다
         #   (3-way 평가에서 각 세션 첫 trial 이 이 문제로 오염됐다).
@@ -1924,26 +1921,27 @@ class SACCalibratorNode(Node):
     def action_schedule_provenance(self) -> dict:
         return {} if self._action_schedule is None else self._action_schedule.provenance()
 
-    def rotate_collection_ledger(self) -> str:
-        """원장을 `<path>.<n>` 으로 보관하고 새 원장·draw 0 으로 시작한다 (비파괴 회전).
+    def begin_attempt(self, *, draw_index: int, trial_idx: int, condition=None,
+                      requested=None) -> bool:
+        """행동을 **적용하기 전에** pending 을 durable 하게 남긴다 (F1).
 
-        `force_new` 가 이전 시도·보존 수를 물려받지 못하게 한다
-        (Codex `20260825_180401` 결함 4). 반환값은 보관 경로.
+        이것이 없으면 "적용 후 · 기록 전" 크래시에서 그 draw 가 시도됐다는 사실이 사라지고
+        재기동이 같은 draw 를 다시 쓴다 — T11 계약("행동을 뽑은 순간부터 모든 시도를 남긴다")이
+        프로세스 사망에서 깨진다. 실패하면 fail-closed 로 표시하고 False 를 돌린다.
         """
-        led = self._censor_ledger
-        path = getattr(led, "jsonl_path", None) if led is not None else None
-        archived = ""
-        if path and os.path.exists(path):
-            idx = 0
-            while os.path.exists(f"{path}.rotated.{idx}"):
-                idx += 1
-            archived = f"{path}.rotated.{idx}"
-            os.replace(path, archived)
-        self._censor_ledger = CensorLedger(jsonl_path=path) if path else None
-        self._action_draw_index = 0
-        self._attempt_open = False
-        self._collection_fatal = ""
-        return archived
+        if self._censor_ledger is None:
+            return True
+        try:
+            self._censor_ledger.record_pending(
+                int(draw_index), int(trial_idx), condition,
+                [float(v) for v in (requested if requested is not None
+                                    else self._prev_action)])
+            return True
+        except Exception as e:
+            self._collection_fatal = f"pending 기록 실패: {e}"
+            self.get_logger().error(f"[정합성 실패] {self._collection_fatal}")
+            self._log_event("SS_LEDGER_FAIL", f"pending:{str(e)[:60]}")
+            return False
 
     def record_attempt(self, outcome: str, *, trial_idx: int, condition=None,
                        commanded=None, apply_ok=None, note: str = "") -> None:

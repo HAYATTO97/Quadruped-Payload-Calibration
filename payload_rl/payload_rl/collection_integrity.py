@@ -34,6 +34,12 @@ ACTION_DIM = len(AXES)
 DEFAULT_APPLY_TOL = 1e-6
 
 OUTCOME_RETAINED = "retained"
+# ── 2단계 기록 (Codex `20260825_182521` F1) ───────────────────────────────────
+# 행동을 **물리적으로 적용하기 전에** `pending` 행을 fsync 로 남기고, 종료 시 `final` 행으로
+# 결말을 확정한다. 그래야 "적용 후 · 기록 전" 크래시에서도 그 draw 가 시도됐음이 남는다.
+# pending 만 있고 final 이 없는 draw 는 재기동 때 `crash_unresolved` 로 닫고 **재사용하지 않는다**.
+PHASE_PENDING = "pending"
+PHASE_FINAL = "final"
 # 검열 사유는 **닫힌 집합**이다. 배선 시 FSM 의 모든 비-보존 종료 경로를 이 집합에 사상해야
 # 하고, `other` 가 일상 경로를 조용히 흡수해서는 안 된다(Codex `20260825_153327`).
 CENSOR_REASONS = (
@@ -45,6 +51,8 @@ CENSOR_REASONS = (
     "melon_load_changed",
     "emergency_abort",
     "sensor_stall",
+    # pending 만 남고 결말을 모른다 (프로세스 사망). draw 는 이미 소비된 것으로 본다.
+    "crash_unresolved",
     "other",
 )
 
@@ -96,6 +104,7 @@ def check_commanded_action(requested: Sequence[float], commanded: Sequence[float
 # ──────────────────────────────────────────────────────────────────────────────
 @dataclass
 class Attempt:
+    phase: str
     draw_index: int
     trial_idx: int
     condition: Optional[str]
@@ -108,6 +117,7 @@ class Attempt:
 
     def to_dict(self) -> dict:
         return {
+            "phase": self.phase,
             "draw_index": self.draw_index,
             "trial_idx": self.trial_idx,
             "condition": self.condition,
@@ -129,7 +139,8 @@ class CensorLedger:
     """
 
     def __init__(self, jsonl_path: Optional[str] = None, resume: bool = False) -> None:
-        self.attempts: List[Attempt] = []
+        self.attempts: List[Attempt] = []      # phase=final 만 담는다
+        self.pending: Dict[int, Attempt] = {}  # draw_index → 미확정 pending
         self.jsonl_path = jsonl_path
         self.resumed_rows = 0
         self.truncated_tail = False
@@ -156,12 +167,18 @@ class CensorLedger:
         for d in rows:
             mism = tuple(AxisMismatch(m["axis"], m["requested"], m["commanded"])
                          for m in d.get("mismatch", []))
-            self.attempts.append(Attempt(
-                int(d["draw_index"]), int(d["trial_idx"]), d.get("condition"),
+            phase = d.get("phase", PHASE_FINAL)        # 구 파일은 final 로 본다
+            a = Attempt(
+                phase, int(d["draw_index"]), int(d["trial_idx"]), d.get("condition"),
                 tuple(float(v) for v in d["requested"]),
                 None if d.get("commanded") is None else tuple(float(v) for v in d["commanded"]),
-                d.get("apply_ok"), d["outcome"], d.get("note", ""), mism))
-        self.resumed_rows = len(self.attempts)
+                d.get("apply_ok"), d["outcome"], d.get("note", ""), mism)
+            if phase == PHASE_PENDING:
+                self.pending[a.draw_index] = a
+            else:
+                self.attempts.append(a)
+                self.pending.pop(a.draw_index, None)   # final 이 오면 해제
+        self.resumed_rows = len(self.attempts) + len(self.pending)
         self._assert_index_order()
 
     @staticmethod
@@ -201,6 +218,63 @@ class CensorLedger:
         return [i for i in range(min(idx), max(idx) + 1) if i not in set(idx)]
 
     # ── 기록 ──
+    def record_pending(self, draw_index: int, trial_idx: int,
+                       condition: Optional[str], requested: Sequence[float]) -> Attempt:
+        """행동을 **적용하기 전에** 시도 의사를 durable 하게 남긴다 (F1).
+
+        이 행이 있고 final 이 없으면 "적용됐을 수도 있는데 결말을 모르는 draw" 다.
+        재기동은 그 draw 를 `crash_unresolved` 로 닫고 **다시 쓰지 않는다**.
+        """
+        req = validate_action(requested, "requested")
+        if isinstance(draw_index, bool) or not isinstance(draw_index, (int, np.integer)) \
+                or int(draw_index) < 0:
+            raise ValueError(f"draw_index 는 0 이상 정수여야 한다: {draw_index!r}")
+        if int(draw_index) in self.pending:
+            raise ValueError(f"pending 이 이미 있다: draw {draw_index}")
+        if self.attempts and int(draw_index) <= self.attempts[-1].draw_index:
+            raise ValueError(
+                f"pending draw_index 가 뒤로 갔다: {draw_index} <= "
+                f"{self.attempts[-1].draw_index}")
+        a = Attempt(PHASE_PENDING, int(draw_index), int(trial_idx), condition, req,
+                    None, None, PHASE_PENDING, "", ())
+        self.pending[int(draw_index)] = a
+        if self.jsonl_path:
+            self._append(a)
+        return a
+
+    def unresolved_pending(self) -> List[Attempt]:
+        """final 이 없는 pending 들 (프로세스 사망 흔적). draw 순."""
+        return [self.pending[k] for k in sorted(self.pending)]
+
+    def strict_prefix_check(self) -> str:
+        """원장 final 이 **정확히 `0..n-1`** 인지. 문제면 사유 문자열, 정상이면 빈 문자열.
+
+        `missing_draw_indices()` 는 `min(idx)` 부터 보므로 **0번 prefix 유실을 못 잡는다**
+        (Codex `20260825_182521` F2). R120 원장은 0부터 빈틈없이 이어져야 한다.
+        """
+        idx = [a.draw_index for a in self.attempts]
+        if not idx:
+            return ""
+        if idx[0] != 0:
+            return f"원장이 draw 0 에서 시작하지 않는다 (첫 index {idx[0]}) — prefix 유실"
+        if idx != list(range(len(idx))):
+            missing = [i for i in range(max(idx) + 1) if i not in set(idx)]
+            return f"원장 draw 가 0..{max(idx)} 로 연속이 아니다 (빠짐 {missing[:8]})"
+        return ""
+
+    def verify_against_schedule(self, schedule, tol: float = 1e-9) -> str:
+        """기록된 requested 가 불변 표의 해당 draw 와 같은지 (표 교체·오배치 탐지)."""
+        for a in list(self.attempts) + self.unresolved_pending():
+            try:
+                want = schedule.draw(a.draw_index)
+            except Exception as e:
+                return f"draw {a.draw_index} 를 표에서 못 얻었다: {e}"
+            got = np.asarray(a.requested, dtype=float)
+            if not np.all(np.abs(got - np.asarray(want, dtype=float)) <= tol):
+                return (f"draw {a.draw_index} 의 기록 행동이 표와 다르다: "
+                        f"{got.tolist()} vs {np.asarray(want).tolist()}")
+        return ""
+
     def record(self, draw_index: int, trial_idx: int, condition: Optional[str],
                requested: Sequence[float], outcome: str,
                commanded: Optional[Sequence[float]] = None,
@@ -233,9 +307,10 @@ class CensorLedger:
                 raise ValueError(
                     "retained 인데 요청값과 명령값이 다르다 — R120 에서 clip 은 계약 위반이다: "
                     + ", ".join(f"{m.axis} {m.requested}→{m.commanded}" for m in mism))
-        a = Attempt(int(draw_index), int(trial_idx), condition, req, cmd,
+        a = Attempt(PHASE_FINAL, int(draw_index), int(trial_idx), condition, req, cmd,
                     None if apply_ok is None else bool(apply_ok), outcome, note, mism)
         self.attempts.append(a)
+        self.pending.pop(int(draw_index), None)
         if self.jsonl_path:
             self._append(a)
         return a
@@ -337,6 +412,8 @@ class CensorLedger:
             "draw_index_contiguous": (bool(idx == list(range(min(idx), max(idx) + 1)))
                                       if idx else None),
             "missing_draw_indices": self.missing_draw_indices(),
+            "strict_prefix_error": self.strict_prefix_check(),
+            "unresolved_pending": [a.draw_index for a in self.unresolved_pending()],
             "resumed_rows": self.resumed_rows,
             "truncated_tail_recovered": self.truncated_tail,
             "repaired_fragments": list(self.repaired_fragments),

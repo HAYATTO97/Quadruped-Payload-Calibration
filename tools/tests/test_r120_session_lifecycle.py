@@ -30,7 +30,9 @@ PROJ = os.path.dirname(ROOT)
 sys.path.insert(0, os.path.join(PROJ, "payload_rl"))
 sys.path.insert(0, os.path.join(ROOT, "tests"))
 
-from payload_rl.collection_integrity import OUTCOME_RETAINED  # noqa: E402
+from payload_rl.collection_integrity import (  # noqa: E402
+    OUTCOME_RETAINED, PHASE_PENDING, CensorLedger,
+)
 from payload_rl.sac_calibrator import SACCalibratorNode  # noqa: E402
 from payload_rl.stationary_fsm import SS_IDLE, StationarySession  # noqa: E402
 
@@ -100,7 +102,7 @@ class LifeNode:
     ensure_collection_provenance = SACCalibratorNode.ensure_collection_provenance
     action_schedule_provenance = SACCalibratorNode.action_schedule_provenance
     record_attempt = SACCalibratorNode.record_attempt
-    rotate_collection_ledger = SACCalibratorNode.rotate_collection_ledger
+    begin_attempt = SACCalibratorNode.begin_attempt
 
 
 class LifeFSM:
@@ -133,12 +135,11 @@ class LifeFSM:
         self.began += 1
 
 
-def params(tmp, *, seed=SEED, warmup=120, trials=120, rotate=False):
+def params(tmp, *, seed=SEED, warmup=120, trials=120):
     return {
         "warmup_steps": warmup, "ss_n_trials": trials,
         "ss_action_seed": seed, "ss_action_schedule_len": SCHED_LEN,
         "ss_censor_ledger_path": os.path.join(tmp, "censor_ledger.jsonl"),
-        "ss_rotate_ledger_on_new": rotate,
         "results_dir": tmp,
         "ss_delta_x_range": 0.04, "ss_delta_y_range": 0.06, "ss_delta_mass_range": 2.0,
         "ss_ref_refresh_sec": 4.0, "ss_eval_schedule": "", "ss_warmup_trials": 0,
@@ -146,24 +147,35 @@ def params(tmp, *, seed=SEED, warmup=120, trials=120, rotate=False):
     }
 
 
-def run_trials(node, fsm, n_retained, n_censored, start_trial=0):
-    """실제 record_attempt 로 시행을 쌓는다 (표에서 draw)."""
-    k = start_trial
-    for _ in range(n_retained):
-        act = node._action_schedule.draw(node._action_draw_index)
-        node._prev_action = act
-        node._attempt_open = True
+def one_trial(node, fsm, k, *, outcome=OUTCOME_RETAINED, crash_before_final=False):
+    """실제 순서를 모사한다: state 저장 → draw → **pending** → 적용 → final.
+
+    `crash_before_final=True` 면 pending 만 남기고 끝낸다 (적용 후 · 기록 전 사망).
+    """
+    fsm._trial_idx = k + 1
+    fsm.save_session_state()                       # `_begin_next_trial` 이 하는 일
+    act = node._action_schedule.draw(node._action_draw_index)
+    node._prev_action = act
+    node._attempt_open = True
+    ok = node.begin_attempt(draw_index=node._action_draw_index, trial_idx=k,
+                            condition="C", requested=act)
+    assert ok, "pending 기록 실패"
+    if crash_before_final:
+        return k + 1                               # 여기서 프로세스가 죽는다
+    if outcome == OUTCOME_RETAINED:
         node.record_attempt(OUTCOME_RETAINED, trial_idx=k, condition="C",
                             commanded=[float(v) for v in act], apply_ok=True)
-        fsm._trial_idx = k + 1
-        k += 1
+    else:
+        node.record_attempt(outcome, trial_idx=k, condition="C")
+    return k + 1
+
+
+def run_trials(node, fsm, n_retained, n_censored, start_trial=0):
+    k = start_trial
+    for _ in range(n_retained):
+        k = one_trial(node, fsm, k)
     for _ in range(n_censored):
-        act = node._action_schedule.draw(node._action_draw_index)
-        node._prev_action = act
-        node._attempt_open = True
-        node.record_attempt("low_frames_forward", trial_idx=k, condition="C")
-        fsm._trial_idx = k + 1
-        k += 1
+        k = one_trial(node, fsm, k, outcome="low_frames_forward")
     return k
 
 
@@ -208,54 +220,109 @@ def main() -> int:
         check(any(t == "SS_SESSION_START" for t, _ in n.events),
               "valid 120 달성 후 [f] 는 재개가 아니라 새 세션이다")
 
-    print("\n3) 크래시 창 매트릭스 (결함 3)")
-    cases = [
-        ("record 뒤 저장 (state == ledger_next)", 0, False, True),
-        ("record 전 저장 (state == ledger_next−1)", 1, False, True),
-        ("상태가 원장보다 앞선다 (유실)", -1, False, False),
-        ("원장에 빠진 draw", 0, True, False),
-    ]
-    for label, lag, make_gap, recoverable in cases:
-        with tempfile.TemporaryDirectory() as td:
-            n = LifeNode(params(td))
-            n.ensure_collection_provenance()
-            fsm = LifeFSM(n)
-            run_trials(n, fsm, 5, 0)
-            led_next = n._action_draw_index                 # 5
-            fsm.save_session_state()
-            # 상태 파일의 draw index 를 조작해 크래시 창을 만든다
-            path = fsm._session_state_path()
-            data = json.load(open(path))
-            data["action_draw_index"] = led_next - lag if lag >= 0 else led_next + 1
-            json.dump(data, open(path, "w"))
-            if make_gap:                                     # 원장 중간 행 삭제
-                lp = n._p("ss_censor_ledger_path")
-                rows = open(lp).readlines()
-                open(lp, "w").writelines(rows[:2] + rows[3:])
-            m = LifeNode(params(td))
-            m.ensure_collection_provenance()                 # 생성자 순서(먼저 provenance)
-            mf = LifeFSM(m)
-            mf.load_session_state()
-            if recoverable:
-                check(not m._collection_fatal and m._action_draw_index == led_next,
-                      f"{label} → 복구 (draw {led_next})",
-                      f"fatal={m._collection_fatal[:24]} draw={m._action_draw_index}")
-                nxt = m._action_schedule.draw(m._action_draw_index)
-                m._prev_action = nxt
-                m._attempt_open = True
-                m.record_attempt(OUTCOME_RETAINED, trial_idx=99, condition="C",
-                                 commanded=[float(v) for v in nxt], apply_ok=True)
-                d = m._censor_ledger.to_dict()
-                check(d["draw_index_contiguous"] and d["n_attempted"] == 6,
-                      f"{label} → 중복·누락 없이 이어진다", str(d["n_attempted"]))
-            else:
-                check(bool(m._collection_fatal),
-                      f"{label} → fail-closed (fatal)", m._collection_fatal[:40])
-                mf2 = LifeFSM(m)
-                check(mf2.session_stop_decision()[0] == "incomplete_integrity",
-                      f"{label} → 세션 중단 판정")
+    print("\n3) 크래시 창 매트릭스 — 실제 순서 (F1·F2)")
 
-    print("\n4) force_new (결함 4)")
+    def build(td, n=5, crash=False):
+        n_ = LifeNode(params(td))
+        n_.ensure_collection_provenance()
+        f_ = LifeFSM(n_)
+        k = 0
+        for _ in range(n):
+            k = one_trial(n_, f_, k)
+        if crash:
+            k = one_trial(n_, f_, k, crash_before_final=True)   # 적용 후 · 기록 전 사망
+        return n_, f_
+
+    # (a) 정상: state 는 trial 시작 시점(=마지막 final 과 같은 draw), 원장이 진실원
+    with tempfile.TemporaryDirectory() as td:
+        n, fsm = build(td)
+        m = LifeNode(params(td)); m.ensure_collection_provenance(); LifeFSM(m).load_session_state()
+        check(not m._collection_fatal and m._action_draw_index == 5,
+              "정상 종료 후 재개 — draw 5", f"fatal={m._collection_fatal[:20]} draw={m._action_draw_index}")
+
+    # (b) **F1**: 적용 후 · 기록 전 사망 → pending 만 남는다
+    with tempfile.TemporaryDirectory() as td:
+        n, fsm = build(td, crash=True)
+        led = n._censor_ledger
+        check(len(led.pending) == 1 and led.n_attempted == 5,
+              "pending 1건 · final 5건 (적용됐을 수도 있는 draw 5)",
+              f"pending={list(led.pending)} finals={led.n_attempted}")
+        m = LifeNode(params(td)); m.ensure_collection_provenance()
+        LifeFSM(m).load_session_state()
+        mled = m._censor_ledger
+        closed = [a for a in mled.attempts if a.outcome == "crash_unresolved"]
+        check(len(closed) == 1 and closed[0].draw_index == 5,
+              "재기동이 미확정 pending 을 crash_unresolved 로 닫는다", str(len(closed)))
+        check(m._action_draw_index == 6,
+              "그 draw 를 **재사용하지 않는다** (draw 6 으로 전진)",
+              str(m._action_draw_index))
+        check(not m._collection_fatal, "정상 복구 경로다 (fatal 아님)")
+        check(mled.strict_prefix_check() == "", "원장이 0..5 로 연속")
+        nxt = one_trial(m, LifeFSM(m), 6)
+        check(m._censor_ledger.to_dict()["draw_index_contiguous"] is True,
+              "이어서 기록해도 중복·누락 없음")
+
+    # (c) **F2**: draw 0 prefix 유실 → fail-closed
+    with tempfile.TemporaryDirectory() as td:
+        n, fsm = build(td)
+        lp = n._p("ss_censor_ledger_path")
+        rows = [json.loads(x) for x in open(lp) if x.strip()]
+        keep = [r for r in rows if r["draw_index"] != 0]
+        with open(lp, "w") as f:
+            for r in keep:
+                f.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
+        m = LifeNode(params(td)); m.ensure_collection_provenance()
+        LifeFSM(m).load_session_state()
+        check(bool(m._collection_fatal) and "무결성" in m._collection_fatal,
+              "draw 0 유실을 잡는다 (이전 판은 연속으로 오판)", m._collection_fatal[:44])
+        check(LifeFSM(m).session_stop_decision()[0] == "incomplete_integrity",
+              "→ 세션 중단 판정")
+
+    # (d) 중간 draw 유실 → fail-closed
+    with tempfile.TemporaryDirectory() as td:
+        n, fsm = build(td)
+        lp = n._p("ss_censor_ledger_path")
+        rows = [json.loads(x) for x in open(lp) if x.strip()]
+        keep = [r for r in rows if r["draw_index"] != 2]
+        with open(lp, "w") as f:
+            for r in keep:
+                f.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
+        m = LifeNode(params(td)); m.ensure_collection_provenance()
+        LifeFSM(m).load_session_state()
+        check(bool(m._collection_fatal), "중간 유실도 fail-closed", m._collection_fatal[:40])
+
+    # (e) 원장 행동이 표와 다르면 fail-closed (표 교체·오배치)
+    with tempfile.TemporaryDirectory() as td:
+        n, fsm = build(td)
+        lp = n._p("ss_censor_ledger_path")
+        rows = [json.loads(x) for x in open(lp) if x.strip()]
+        # **final** 행을 조작한다 — pending 은 뒤따르는 final 이 덮어써서 조작이 사라진다.
+        tampered = 0
+        for r in rows:
+            if r.get("phase") == "final" and r["draw_index"] == 2:
+                r["requested"] = [0.0, 0.0, 0.0]
+                tampered += 1
+        check(tampered == 1, "final 행 1건을 조작했다", str(tampered))
+        with open(lp, "w") as f:
+            for r in rows:
+                f.write(json.dumps(r, ensure_ascii=False, sort_keys=True) + "\n")
+        m = LifeNode(params(td)); m.ensure_collection_provenance()
+        LifeFSM(m).load_session_state()
+        check(bool(m._collection_fatal) and "표" in m._collection_fatal,
+              "원장·표 불일치를 잡는다", m._collection_fatal[:44])
+
+    # (f) 상태가 원장보다 앞선다 (기록 유실) → fail-closed
+    with tempfile.TemporaryDirectory() as td:
+        n, fsm = build(td)
+        sp = fsm._session_state_path()
+        data = json.load(open(sp)); data["action_draw_index"] = 9
+        json.dump(data, open(sp, "w"))
+        m = LifeNode(params(td)); m.ensure_collection_provenance()
+        LifeFSM(m).load_session_state()
+        check(bool(m._collection_fatal) and "유실" in m._collection_fatal,
+              "상태 선행 → fail-closed", m._collection_fatal[:40])
+
+    print("\n4) force_new — 회전 없이 fresh results_dir 만 (F3)")
     with tempfile.TemporaryDirectory() as td:
         n = LifeNode(params(td))
         n.ensure_collection_provenance()
@@ -264,24 +331,19 @@ def main() -> int:
         n.events.clear()
         fsm._state = SS_IDLE
         fsm.start_session(120, force_new=True)
-        check(fsm.began == 0, "원장이 비어 있지 않으면 force_new 를 거부한다")
+        check(fsm.began == 0, "원장이 비어 있지 않으면 force_new 를 **항상** 거부한다")
         check(any(t == "SS_SESSION_REFUSED" for t, _ in n.events), "거부를 기록한다")
         check(n._censor_ledger.n_attempted == 4, "원장을 지우지 않는다")
-    with tempfile.TemporaryDirectory() as td:
-        n = LifeNode(params(td, rotate=True))
-        n.ensure_collection_provenance()
-        fsm = LifeFSM(n)
-        run_trials(n, fsm, 3, 1)
-        lp = n._p("ss_censor_ledger_path")
-        fsm._state = SS_IDLE
-        fsm.start_session(120, force_new=True)
-        check(fsm.began == 1, "명시 회전에서는 새 세션이 시작된다")
-        check(os.path.exists(lp + ".rotated.0"), "이전 원장을 비파괴 보관한다")
-        check(n._censor_ledger.n_attempted == 0 and n._action_draw_index == 0,
-              "새 원장·draw 0 으로 시작한다",
-              f"{n._censor_ledger.n_attempted}/{n._action_draw_index}")
-        check(LifeFSM(n, session_trials=120).session_stop_decision()[0] == "continue",
-              "회전 후 즉시 완료되지 않는다")
+        check(n._log.has("새 results_dir"), "새 results_dir 를 쓰라고 안내한다")
+        check(not hasattr(n, "rotate_collection_ledger"),
+              "회전 헬퍼는 제거됐다 (buffer·stats·checkpoint 가 섞이는 것을 막는다)")
+    with tempfile.TemporaryDirectory() as td:      # fresh 디렉토리면 정상 시작
+        n2 = LifeNode(params(td))
+        n2.ensure_collection_provenance()
+        f2 = LifeFSM(n2)
+        f2._state = SS_IDLE
+        f2.start_session(120, force_new=True)
+        check(f2.began == 1, "fresh results_dir 에서는 새 세션이 시작된다")
 
     print("\n5) 세션 처분 파일")
     with tempfile.TemporaryDirectory() as td:
