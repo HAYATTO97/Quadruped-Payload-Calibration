@@ -57,8 +57,23 @@ REQUIRED_COLS = ("offset_y", "offset_x", "mass", "d_lat_bias", "trial_uid", "rea
 # time covariate: 원점·척도를 R120 고정 상수로 둔다 (P 통계로 정하지 않는다).
 TIME_ORIGIN = (R120_N - 1) / 2.0                     # 59.5
 TIME_SCALE = float(np.std(np.arange(R120_N)))        # std(0..119) ≈ 34.641
-# retained 로 인정하지 않는 reason 접두 (폐기·중단 흔적)
-BAD_REASON_PREFIX = ("discard", "abort", "fall", "marker_lost", "low_frames", "emergency")
+# ── 보존/검열 판정의 **권위는 원장의 UID→outcome** 이다 ──────────────────────────
+# stats reason 문자열로 추론하면 실제 FSM 형식에서 오분류가 난다
+# (Codex `20260825_213100`: `user_discard_SS_FORWARD` 를 보존으로, retained `fall_tilt_limit`
+#  를 검열로 잘못 봤다). reason 은 **2차 정합성 검사**로만 쓴다.
+# 원장 outcome → stats reason 이 가질 수 있는 접두들 (실제 FSM 형식을 한 곳에 모은다).
+CENSOR_REASON_ALIASES = {
+    "user_discard": ("user_discard", "discard"),
+    "low_frames_forward": ("low_frames", "ss_low_frames"),
+    "low_frames_reference": ("low_frames", "ref_", "ss_ref"),
+    "marker_lost": ("marker_lost",),
+    "apply_action_failed": ("apply_action_failed", "setparam"),
+    "melon_load_changed": ("melon_load_changed", "melon"),
+    "emergency_abort": ("emergency", "fall", "abort"),
+    "sensor_stall": ("sensor_stall", "lidar", "stall"),
+    "crash_unresolved": ("crash_unresolved", "pending"),
+    "other": (),          # 무엇이든 허용 (note 로 구분한다)
+}
 # stats CSV 는 offset 을 `%.4f`, mass 를 `%.1f` 로 적는다 → 반올림 폭을 허용오차로 잡는다.
 # R120 은 trial 마다 `(0,0,8)` 로 reset 하므로 `offset_x·offset_y·mass−8` 이 곧 행동이다
 # (Codex `20260825_212400` 요구 1).
@@ -123,42 +138,59 @@ def join_or_die(ledger: CensorLedger, by_uid: dict, dup_uids: list,
     if buf_actions.shape[0] != R120_N:
         sys.exit(f"ERROR: buffer 행 수 {buf_actions.shape[0]} != {R120_N}")
 
-    # ── stats 의 "보존 계열" UID 집합이 원장 retained 와 **정확히 같아야** 한다.
-    #    원장에 없는 extra `success` 행이 조용히 무시되면 다른 세션·재정렬 행이 섞일 수 있다
-    #    (Codex `20260825_212400` 요구 2).
+    # ── 집합 결속: **원장 UID→outcome 이 권위** (Codex `20260825_213100` 요구 1) ──
+    led_final = {a.trial_uid: a for a in ledger.attempts if a.trial_uid is not None}
     retained_uids = {a.trial_uid for a in retained}
-    censored_uids = {a.trial_uid for a in ledger.attempts
-                     if a.outcome != OUTCOME_RETAINED and a.trial_uid is not None}
-    stats_keep, stats_drop = set(), set()
-    for uid, row in by_uid.items():
-        rsn = str(row.get("reason", "")).strip().lower()
-        (stats_drop if any(rsn.startswith(pfx) for pfx in BAD_REASON_PREFIX)
-         else stats_keep).add(uid)
-    extra = sorted(stats_keep - retained_uids)
-    if extra:
-        sys.exit(f"ERROR: 원장 retained 에 없는 보존 계열 stats 행이 있다: uid {extra[:8]} — "
-                 "다른 세션·재정렬 행이 섞였을 수 있다")
-    missing = sorted(retained_uids - stats_keep)
+    stats_uids = set(by_uid)
+    unknown = sorted(stats_uids - set(led_final))
+    if unknown:
+        sys.exit(f"ERROR: 원장 final 에 없는 stats UID 가 있다: {unknown[:8]} — 다른 세션·"
+                 "재정렬 행이 섞였을 수 있다")
+    missing = sorted(retained_uids - stats_uids)
     if missing:
-        sys.exit(f"ERROR: 원장 retained 인데 stats 에 보존 계열 행이 없다: uid {missing[:8]}")
-    orphan = sorted(stats_drop - censored_uids)
-    if orphan:
-        sys.exit(f"ERROR: 원장에 대응하는 검열 attempt 가 없는 폐기 stats 행이 있다: "
-                 f"uid {orphan[:8]} — 검열 회계가 어긋난다")
+        sys.exit(f"ERROR: 원장 retained 인데 stats 행이 없다: uid {missing[:8]}")
+    # 검열 stats 행: 원장에서 non-retained 여야 하고, reason 이 그 outcome 과 정합해야 한다.
+    reason_mismatch = []
+    for uid, row in by_uid.items():
+        a = led_final[uid]
+        if a.outcome == OUTCOME_RETAINED:
+            continue
+        rsn = str(row.get("reason", "")).strip().lower()
+        allowed = CENSOR_REASON_ALIASES.get(a.outcome, ())
+        if allowed and not any(rsn.startswith(pfx) for pfx in allowed):
+            reason_mismatch.append((uid, a.outcome, rsn))
+    if reason_mismatch:
+        sys.exit("ERROR: 검열 stats reason 이 원장 outcome 과 정합하지 않다: "
+                 f"{reason_mismatch[:5]} (허용 접두는 CENSOR_REASON_ALIASES 참조)")
 
     joined = []
     for i, a in enumerate(retained):
         row = by_uid.get(a.trial_uid)
         if row is None:
             sys.exit(f"ERROR: stats 에 trial_uid={a.trial_uid} (draw {a.draw_index}) 행이 없다")
-        reason = str(row.get("reason", "")).strip().lower()
-        if any(reason.startswith(pfx) for pfx in BAD_REASON_PREFIX):
-            sys.exit(f"ERROR: retained 인데 stats reason 이 폐기 계열이다: uid={a.trial_uid} "
-                     f"reason={reason!r}")
+        # retained 인데 stats 가 **명시적 폐기 표시**를 달고 있으면 모순이다. `fall_*`·
+        # `marker_lost_*` 는 penalty 로 buffer 에 들어갈 수 있으므로 폐기로 보지 않는다 —
+        # 접두 추론의 오분류를 피하려고 "조작자 폐기" 계열만 본다.
+        rsn_ret = str(row.get("reason", "")).strip().lower()
+        if rsn_ret.startswith(("user_discard", "discard")):
+            sys.exit(f"ERROR: 원장은 retained 인데 stats reason 이 명시적 폐기다: "
+                     f"uid={a.trial_uid} reason={rsn_ret!r} — 두 기록이 모순이다")
+        # retained 행은 signed bias 가 반드시 있어야 한다. 없으면 **조용히 검열로 바꾸지 않고**
+        # 명시적으로 실패한다 (Codex `20260825_213100` 요구 4) — retained fall/penalty 가
+        # bias 를 못 남긴 경우가 이에 해당한다.
         try:
-            vals = {c: float(row[c]) for c in ("offset_y", "offset_x", "mass", "d_lat_bias")}
+            bias = float(row["d_lat_bias"])
         except (TypeError, ValueError):
-            sys.exit(f"ERROR: uid={a.trial_uid} stats 수치가 비었다/파싱 불가")
+            bias = float("nan")
+        if not np.isfinite(bias):
+            sys.exit(f"ERROR: retained uid={a.trial_uid}(draw {a.draw_index}) 에 signed bias 가 "
+                     f"없다 (reason={str(row.get('reason', '')).strip()!r}). 응답모형을 적합할 수 "
+                     "없다 — B 사용 불가이며 세션 계약(보존 판정)을 먼저 확인할 것")
+        try:
+            vals = {c: float(row[c]) for c in ("offset_y", "offset_x", "mass")}
+        except (TypeError, ValueError):
+            sys.exit(f"ERROR: uid={a.trial_uid} stats offset/mass 가 비었다/파싱 불가")
+        vals["d_lat_bias"] = bias
         if not all(np.isfinite(list(vals.values()))):
             sys.exit(f"ERROR: uid={a.trial_uid} stats 에 비유한 값이 있다")
         req = np.asarray(a.requested, dtype=float)
@@ -179,9 +211,12 @@ def join_or_die(ledger: CensorLedger, by_uid: dict, dup_uids: list,
                 sys.exit(f"ERROR: uid {a.trial_uid}(draw {a.draw_index}) 의 stats offset/mass 가 "
                          f"{what} 과 다르다: stats {st_act.round(5).tolist()} vs "
                          f"{ref.round(5).tolist()} (허용 {tol.tolist()})")
+        # 회귀의 x/y/mass 설명변수는 **rounded stats 가 아니라 권위 행동**을 쓴다
+        # (Codex 요구 3) — stats 는 `d_lat_bias` 와 진단값의 출처로만 남긴다.
         joined.append({"valid_index": i, "draw_index": a.draw_index,
                        "trial_uid": a.trial_uid, "action": req.tolist(),
-                       "stats": vals})
+                       "commanded": cmd.tolist(), "stats": vals,
+                       "signed_bias": bias})
     return joined
 
 
@@ -238,10 +273,12 @@ def main() -> int:
     # ── P(0–71) 만 적합 ──────────────────────────────────────────────────
     sp = time_ordered_split(R120_N)
     P = [joined[i] for i in sp.P]
-    y = np.array([r["stats"]["offset_y"] for r in P])
-    x = np.array([r["stats"]["offset_x"] for r in P])
-    m = np.array([r["stats"]["mass"] for r in P])
-    b = np.array([r["stats"]["d_lat_bias"] for r in P])
+    # 설명변수 = 원장 commanded(= buffer action, 3자 대조 통과분). `%.1f` 로 반올림된 stats
+    # mass 를 쓰지 않으므로 0.06 kg 모호성이 회귀에 들어오지 않는다.
+    y = np.array([r["commanded"][1] for r in P])
+    x = np.array([r["commanded"][0] for r in P])
+    m = np.array([B_MASS_REF + r["commanded"][2] for r in P])
+    b = np.array([r["signed_bias"] for r in P])
     # time covariate: **세션 중앙(59.5)** 원점, R120 고정 척도. P 통계를 쓰지 않는다.
     ct = (np.array([r["valid_index"] for r in P], dtype=float) - TIME_ORIGIN) / TIME_SCALE
 
@@ -265,6 +302,8 @@ def main() -> int:
         "frozen": {"n_expected": R120_N, "box": list(B_BOX), "mass_ref": B_MASS_REF,
                    "time_origin_valid_index": TIME_ORIGIN, "time_scale": TIME_SCALE,
                    "model": "signed_bias ~ 1 + y + y^2 + x + (mass-8) + centered_trial",
+                   "explanatory_source": "ledger commanded (== buffer action)",
+                   "response_source": "stats d_lat_bias",
                    "fit_rows": "P only (0-71)", "r120_strict_only": True},
         "fit": {"available": fit.available, "rank": fit.rank, "n": fit.n,
                 "reason": fit.reason, "coef": [float(c) for c in fit.coef],

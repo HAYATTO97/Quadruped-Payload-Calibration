@@ -50,7 +50,9 @@ def check(cond: bool, name: str, note: str = "") -> None:
 
 
 def build_session(td, *, a=3.0, b=0.05, c=0.002, drift=0.0, seed=7, n_censor=0,
-                  degenerate=False, uid_offset=0):
+                  degenerate=False, uid_offset=0, censor_outcome="low_frames_forward",
+                  censor_reason="low_frames_forward", retained_reason="success",
+                  retained_note="", drop_bias_rows=0):
     """원장 + stats + buffer 를 **일관되게** 만든다 (실제 수집 순서를 모사)."""
     rng = np.random.default_rng(seed)
     led_path = os.path.join(td, "censor_ledger.jsonl")
@@ -62,10 +64,11 @@ def build_session(td, *, a=3.0, b=0.05, c=0.002, drift=0.0, seed=7, n_censor=0,
         for _ in range(1 if (n_censor and i % 40 == 39) else 0):   # 중간중간 검열 1건
             act_c = rng.uniform([-0.04, -0.06, -2.0], [0.04, 0.06, 2.0])
             led.record_pending(draw, i, "C", act_c, trial_uid=uid)
-            led.record(draw, i, "C", act_c, "low_frames_forward", trial_uid=uid)
-            stats_rows.append({"episode": i, "offset_x": 0.0, "offset_y": 0.0,
-                               "mass": B_MASS_REF, "d_lat_bias": "",
-                               "reason": "discard:low_frames", "trial_uid": uid})
+            led.record(draw, i, "C", act_c, censor_outcome, trial_uid=uid)
+            stats_rows.append({"episode": i, "offset_x": float(act_c[0]),
+                               "offset_y": float(act_c[1]),
+                               "mass": B_MASS_REF + float(act_c[2]), "d_lat_bias": "",
+                               "reason": censor_reason, "trial_uid": uid})
             draw += 1
             uid += 1
         if degenerate:
@@ -79,9 +82,10 @@ def build_session(td, *, a=3.0, b=0.05, c=0.002, drift=0.0, seed=7, n_censor=0,
                 + drift * (i - TIME_ORIGIN) + float(rng.normal(0, 1e-5)))
         led.record_pending(draw, i, "C", act, trial_uid=uid)
         led.record(draw, i, "C", act, OUTCOME_RETAINED, commanded=act, apply_ok=True,
-                   trial_uid=uid)
+                   note=retained_note, trial_uid=uid)
         stats_rows.append({"episode": i, "offset_x": xv, "offset_y": yv, "mass": mv,
-                           "d_lat_bias": bias, "reason": "success", "trial_uid": uid})
+                           "d_lat_bias": ("" if i < drop_bias_rows else bias),
+                           "reason": retained_reason, "trial_uid": uid})
         actions.append(act)
         uids.append(uid)
         draw += 1
@@ -218,9 +222,9 @@ def main() -> int:
             [w.writerow(x) for x in rr2]
         r5 = run(s, expect_fail=True, stats=st_bad)
         msg5 = r5.stdout + r5.stderr
-        check(r5.returncode != 0 and ("폐기 계열" in msg5 or "보존 계열 행이 없다" in msg5),
-              "retained 인데 폐기 reason 이면 거부 (전부 discard 통과 재현 차단)",
-              msg5.strip()[-46:])
+        check(r5.returncode != 0 and "명시적 폐기" in msg5,
+              "원장 retained 인데 stats 가 명시적 폐기 표시면 거부 (전부 discard 재현 차단)",
+              msg5.strip()[-44:])
 
         # ── 2026-08-25 21:2x Codex 적대 재현 2건 (요구 1·2) ────────────────
         # (1) stats 의 offset 만 바꿔도 "1:1 확인" 이 통과하던 구멍
@@ -262,7 +266,7 @@ def main() -> int:
             w.writeheader()
             [w.writerow(x) for x in rr5]
         r8 = run(s, expect_fail=True, stats=st_extra)
-        check(r8.returncode != 0 and "없는 보존 계열" in (r8.stdout + r8.stderr),
+        check(r8.returncode != 0 and "원장 final 에 없는" in (r8.stdout + r8.stderr),
               "**원장에 없는 extra success 행 거부**", (r8.stdout + r8.stderr).strip()[-44:])
         # 원장에 대응 없는 폐기 stats 행도 거부
         st_orph = os.path.join(td, "orphan.csv")
@@ -274,8 +278,47 @@ def main() -> int:
             w.writeheader()
             [w.writerow(x) for x in rr6]
         r9 = run(s, expect_fail=True, stats=st_orph)
-        check(r9.returncode != 0 and "검열 attempt 가 없는" in (r9.stdout + r9.stderr),
+        check(r9.returncode != 0 and "원장 final 에 없는" in (r9.stdout + r9.stderr),
               "원장에 대응 없는 폐기 stats 행 거부")
+
+    print("\n4b) 실제 FSM reason 경로 (Codex `20260825_213100` 재현 2건)")
+    with tempfile.TemporaryDirectory() as td:
+        # (1) 원장 outcome=user_discard ↔ stats reason=`user_discard_SS_FORWARD`
+        #     (실제 `discard_current_trial()` 형식). 보존으로 오분류하면 안 된다.
+        s1 = build_session(td, n_censor=1, censor_outcome="user_discard",
+                           censor_reason="user_discard_SS_FORWARD")
+        out = os.path.join(td, "b1.json")
+        r1 = run(s1, "--out", out)
+        check(r1.returncode == 0, "실제 `user_discard_SS_FORWARD` 검열 세션 통과",
+              f"rc={r1.returncode} {(r1.stdout + r1.stderr).strip()[-60:]}")
+        d1 = json.load(open(out))
+        check(d1["ledger"]["summary"]["n_censored"] == 3 and d1["join"]["n_retained"] == 120,
+              "검열 3건(i%40==39)·retained 120",
+              f'censored={d1["ledger"]["summary"]["n_censored"]}')
+    with tempfile.TemporaryDirectory() as td:
+        # (2) 원장 outcome=retained + note=`fall:tilt_limit` ↔ stats reason=`fall_tilt_limit`
+        #     (penalty 로 buffer 에 들어간 보존 행). 검열로 오분류하면 안 된다.
+        s2 = build_session(td, retained_reason="fall_tilt_limit", retained_note="fall:tilt_limit")
+        out2 = os.path.join(td, "b2.json")
+        r2 = run(s2, "--out", out2)
+        check(r2.returncode == 0, "retained `fall_tilt_limit` 세션 통과 (검열로 오분류 안 함)",
+              f"rc={r2.returncode} {(r2.stdout + r2.stderr).strip()[-60:]}")
+        d2 = json.load(open(out2))
+        check(d2["join"]["n_retained"] == 120 and d2["fit"]["n"] == 72, "결속·적합 정상")
+    with tempfile.TemporaryDirectory() as td:
+        # (3) 검열 reason 이 원장 outcome 과 정합하지 않으면 거부
+        s3 = build_session(td, n_censor=1, censor_outcome="user_discard",
+                           censor_reason="melon_load_changed_SS_WAIT")
+        r3 = run(s3, expect_fail=True)
+        check(r3.returncode != 0 and "정합하지 않" in (r3.stdout + r3.stderr),
+              "검열 reason ↔ 원장 outcome 불일치 거부")
+    with tempfile.TemporaryDirectory() as td:
+        # (4) retained 인데 signed bias 가 없으면 **조용히 검열로 바꾸지 않고** 명시 실패
+        s4 = build_session(td, drop_bias_rows=1)
+        r4 = run(s4, expect_fail=True)
+        check(r4.returncode != 0 and "signed bias 가 " in (r4.stdout + r4.stderr),
+              "retained 인데 bias 없음 → B 사용 불가로 명시 실패",
+              (r4.stdout + r4.stderr).strip()[-52:])
 
     print("\n5) 검열 draw gap 은 허용")
     with tempfile.TemporaryDirectory() as td:
