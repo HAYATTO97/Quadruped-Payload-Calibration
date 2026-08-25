@@ -27,6 +27,7 @@ export PYTHONFAULTHANDLER=1
 
 CFG="$(ros2 pkg prefix payload_rl)/share/payload_rl/config/sac_stationary_config.yaml"
 BASE="$(artifacts_results_dir "$CFG" "${SETTLE_REST[@]}")"
+EVAL_OFFSETS_B="${EVAL_OFFSETS_B:-[0.0, -0.02, 8.0]}"
 
 # 평가할 정책 — 기본은 offline_ckpts 의 최신 *_best.pt (= 방금 재학습한 것).
 # 특정 ckpt 로 평가하려면 EVAL_CKPT 로 지정한다:
@@ -77,8 +78,14 @@ SCHED="B,A,C,B,A,C,B,C,A,B,A,C,C,A,B,A,C,B,B,C,A,A,C,B,C,A,B,C,B,A,C,B,A,B,C,A,C
 #     액션이 사실상 0 (dy=+0.0006~+0.0018) = 조건 A 와 동일 지점 = 인공 "RL 효과 없음".
 #     그래서 아래에 구정책 가드가 있다 — 이 스크립트는 (0,0,8.0) 재수집분으로 재학습한
 #     ckpt 전용이고, full99 를 물리면 다시 학습 분포 밖 평가가 된다.
-#   ss_eval_offsets_b 는 06-12 GP 값이다. 08-10 결정: 라이다 상시 장착(CoG 미세 변경)
-#     + 재수집이므로 **B 는 새 버퍼 GP 재적합값으로 갱신한 뒤** 본 세션을 돌린다.
+#   ss_eval_offsets_b = [0.0, -0.02, 8.0] — 2026-08-11 B장소 101표본 GP 재적합값.
+#     (구값 [0.0,-0.03,9.0] 은 06-12 A장소 GP. 08-10 결정대로 재적합해 대체했다.)
+#     offset_y −0.02 는 ARD length scale 0.50 = **식별된 축**이라 점추정을 그대로 쓴다.
+#     **mass 는 8.0 으로 고정한다 — GP argmin 이 7.0(박스 경계)을 냈지만 인공물이다.**
+#     mass ARD 7.89 = 평평한 축이고, 평평한 방향의 argmin 은 노이즈로 아무 경계에나
+#     미끄러진다 (08-10 에 규명된 같은 병리). 사후 200샘플은 7.9855 ± 0.5896 으로 8.0
+#     중심 — 질량은 미식별이고 최선 추정이 데이터 중심이다. 게다가 A·C 가 8.0 에서
+#     출발하므로 B 만 다른 질량으로 두면 조건 비교가 질량과 교락된다.
 # ss_n_trials 는 폐기 trial 재시행 여유. 스케줄 54칸을 다 소비하면 세션이 스스로 끝난다.
 # 기준선 재고정 파라미터를 여기서도 명시한다 — params-file 은 install/share 의 사본이라
 #   colcon build 를 빼먹으면 옛 값(1.0s 고정 sleep = 재고정 65% 실패)이 그대로 살아 있다.
@@ -88,7 +95,7 @@ SCHED="B,A,C,B,A,C,B,C,A,B,A,C,C,A,B,A,C,B,B,C,A,A,C,B,C,A,B,C,B,A,C,B,A,B,C,A,C
 echo "[eval RCB] 54 trial (18 블록) + warm-up 5 (A,B,C,A,B)"
 echo "           정책 ckpt: $CKPT${EVAL_CKPT:+  (EVAL_CKPT 지정)}"
 echo "           조건별 출발점 — A ( 0.000,  0.000, 8.0kg) 무보정"
-echo "                          B ( 0.000, -0.030, 9.0kg) 고정 보정 ※ 새 버퍼 GP 재적합 후 갱신(08-10)"
+echo "                          B $EVAL_OFFSETS_B 고정 보정"
 echo "                          C ( 0.000,  0.000, 8.0kg) RL 출발점 = 학습 분포 = A 와 동일"
 echo "           ※ C 의 첫 warm-up trial 에서 적용 offset 을 확인할 것 —"
 echo "             dy 가 0 근처면 정책이 죽은 것이니 즉시 중단 (08-07 폐기 사례)"
@@ -103,7 +110,7 @@ exec ros2 run payload_rl sac_calibrator --ros-args \
   -p ss_warmup_trials:=5 \
   -p ss_eval_schedule:="$SCHED" \
   -p ss_eval_offsets_a:="[0.0, 0.0, 8.0]" \
-  -p ss_eval_offsets_b:="[0.0, -0.03, 9.0]" \
+  -p ss_eval_offsets_b:="$EVAL_OFFSETS_B" \
   -p ss_ref_refresh_sec:=4.0 \
   -p ss_ref_refresh_min_frames:=5 \
   -p ss_ref_discard_on_low:=true \

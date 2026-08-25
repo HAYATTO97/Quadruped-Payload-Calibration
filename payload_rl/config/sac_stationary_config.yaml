@@ -17,9 +17,51 @@ sac_calibrator:
     ss_post_action_settle_sec: 0.8       # action 적용 후 전진 시작 전 대기 (V60 param propagation)
     ss_forward_lin_x: 0.3                # 전진 속도 (m/s)
     ss_forward_distance_m: 3.0           # 전진 거리 백업 캡 (m). 4m 출발 1.5m 도착 = 2.5m 이동. 정상 정지는 ss_min_marker_dist_m=1.5(마커 실거리)이 주도하고, 이 odom 기반 캡은 부정확해서 마커 lost 일 때만 발동한다. 정상값 2.5m보다 넉넉하게 3m (4m 출발 시 1m 지점 fallback)
+    ss_forward_distance_source: "marker" # marker(기존) | lidar_wall(장거리 검증 전용)
+    ss_lidar_expected_start_m: 4.0
+    ss_lidar_stop_distance_m: 1.5
+    # 공식 프로토콜: 마커와 동일하게 walk 기준선 5프레임 → 0.30m/s 정속 →
+    # 센서 거리 <1.5m에서 즉시 zero Twist → 0.5s 뒤 endpoint 계측.
+    # brake_v3는 2026-08-14 이전 자료의 재생/진단 전용이다.
+    ss_lidar_control_profile: "marker_matched_v1"
+    ss_lidar_start_tolerance_m: 0.5
+    ss_lidar_max_age_sec: 0.5
+    ss_lidar_invalid_grace_sec: 1.0
+    ss_lidar_stop_confirm_frames: 1     # marker_matched_v1: 첫 유효 <1.5m 표본
+    ss_lidar_max_step_m: 0.5
+    ss_lidar_dlat_limit_m: 0.5
+    ss_lidar_dlat_confirm_frames: 3
+    ss_lidar_backup_margin_m: 0.3
+    ss_lidar_max_wall_rms_m: 0.05
+    ss_lidar_slow_distance_m: 2.5       # legacy brake_v3에서만 사용
+    ss_lidar_slow_lin_x: 0.1            # legacy brake_v3에서만 사용
+    ss_lidar_stop_lead_m: 0.0           # marker_matched_v1은 선행정지 없음
+    ss_lidar_wall_rms_confirm_frames: 3 # 단발 보행 blur가 아닌 고유 3표본 초과 시 중단
+    # 2026-08-14: 드라이버가 클라우드 발행을 멈춰도 room node 가 옛 점군을 재피팅해
+    # valid=1 로 같은 거리를 계속 냈다. 값이 비트 단위로 같은 프레임 5개(≈1s)면
+    # 정지가 아니라 센서 동결로 보고 중단한다 (살아있는 fit 은 정지 중에도 매 프레임
+    # 흔들린다 — 08-14 실측 1345프레임 중 1340프레임이 직전과 다른 값).
+    ss_lidar_frozen_confirm_frames: 5
+    # 라이다 장착 yaw. 로봇 정면이 센서 프레임에서 -이 값 방향이다 (--fit 337.6 과 짝).
+    # 출발선 각을 이 값으로 만들므로 정밀도가 그대로 측정 정밀도다 — 1° 오차가 8m 에서
+    # 14cm. 22.4 는 벽 fit 을 성공시키려 잡은 값(섹터 반폭 ±15°)이었다.
+    # 부호 정정 후 old-protocol 성공 41회 진단값은 23.43±0.57°였다. 공식 효과
+    # 검증에는 그 41회를 쓰지 않으며, 이 값도 Site-B 4m bridge에서 재확인한다.
+    ss_lidar_mount_yaw_deg: 23.4
+    ss_lidar_final_min_distance_m: 1.0  # 충돌 안전·측정 유효 최종거리 구간
+    ss_lidar_final_max_distance_m: 2.0
+    ss_lidar_settle_min_sec: 3.0        # 아래 4개는 legacy brake_v3에서만 사용
+    ss_lidar_settle_window_sec: 1.0
+    ss_lidar_settle_max_span_m: 0.06
+    ss_lidar_settle_timeout_sec: 7.0
     ss_max_forward_sec: 30.0             # 전진 안전 타임아웃
     ss_post_forward_settle_sec: 0.5      # 전진 종료 후 측정 안정화 대기
-    ss_min_frames_forward: 20            # 전진 중 최소 검출 프레임 (못 채우면 trial 폐기)
+    # 2026-08-11: 20 → 14. B장소는 조도가 낮아 마커 프레임률이 3.7Hz(A장소) → 2.6Hz 로
+    # 떨어진다. 전진 시간은 같은데(≈7s) 모이는 프레임이 27 → 16~19 로 줄어 게이트 20 에
+    # 한두 장 모자라 폐기됐다 (08-11 오전 22 trial 중 13건 폐기, 성공률 9%).
+    # 계측 자체는 성립했고 개수만 모자란 것이다 — n=14 라도 trial 평균의 SE 는 0.49cm 로,
+    # trial 간 산포 8.9cm 에 비하면 무시할 수준(합성 시 8.91cm vs 8.90cm).
+    ss_min_frames_forward: 14            # 전진 중 최소 검출 프레임 (못 채우면 trial 폐기)
     # payload가 ~9kg/10kg이라 작은 offset에도 moment가 크게 변한다.
     #   ±0.15m × 9kg = 1.35 kg·m → support polygon 경계까지 위험.
     #   그래서 0.15 → 0.08로 절반 줄였다 (moment 변화 0.72 kg·m). SNR 손실은 감수한다.

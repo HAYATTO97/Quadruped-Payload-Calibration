@@ -4,6 +4,9 @@
 > 이후 사용자 결정으로 LiDAR는 연구 범위에서 제외됐으며, 다음 fresh O100의 행동 범위는
 > `x±0.04 m / y±0.06 m / mass±2.0 kg`로 고정됐다. literal `y±0.6 m`는 코드가 거부한다.
 > terminal 안전 실패는 원 reward와 `done=True`로 보존하고 reward clipping은 적용하지 않는다.
+> 2026-08-24 사용자는 다음 fresh O100에서도 현행 RMS 보상과 h128 baseline을 유지하고
+> endpoint/drift는 진단 전용으로 고정했다. 아래의 `warmup_steps=32` 온라인 질문은 역사 계약이며,
+> 현재 fresh O100의 32/120 선택은 별도 사용자 결정 전 미확정이다.
 > 이 보정은 sync/build, ROS 실행, 물리 실험 또는 V54 승인을 뜻하지 않는다.
 
 대상 작업자: Claude Code  

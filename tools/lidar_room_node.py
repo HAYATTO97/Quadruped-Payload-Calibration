@@ -5,12 +5,13 @@
 매 창 재선택은 07-30 실측에서 잡힌 정체 전환 결함(평행한 두 면 사이를 오가며
 x sd 17.9cm)의 뿌리라서 구조적으로 금지한다.
 
-출력 좌표는 2026-07-31 사용자 스케치의 방 좌표계 — 두 기준 벽이 만나는 구석이
-원점, 좌표 = 각 벽까지의 수직거리. 수직거리는 회전 불변량이라 로봇이 기울어도
-(무게 보정·보행·숙임) 안 변하고, 마운트 yaw 오프셋도 좌표에 안 들어간다.
+출력의 x/y는 기존 소비자 호환을 위해 각 벽까지의 수직거리를 유지한다. 직진성
+`d_lat`은 두 거리를 직교축처럼 간주하지 않고, 기준 시점 두 벽의 실제 법선으로
+이동 벡터를 푼 뒤 첫 벽 기준의 직교 Y축에 투영한다. 따라서 벽 사이가 정확히
+90°가 아니어도 전진 성분이 횡변위에 섞이지 않는다.
 
 이 노드가 지키는 요구사항 (2026-07-31 확정, 전부 실측·검토가 시켰다):
-  0. d_lat = 옆벽(두 번째 벽) 수직거리 변화. solve_shift 축 분해는 진단용으로만.
+  0. d_lat = 기준 벽 법선 2×2 역산 → 고정 직교 방 Y축 변위. 조건수 초과는 valid=0.
   1. 레벨링(IMU 중력 EMA)을 고도각·거리 필터보다 먼저.
      (로봇암 제외만은 레벨링 전 — 암은 센서에 붙어 있어 센서 프레임에서 고정이다.)
   2. yaw 합산은 combine_yaw(중앙값). 벽별 yaw_dev/used 를 CSV 에 남긴다.
@@ -30,7 +31,8 @@ trial 번호로 다른 로그와 조인하지 말 것 (세션 재시작 시 리�
 Foxglove: Display frame 을 `room` 으로 두면 벽이 고정되고 로봇이 움직인다.
   /lidar_room/pose     PoseStamped (room 프레임 좌표 + yaw)
   /lidar_room/walls    MarkerArray (기준 벽 슬래브 + 로봇 화살표 + 수치 텍스트)
-  /lidar_room/state    Float64MultiArray [t, valid, x, y, yaw°, d_lat, ...] — 로깅 연동용
+  /lidar_room/state    Float64MultiArray v3 [t,valid,x,y,yaw,d_lat,epoch,
+                       wall triples...,yaw_delta] — 안전제어/로깅 연동용
   TF room → unilidar_lidar
 
 사용 (드라이버가 도메인 123 에 떠 있어야 한다 — scripts/lidar_up.sh):
@@ -61,13 +63,24 @@ from tf2_ros import TransformBroadcaster
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from lidar_sector_fit import (   # noqa: E402
     apply_rot, blocked_ranges, combine_yaw, fit_sector, in_ranges,
-    label_of, level_rot, prep, rp_from_gravity, solve_shift)
+    label_of, level_rot, prep, rp_from_gravity, solve_room_shift)
 
 UP = np.array([0.0, 0.0, 1.0])
 
 
 def wrap180(a):
     return (a + 180.0) % 360.0 - 180.0
+
+
+def reference_wall_record(wall):
+    """사후에 기준 법선 역산을 그대로 재현할 수 있는 sidecar 레코드."""
+    fit = wall["f"]
+    return {
+        "az0": float(wall["az0"]), "ang0": float(wall["ang0"]),
+        "d0": float(wall["d0"]), "label": wall["label"],
+        "normal_xyz": [float(v) for v in np.asarray(fit["n"], dtype=float)],
+        "rms": float(fit["rms"]), "npts": int(fit["npts"]),
+    }
 
 
 class LidarRoomNode(Node):
@@ -82,6 +95,11 @@ class LidarRoomNode(Node):
         self._occ_done = a.exclude != "auto"
         self._ref = None               # 기준: [{az0, ang0, d0, label}...] + 프레임
         self._want_ref = a.auto_ref    # True 면 다음 유효 창에서 기준을 잡는다
+        self._ref_epoch = 0            # 기준을 다시 잡을 때마다 +1. CSV 열로 나간다 —
+                                       # 기준이 바뀌면 x/y/d_lat 의 원점이 바뀌므로,
+                                       # 이 값이 없으면 사후 분석이 다른 원점의 값을
+                                       # 한 계열로 이어 붙인다 (조용히 틀린다)
+        self._stale_ticks = 0          # 클라우드 동결 tick 수 (0 이면 정상)
         self._track = None             # 벽별 {dist, miss, reacq}
         self._yaw = 0.0                # 직전 Δyaw (도)
         self._fsm_state = ""           # /payload_rl/marker_state 에서
@@ -124,7 +142,8 @@ class LidarRoomNode(Node):
                  for c in ("dist", "ang", "rms", "npts", "dev", "used", "miss")]
         self._csv = open(self._csv_path, "w", buffering=1)
         self._csv.write("t_ros,t_cloud,n_pts,roll,pitch,valid,x,y,yaw,d_lat,"
-                        "dx_diag,dy_diag,cond_diag,fsm_state,fsm_label,"
+                        "dx_diag,dy_diag,cond_diag,fsm_state,fsm_label,ref_epoch,"
+                        "yaw_delta,"
                         + ",".join(ncols) + "\n")
 
         # 사이드카 — CSV 만 봐서는 "어떤 설정으로, 어디를 기준으로 잰 파일인지" 를
@@ -137,6 +156,11 @@ class LidarRoomNode(Node):
             "args": {k: v for k, v in sorted(vars(a).items())},
             "occlusion": None,
             "reference": None,
+            "coordinate_contract": {
+                "x_y": "signed wall-normal distances (legacy compatibility)",
+                "d_lat": "reference-normal inversion projected onto orthogonal room Y",
+                "shift_condition_max": float(a.max_shift_cond),
+            },
         }
         self._write_meta()
 
@@ -216,10 +240,33 @@ class LidarRoomNode(Node):
     def _cb_fsm(self, msg):
         try:
             d = json.loads(msg.data)
-            self._fsm_state = str(d.get("ui_state", ""))
-            self._fsm_label = str(d.get("ui_label", ""))
+            state = str(d.get("ui_state", ""))
+            label = str(d.get("ui_label", ""))
         except Exception:
-            pass
+            return
+        prev_state, prev_label = self._fsm_state, self._fsm_label
+        self._fsm_state, self._fsm_label = state, label
+
+        # ── trial 마다 기준을 다시 잡는다 (--ref-each-trial) ──
+        # 왜 필요한가 — trial 사이에 사람이 로봇을 들어 원위치로 되돌린다. 그 회전은
+        # 연속 추적으로 따라갈 수 있는 변화가 아니라 **불연속**이라, reacq_tol(20°) 을
+        # 넘는 순간 벽을 잃고 다시는 못 잡는다 (08-11 실측: 정지 100% → trial 시작 후
+        # 20~26%, 끝내 영구 상실). reacq_tol 을 키우는 건 답이 아니다 — 엉뚱한 벽에
+        # 잠겨 **조용히 틀린 값**을 valid=1 로 내보낸다.
+        #
+        # 반면 trial *안*에서는 회전이 연속이라 추적이 따라간다 (08-11 실측: 전진 중
+        # yaw 폭 15~24°, 그래도 프레임 39~43개가 유효했다).
+        #
+        # SS_STANDSTILL 을 고른 이유: 로봇이 출발 포즈에 정지해 있는 유일한 구간이고
+        # (실측 yaw 폭 0.39~1.99°), **마커가 기준선을 잡는 시점과 같다**
+        # (stationary_fsm 의 start_collecting("init")). 두 계측계의 원점이 같은
+        # 순간·같은 포즈가 되므로 d_lat 이 직접 비교 가능해진다.
+        if (self.a.ref_each_trial and state == "SS_STANDSTILL"
+                and (prev_state != "SS_STANDSTILL" or label != prev_label)):
+            self._want_ref = True
+            self.get_logger().info(
+                f"[trial 기준] {label} 정지 구간 — 벽 기준을 다시 잡는다 "
+                f"(epoch {self._ref_epoch + 1})")
 
     def _srv_ref(self, req, resp):
         self._want_ref = True
@@ -232,19 +279,55 @@ class LidarRoomNode(Node):
         with self._lock:
             buf = list(self._buf)
         if not buf:
-            return None, 0.0
+            return None, 0.0, 0.0
         pts = []
         for _, m in buf:
             rec = pc2.read_points(m, field_names=("x", "y", "z"), skip_nans=True)
             pts.append(np.stack([rec["x"], rec["y"], rec["z"]], axis=-1))
         t_cloud = buf[-1][1].header.stamp.sec + buf[-1][1].header.stamp.nanosec * 1e-9
-        return np.asarray(np.vstack(pts), dtype=np.float64), t_cloud
+        # 마지막 클라우드의 **도착 시각** — 센서 시계가 아니라 호스트 시계다.
+        # 동결 판정은 헤더 stamp 가 아니라 이 값으로 한다 (드라이버가 같은
+        # 메시지를 다시 흘려도 도착 시각은 갱신되지만, 아예 멈추면 이 값이 늙는다).
+        t_recv = buf[-1][0]
+        return np.asarray(np.vstack(pts), dtype=np.float64), t_cloud, t_recv
+
+    def _publish_stale(self, t_ros, t_cloud, age, n_pts):
+        """클라우드가 늙었다 — 조용히 옛 값을 내보내지 말고 valid=0 으로 알린다.
+
+        2026-08-14 14:07 실기: 드라이버가 발행을 멈췄는데 `_buf` 는 비워지지
+        않아 같은 점군을 계속 재피팅했다. state 는 5Hz 로 정상 발행되고
+        `valid=1`, 거리 4.33m 가 고정 출력돼 하류의 신선도 검사(수신 시각 기준)
+        를 전부 통과했다. 그 결과 로봇은 정지 문턱에 닿지 못하고 타임아웃까지
+        벽으로 전진했다. **데이터가 없는 것보다 옛 데이터가 새 값인 척하는 것이
+        더 위험하다.**
+        """
+        self._stale_ticks += 1
+        if self._stale_ticks % 5 == 1:
+            self.get_logger().error(
+                f"클라우드 동결 {age:.1f}s — {self.a.topic} 가 멎었다. "
+                f"valid=0 으로 발행한다 (드라이버 재시작 필요)")
+        if self._ref is None or self._grav is None:
+            return
+        nan = float("nan")
+        roll, pitch = rp_from_gravity(self._grav)
+        fits = [None] * len(self._ref["walls"])
+        self._publish(t_ros, nan, nan, nan, nan, 0, fits)
+        self._log(t_ros, t_cloud, n_pts, roll, pitch, 0, nan, nan, nan,
+                  None, fits, {}, [])
 
     def _tick(self):
-        P, t_cloud = self._parse_window()
+        P, t_cloud, t_recv = self._parse_window()
         t_ros = self.get_clock().now().nanoseconds * 1e-9
         if P is None or len(P) < 500 or self._grav is None:
             return
+        age = t_ros - t_recv
+        if age > self.a.max_cloud_age:
+            self._publish_stale(t_ros, t_cloud, age, len(P))
+            return
+        if self._stale_ticks:
+            self.get_logger().info(
+                f"클라우드 복귀 — 동결 {self._stale_ticks} tick 뒤 재개")
+            self._stale_ticks = 0
 
         # 로봇암 제외는 센서 프레임에서 (암은 센서에 붙어 함께 움직인다).
         # L2 는 스캔 패턴이 비반복이라 짧은 창은 방위각 커버가 성기다 — 가림 판정은
@@ -311,6 +394,19 @@ class LidarRoomNode(Node):
         sB = 1.0 if float(-nB @ Y) >= 0 else -1.0
         ortho = abs(wrap180(walls[0]["ang0"] - walls[1]["ang0"]))
 
+        # d_lat은 이 고정 법선 행렬을 역산하므로, 벽들이 거의 평행해 해가
+        # 불안정하면 기준 자체를 받지 않는다. 87.8° 같은 작은 비직교는 cond≈1로
+        # 충분히 안정적이고, 문제는 90° 여부가 아니라 두 법선의 선형 독립성이다.
+        normal_rows = np.asarray(
+            [-np.asarray(w["f"]["n"], dtype=float)[:2] for w in walls],
+            dtype=float)
+        shift_cond = float(np.linalg.cond(normal_rows))
+        if not math.isfinite(shift_cond) or shift_cond > self.a.max_shift_cond:
+            self.get_logger().error(
+                f"기준 실패: 벽 법선 조건수 {shift_cond:.2f} > "
+                f"{self.a.max_shift_cond:.2f} — 서로 다른 방향의 벽 두 면이 필요하다")
+            return False
+
         # 시각화용 실제 벽 기하 (방 프레임 2D). 슬래브를 이상화된 x=0/y=0 평면으로
         # 그리면 두 벽이 정확히 90° 가 아닐 때(실측 87.8° 도 있었다) 모서리가 어긋나고,
         # 로봇 발치 중심 고정 길이로 그리면 구석에서 먼 로봇에선 두 벽이 안 만난다.
@@ -336,21 +432,27 @@ class LidarRoomNode(Node):
         self._yaw = 0.0
         # 사이드카에 기준을 박아 둔다 — 이 값이 없으면 CSV 의 x/y/yaw 를 나중에
         # 해석할 수 없다 (기준이 언제 어디로 잡혔는지가 좌표의 정의 그 자체다).
-        self._meta["reference"] = {
+        self._ref_epoch += 1
+        ref_rec = {
+            "epoch": self._ref_epoch,
             "t": time.time(),
+            "fsm_label": self._fsm_label,
             "yaw0": float(self._ref["yaw0"]),
             "ortho_deg": float(ortho),
+            "shift_condition": shift_cond,
             "corner_xy": [float(v) for v in corner],
-            "walls": [{"az0": float(w["az0"]), "ang0": float(w["ang0"]),
-                       "d0": float(w["d0"]), "label": w["label"],
-                       "rms": float(w["f"]["rms"]), "npts": int(w["f"]["npts"])}
-                      for w in walls],
+            "walls": [reference_wall_record(w) for w in walls],
         }
+        # `reference` 는 최신 1건 (기존 소비자 호환), `references` 는 전체 이력.
+        # trial 마다 다시 잡으면 원점이 여러 번 바뀌므로 이력이 없으면 CSV 해석이 불가능하다.
+        self._meta["reference"] = ref_rec
+        self._meta.setdefault("references", []).append(ref_rec)
         self._write_meta()
         self.get_logger().info(
             "기준 확정: " + " / ".join(
                 f"{w['label']} {w['d0']:.3f}m({w['ang0']:+.1f}°)" for w in walls)
             + f"  벽 사이 각 {ortho:.1f}°"
+            + f"  변위 조건수 {shift_cond:.2f}"
             + ("  [주의: 90° 에서 멀다]" if abs(ortho - 90) > 10 else ""))
         return True
 
@@ -408,15 +510,20 @@ class LidarRoomNode(Node):
         okB = len(fits) > 1 and fits[1] is not None
         x = fits[0]["dist"] if okA else float("nan")
         y = R["sB"] * fits[1]["dist"] if okB else float("nan")
-        d_lat = (y - R["y0"]) if okB else float("nan")   # 요구사항 0
-        yaw_room = R["yaw0"] - self._yaw                 # 방 기준 로봇 yaw
-        valid = int(okA and okB)
 
-        # 진단용 solve_shift (라이다 축 분해 — d_lat 에 쓰지 않는다)
+        # 현재 법선은 로봇 yaw와 함께 회전한다. 누적 직진성 좌표에는 기준 시점
+        # 법선을 고정해 거리 변화의 2×2 연립방정식을 풀고, 고정 직교 Y축으로
+        # 투영해야 한다. 측면벽 거리 변화 자체는 벽이 비직교일 때 전진 성분을
+        # 포함하므로 d_lat으로 쓰지 않는다.
         base = {i: {"n": w["f"]["n"], "dist": w["d0"]}
                 for i, w in enumerate(R["walls"])}
         cur = {i: fits[i] for i in range(len(fits)) if fits[i] is not None}
-        sol = solve_shift(cur, base) if len(cur) >= 2 else None
+        sol = solve_room_shift(cur, base, R["X"], R["Y"],
+                               max_condition=self.a.max_shift_cond) \
+            if len(cur) >= 2 else None
+        d_lat = sol["lateral"] if sol is not None else float("nan")
+        yaw_room = R["yaw0"] - self._yaw                 # 방 기준 로봇 yaw
+        valid = int(okA and okB and sol is not None)
 
         # 표시용 부드러운 값 — 최근 --smooth 초의 중앙값. 원인 진단이 가능해야
         # 하므로 CSV/state 의 원시값은 그대로 두고 **표시 경로만** 부드럽게 한다.
@@ -438,10 +545,14 @@ class LidarRoomNode(Node):
     def _publish(self, t, x, y, yaw_room, d_lat, valid, fits, sm=None):
         stamp = self.get_clock().now().to_msg()
         st = Float64MultiArray()
-        st.data = [t, float(valid), x, y, yaw_room, d_lat] + [
+        # Prefix v2: first six fields stay unchanged for existing consumers;
+        # ref_epoch makes wall identity observable to the motion safety path.
+        yaw_delta = wrap180(yaw_room - self._ref["yaw0"])
+        st.data = [t, float(valid), x, y, yaw_room, d_lat,
+                   float(self._ref_epoch)] + [
             v for f in fits for v in
             ((f["dist"], f["rms"], float(f["npts"])) if f else
-             (float("nan"),) * 3)]
+             (float("nan"),) * 3)] + [yaw_delta]
         self.pub_state.publish(st)
 
         if not valid:
@@ -572,7 +683,8 @@ class LidarRoomNode(Node):
                f"{sol['dx']:.5f}" if sol else "nan",
                f"{sol['dy']:.5f}" if sol else "nan",
                f"{sol['cond']:.2f}" if sol else "nan",
-               self._fsm_state, self._fsm_label]
+               self._fsm_state, self._fsm_label, str(self._ref_epoch),
+               f"{wrap180(-self._yaw):.4f}"]
         for i, f in enumerate(fits):
             if f is None:
                 row += ["nan"] * 5 + ["0", str(self._track[i]["miss"])]
@@ -601,7 +713,8 @@ def parse_args(argv=None):
     """CLI 파싱. 테스트가 노드를 실제로 띄울 수 있도록 main 에서 분리했다."""
     ap = argparse.ArgumentParser()
     ap.add_argument("--fit", default="0,90,270",
-                    help="섹터 중심 방위각들 (첫째=x 벽, 둘째=y 벽·d_lat 기준)")
+                    help="섹터 중심 방위각들 (첫째=x/전진 기준 벽, 둘째 이상은 "
+                         "기준 법선 역산에 사용)")
     ap.add_argument("--hw", type=float, default=15.0)
     ap.add_argument("--pick", choices=["dense", "far"], default="dense")
     ap.add_argument("--exclude", default="auto")
@@ -611,17 +724,31 @@ def parse_args(argv=None):
     ap.add_argument("--max-elev", type=float, default=55.0)
     ap.add_argument("--window", type=float, default=1.0, help="누적 창(초) — 정지 정밀도와 이동 중 뭉개짐의 절충. 실측: 0.5s→sd 1.1cm, 2s→0.40cm (책상)")
     ap.add_argument("--rate", type=float, default=5.0, help="처리·발행 주기(Hz)")
+    ap.add_argument("--max-cloud-age", type=float, default=0.5,
+                    help="마지막 클라우드 도착 후 이 시간(초)을 넘기면 valid=0 을 "
+                         "발행한다. 드라이버가 멎어도 옛 점군을 계속 재피팅해 "
+                         "정상값처럼 내보내던 구멍을 막는다 (2026-08-14 실기)")
     ap.add_argument("--max-jump", type=float, default=0.30,
                     help="한 창 사이 허용 거리 변화(m) — 연속성 게이트")
     ap.add_argument("--reacquire-after", type=int, default=10)
     ap.add_argument("--reject-deg", type=float, default=3.0)
     ap.add_argument("--reacq-tol", type=float, default=20.0,
                     help="재획득 시 허용할 법선 편차(도). 넘으면 다른 벽으로 보고 거부")
+    ap.add_argument("--max-shift-cond", type=float, default=5.0,
+                    help="기준 벽 법선 역산의 최대 조건수. 넘으면 d_lat을 믿을 수 "
+                         "없으므로 기준 설정/측정을 fail-closed 처리")
     ap.add_argument("--grav-alpha", type=float, default=0.02, help="중력 EMA 계수")
     ap.add_argument("--smooth", type=float, default=3.0,
                     help="표시용 중앙값 창(초) — pose_smooth·텍스트에만 적용, 로그는 원시값")
     ap.add_argument("--auto-ref", action="store_true", default=True,
                     help="첫 유효 창에서 자동으로 기준을 잡는다")
+    ap.add_argument("--ref-each-trial", dest="ref_each_trial",
+                    action="store_true", default=True,
+                    help="trial 마다(SS_STANDSTILL 진입 시) 기준을 다시 잡는다. "
+                         "FSM 이 없으면 아무 일도 안 일어난다")
+    ap.add_argument("--no-ref-each-trial", dest="ref_each_trial",
+                    action="store_false",
+                    help="기준을 세션 처음 한 번만 잡는다 (구 동작)")
     ap.add_argument("--topic", default="/unilidar/cloud")
     ap.add_argument("--imu-topic", default="/unilidar/imu")
     ap.add_argument("--log-dir", default=os.path.expanduser(

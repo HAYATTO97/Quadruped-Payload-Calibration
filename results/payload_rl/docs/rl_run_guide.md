@@ -1,6 +1,6 @@
 # 강화학습 실행 가이드 (온라인 · 오프라인 · 그래프)
 
-**마지막 실측 검증: 2026-08-06**
+**마지막 실측 검증: 2026-08-20**
 
 이 문서는 날짜 스탬프 없이 계속 갱신한다. 날짜별 경위는 `worklog/` 에 있다.
 
@@ -27,7 +27,8 @@
 ```bash
 ~/torch_env/bin/python3 -c "import torch, matplotlib; print('ok')"
 ~/yolo_env/bin/python3  -c "import sklearn; print(sklearn.__version__)"
-python3 -c "import scipy"        # 실패하는 게 정상이다
+python3 -c "import scipy"        # 2026-08-20 실측: 정상 import 된다 (1.15.3)
+                                 # (예전엔 numpy 2.2.6 불일치로 죽었다. 그래도 학습·GP 는 전용 env 사용)
 ```
 
 | 용도 | 인터프리터 | 이유 |
@@ -122,7 +123,40 @@ cd payload_rl && ~/torch_env/bin/python3 -m payload_rl.filter_buffer \
 ```
 
 **y 축을 두 개 쓰지 않는다.** 단위가 다른 두 양은 패널을 나눈다 — 한 축에 겹치면
-눈금 배치만으로 아무 상관관계나 만들어 보인다. 라벨은 영어다 (CJK 폰트 없는 환경 대비).
+눈금 배치만으로 아무 상관관계나 만들어 보인다.
+
+### 진단용 그림과 보고용 그림을 나눈다
+
+같은 데이터라도 **읽는 사람이 다르면 다른 그림**이다. 섞으면 둘 다 못 쓴다.
+
+| 쓰임 | 도구 | 산출물 | 라벨 |
+|---|---|---|---|
+| 진단 — 시행별 궤적·산포·마커 위치 | `plot_topdown.py` | 조건당 8패널 × 6장 | 영어 |
+| 진단 — 드리프트율·offset_y 회귀 | `plot_eval3way.py` | `docs/eval3way_20260612.png` (4패널) | 영어 |
+| **보고 — 결론 한 장** | `plot_eval3way_ko.py` | `results/payload_rl/docs/eval3way_ABC_20260612_ko.png` | **한글** |
+| 진단 — 라이다 벽·궤적·마커대조 | `plot_lidar_room.py` | `<lidar csv>_room.png` (3패널) | 영어 |
+
+```bash
+~/torch_env/bin/python3 tools/plot_eval3way_ko.py            # 한글 (기본)
+~/torch_env/bin/python3 tools/plot_eval3way_ko.py --lang en  # 폰트 없는 환경
+```
+
+**한글 라벨은 보고용 그림에만 쓴다.** CJK 폰트가 없으면 글자가 깨지므로, 진단용 도구는
+영어를 고수한다. `plot_eval3way_ko.py` 는 폰트를 찾아보고 없으면 경고를 내고 영어로
+떨어진다. 검증 명령:
+```bash
+fc-list :lang=ko | head -1      # 비면 sudo apt install fonts-noto-cjk
+```
+
+보고용에서 **뺀 것**: 시행별 점 번호, 마커 M 위치, 마커 좌표계, 드리프트율, offset_y 회귀.
+전부 진단에는 필요하지만 "보정이 먹혔나" 를 읽는 데는 방해다. 남긴 것은 두 가지 —
+조건별 시행 산포(공식 지표)와 조건별 궤적.
+
+**프레임 로그로 궤적을 그릴 때는 시각 순으로 나누고 stats 에 정합시킨다.** `episode_id`
+로만 묶으면 06-12 C 세션처럼 노드 재시작으로 id 가 겹친 로그에서 **서로 다른 두 시행이
+한 궤적으로 합쳐진다** (실제로 ep2·ep5 가 각각 두 번 나온다). 조용히 틀린 그림이 나오므로
+`plot_eval3way_ko.py` 는 나눈 시행을 stats 의 평균 |횡편차| 에 순차 정합하고, 개수가
+안 맞으면 경고를 낸다. 정합이 맞으면 프레임 로그에만 있는 중단 시행(B 1건)도 자동으로 빠진다.
 
 ### validation 패널이 핵심이다
 
@@ -151,8 +185,16 @@ step 500 짜리가 best 로 남았다. **train loss 는 133 → 15 로 정상 �
 | `marker_nthreads` | **올리면 안 된다** — pupil_apriltags heap 손상. 검출률이 아니라 프로세스가 죽는다 |
 | `marker_quad_decimate`, 해상도 | 코너 정밀도 → d_lateral 정확도 직격. 검출 속도와 맞바꾸는 것 |
 | `warmup_steps` | 액션 커버리지 → **GP(조건 B)가 먼저 나빠진다**. 정책보다 GP 가 민감하다 |
+| `ss_min_frames_forward` | 전진 프레임 게이트. **조도로 프레임률이 바뀌면 폐기율이 폭증한다** — B장소 2.6Hz 에서 20 은 성공률 9%. 사전등록 프로토콜 §8 에도 값이 적혀 있어 **둘을 같이 고쳐야 한다** |
+| 조도·`detector_profile` | 검출 *성공률*이 아니라 **프레임률**로 먼저 나타난다 (A 3.7Hz → B 2.6Hz). n_used 가 게이트에 걸리는 경로 |
+| **빌드 방법** | `colcon build` 를 직접 돌리면 **노드가 아예 안 뜬다**. setuptools 가 `#!/usr/bin/python3` 를 박는데 torch 는 `~/torch_env` 에만 있다 → `PyTorch not found` 로 즉사. **반드시 `bash scripts/sync_to_ws.sh --apply --build`** (shebang 을 `#!/usr/bin/env python3` 로 되돌리는 단계가 그 안에 있다) |
+| **`hidden_dim` (config) ↔ `train.py --hidden`** | 두 값이 달라도 **에러 없이 평가가 돌아간다** — 예전엔 로드 실패를 삼키고 무작위 정책으로 세션을 마쳤다(06-12·08-07·08-11 세 평가 무효). 2026-08-11 수정 후: ckpt 가 자기 구조를 들고 다니고, 노드가 **ckpt 기준으로 agent 를 다시 짓는다**. eval_mode 로드 실패는 **치명 오류**다 |
+| **action delta range** (`ss_delta_xy_range`, `ss_delta_mass_range`) | 학습은 버퍼 min/max(`_action_bounds_from_data`), 평가는 config 로 스케일을 잡는다. 다르면 **정책 출력 크기가 그대로 틀어진다**(06-12 clean82 는 dm 84% 차). 새 ckpt 는 스케일을 저장해 해결되지만, **구 ckpt 는 복원 불가** — 로드 시 경고가 뜨면 재학습할 것 |
 | `buffer/` 경로·이름 | `train.py:_resolve_buffer_dir`, `scripts/_artifacts.sh` 둘 다 같은 규칙을 쓴다. 한쪽만 고치면 조용히 갈린다 |
-| stats CSV 컬럼명 | `filter_buffer`, `gp_estimate`, `plot_learning`, `stats_eval_rcb` 가 전부 이름으로 읽는다 |
+| stats CSV 컬럼명 | `filter_buffer`, `gp_estimate`, `plot_learning`, `stats_eval_rcb`, `plot_eval3way_ko` 가 전부 이름으로 읽는다 |
+| 조건 정의(A/B/C 의 offset·질량) | `plot_eval3way_ko.py` 의 `COND` 부제에 값이 글로 적혀 있다. 조건을 바꾸면 그림 라벨이 조용히 거짓말을 한다 |
+| **조건 라벨을 늘릴 때** (`ss_eval_sweep_y` 의 `Y0..Y9` 등) | 세 곳을 같이 고쳐야 한다 — `_condition_offsets`(값), **`_condition_uses_policy`(빠뜨리면 정책이 호출돼 사전 고정 설계가 무너진다)**, `_schedule_block_size`(블록 크기 오산). 그리고 `tools/analyze_lidar_official.py`·`estimate_lidar_mount_yaw.py`·`join_marker_lidar.py` 는 `condition in ("A","B","C")` 로 **조용히 필터**하므로 새 라벨 행이 분석에서 사라진다 |
+| **평가 결과 폴더 ↔ GP 입력** | `gp_estimate.py` 는 `BASE/YYYYMMDD/stats/` 를 읽지만 평가는 `results_dir/YYYYMMDD/stats/` 에 쓴다. **평가·sweep 자료는 GP 기본 경로에 자동으로 안 잡힌다** — `--stats-glob` 으로 명시할 것 |
 
 ---
 
@@ -200,4 +242,11 @@ step 500 짜리가 best 로 남았다. **train loss 는 133 → 15 로 정상 �
 
 | 날짜 | 내용 |
 |---|---|
+| 2026-08-20 | (2) **offset_y sweep 조건 신설** — `ss_eval_sweep_y` + 스케줄 라벨 `Y0..Y9`. 정책을 호출하지 않고 사전 고정 수준만 적용한다. 08-10 수집이 첫 32 step 만 무작위였고 이후 온라인 정책이 탐색을 좁힌(마지막 1/3 sd 0.044→0.029) 설계 결함을 없애기 위한 것. `tools/make_sweep_y_schedule.py`(균형·결정성·폐기위험 게이트), `scripts/s2_sweep_y.sh`, `tools/tests/test_sweep_y_contract.py` 동반. 영향 매트릭스 2행 추가 |
+| 2026-08-20 | (1) 문서 정정 — "시스템 python3 는 `import scipy` 가 실패하는 게 정상" 은 **더 이상 사실이 아니다**. 실측 scipy 1.15.3 / numpy 1.23.5 로 정상 import 된다 (numpy 가 2.2.6 → 1.23.5 로 내려가 불일치 해소). 다만 학습·GP 는 여전히 전용 env 를 쓴다 |
+| 2026-08-11 | (4) **ckpt 가 구조·action scale 을 들고 다닌다** — `agent.checkpoint_arch()`/`ArchCheckMixin` 신설, `save()` 에 `arch`·`action_scale`·`action_bias` 추가, 노드가 ckpt 기준으로 agent 재구성(`_rebuild_agent_for_ckpt`), **eval_mode 로드 실패는 치명**(`_fail_or_warn`), 기동 배너에 `loaded ckpt` 표시. 영향 매트릭스 2행 추가 |
+| 2026-08-11 | (3) `plot_lidar_room.py` 신설 — 벽·궤적·마커대조. **부호 있는 평균으로 대조할 것**(mean\|.\| 은 잡음 정류로 부풀어 절편 +7.05cm 가 생겼다). rosbag 불필요(CSV+사이드카로 충분), Foxglove 재생은 파생 토픽만 |
+| 2026-08-11 | (2) `colcon build` 직접 실행이 shebang 을 깨 노드 기동 실패 — `sync_to_ws.sh --apply --build` 강제를 영향 매트릭스에 추가 |
+| 2026-08-11 | `ss_min_frames_forward` 20 → **14** (B장소 조도로 프레임률 3.7→2.6Hz, 폐기율 59%). 사전등록 §8 동시 개정. ws↔저장소 config 양쪽 동기화 |
+| 2026-08-07 | 보고용 한글 그림 `plot_eval3way_ko.py` 신설(§5) — 진단용/보고용 구분 명시. 프레임 로그 시행 분리를 stats 정합으로 검증(06-12 C 세션 `episode_id` 중복 대응) |
 | 2026-08-06 | 최초 작성. `s3_offline.sh`·`plot_learning.py`·노트북 신설, `gp_estimate` 경로 인자화, pose flip 필터 추가, d_lat 가드를 프레임 기준으로 수정 |

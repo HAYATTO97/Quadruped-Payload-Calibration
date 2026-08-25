@@ -43,6 +43,7 @@ import json
 import math
 import os
 import signal
+import shutil
 import subprocess
 import sys
 import threading
@@ -94,6 +95,7 @@ from payload_rl.mdp import (
 from payload_rl.replay_buffer import ReplayBuffer
 from payload_rl.agent import SACAgent, BCPolicyWrapper, checkpoint_arch
 from payload_rl.session_contract import build_session_contract
+from payload_rl.lidar_wall_guard import snapshot_from_state
 from payload_rl.marker_tracker import MarkerReferenceLineTracker
 
 # AprilTag (optional, only if lateral_source=="marker")
@@ -434,22 +436,28 @@ class SACCalibratorNode(Node):
         self.pub_marker_debug_image = self.create_publisher(
             CompressedImage, "/payload_rl/marker_debug_image/compressed", 10)
 
-        # ── 라이다 방 좌표 (tools/lidar_room_node.py) 구독 — 병행 계측 ──
-        # 마지막 표본만 캐시했다가 trial 종료 시 stats CSV 에 붙인다. 노드가 안 떠
-        # 있으면 컬럼이 NaN 으로 남을 뿐 아무 것도 달라지지 않는다. 프레임 단위
-        # 시계열은 라이다 노드 자신의 CSV 에 있고(같은 호스트 = 같은 ROS 클럭),
-        # t_ros 로 marker_frames CSV 와 사후 조인한다.
+        # ── 라이다 방 좌표 (tools/lidar_room_node.py) ──
+        # 일반 모드에서는 병행 계측이고, ss_forward_distance_source=lidar_wall 에서는
+        # 출발·정지·안전중단의 권위 센서다. Stationary FSM에는 standstill/정착을 위한
+        # blocking sleep이 있으므로 default callback group에 두면 그동안 수신이 멎어
+        # 출발 순간 lidar_stale이 된다. IMU와 같은 reentrant sensor group에 둔다.
         self._lidar_last = None      # (수신 시각, [t, valid, x, y, yaw, d_lat, ...])
         self.create_subscription(
-            Float64MultiArray, "/lidar_room/state", self._cb_lidar_state, 10)
+            Float64MultiArray, "/lidar_room/state", self._cb_lidar_state, 10,
+            callback_group=self._sensor_cb_group)
 
         # ── 실측 하중(저울) 입력 — 운영자가 매 trial 전 새 터미널에서 넣는다 ──
         # (`ros2 run payload_rl set_true_mass <kg>`). **로그/평가 전용이고 obs 에는
         # 넣지 않는다** — 배포 시 저울이 없다는 가정과 일관성을 지키기 위해서다.
         # 그래야 "실제 하중을 몰라도 되는 제어기" 라는 주장이 유지된다.
         self._true_mass_kg = float("nan")
+        self._melon_load_ids = ()
+        self._melon_load_id = ""
+        self._melon_load_recv_monotonic = 0.0
         self.create_subscription(
             Float32, "/payload_rl/true_mass_kg", self._true_mass_cb, 10)
+        self.create_subscription(
+            String, "/payload_rl/melon_load", self._melon_load_cb, 10)
 
         # ── Static TF: payload_rl_marker 를 Foxglove TF tree 에 등록 ──
         # marker frame (code 규약): +x=right, +y=up, +z=toward robot
@@ -549,7 +557,12 @@ class SACCalibratorNode(Node):
                     "lidar_t,lidar_valid,lidar_x,lidar_y,lidar_yaw,"
                     "lidar_dlat,lidar_age,"
                     # 저울 실측 하중 (운영자 입력, 미입력이면 nan)
-                    "true_mass_kg\n")
+                    "true_mass_kg,melon_sequence,melon_pass,melon_load_segment,"
+                    "melon_load_id,melon_ids,melon_ack_mass_kg,"
+                    # LiDAR 제어 명령 위치와 정착 후 최종 측정은 분리한다.
+                    "lidar_stop_command_x,lidar_final_x,lidar_final_dlat,"
+                    "lidar_heading_error_deg,lidar_start_x,lidar_start_dlat,"
+                    "lidar_start_yaw_deg,lidar_forward_start_t,lidar_final_t\n")
 
         # ── Rosbag ──
         self._bag_proc = None
@@ -570,6 +583,14 @@ class SACCalibratorNode(Node):
 
         # ── Main tick ──
         self.create_timer(0.1, self._tick)
+
+        # ── 마커 검출 정지 감시 ──
+        # 2026-08-14: LiDAR 제동 경로로 trial 을 마친 뒤 마커 콜백만 조용히 멎는다.
+        # 노드는 멀쩡해 보이므로(파라미터 응답·FSM 정상) 조작자는 모니터의 "미검출"
+        # 만 보고 원인을 알 수 없다. 여기서 잡아 **스스로 스택을 남긴다.**
+        self._marker_stall_dumped = False
+        if self._marker_use:
+            self.create_timer(2.0, self._marker_stall_watchdog)
 
         self._print_params()
         self.get_logger().info(f"SAC Calibrator initialized. Session: {_ts}")
@@ -617,6 +638,9 @@ class SACCalibratorNode(Node):
         D("ss_standstill_duration_sec", 4.0)     # 정지 obs 평균 + 마커 기준선 수집 시간
         D("ss_standstill_sample_hz", 4.0)        # standstill 중 obs 샘플링 주파수
         D("ss_post_action_settle_sec", 0.5)      # action 적용 후 전진 시작 전 대기 (param propagation)
+        # 참외 수집처럼 정확히 valid transition N개가 필요한 경우에만 true.
+        # failure는 stats에 남지만 replay/step buffer에는 쓰지 않는다.
+        D("ss_buffer_success_only", False)
         # trial 시작 offset 적용 후 standstill 시작 전 대기. 보정값이 바뀌면 로봇 자세가 다시
         #   균형을 잡는 데 시간이 걸리는데, 그 전에 측정하면 이전 설정의 자세를 재게 된다
         #   (3-way 평가에서 각 세션 첫 trial 이 이 문제로 오염됐다).
@@ -628,7 +652,18 @@ class SACCalibratorNode(Node):
         D("ss_eval_schedule", "")                # "B,A,C,..." — 측정 성공한 trial 마다 한 칸 소비
         D("ss_eval_condition", "")               # "A"|"B"|"C" — schedule 이 비었을 때 쓰는 고정 조건
         D("ss_eval_offsets_a", [0.0, 0.0, 8.0])  # 조건 A [offset_x, offset_y, mass]
+        # offset_y sweep 수준 목록. 스케줄에 "Y0,Y1,..." 라벨을 쓰면 이 인덱스를 참조한다.
+        # 비어 있으면 sweep off (기존 A/B/C 동작 그대로). x·mass 는 조건 A 값을 쓴다.
+        # 조건 B 용 GP 자료를 사전 고정 설계로 모으기 위한 것 — 정책을 호출하지 않는다.
+        D("ss_eval_sweep_y", [])
         D("ss_eval_offsets_b", [0.0, -0.03, 9.0])   # 조건 B
+        # 참외 A/P/O/C 평가. JSON은 오프라인에서 GP를 fit한 고정 산출물이며,
+        # true mass는 O 분기에서만 읽고 SAC 관측에는 포함하지 않는다.
+        D("ss_melon_model_path", "")
+        D("ss_melon_baseline_kg", 9.0)
+        D("ss_melon_schedule_path", "")
+        D("ss_melon_mass_tolerance_kg", 0.001)
+        D("ss_melon_heartbeat_max_age_sec", 2.0)
         # 조건 C 는 init_offset_x/y + payload_mass 에서 출발해 정책이 delta 를 얹는다.
         # 세션 앞 N trial = warm-up. 스케줄을 소비하지 않고 A→B→C 를 순환하며, warmup=1 로
         #   표시해 분석에서 제외한다. 목적 두 가지 — ⓐ 세션 초기 과도 상태를 데이터에서 빼고
@@ -637,9 +672,35 @@ class SACCalibratorNode(Node):
         D("ss_warmup_trials", 0)
         D("ss_forward_lin_x", 0.3)               # 전진 속도 (m/s)
         D("ss_forward_distance_m", 3.0)          # 전진 거리 백업 캡 (m). 5.0→4.0→3.0 으로 낮춤 (4m 출발 1.5m 도착 = 2.5m). 정상 정지는 ss_min_marker_dist_m=1.5 가 주도하고, odom 캡은 마커 lost 때만 발동
+        D("ss_forward_distance_source", "marker") # marker | lidar_wall
+        D("ss_lidar_expected_start_m", 4.0)
+        D("ss_lidar_stop_distance_m", 1.5)
+        # 공식 LiDAR 주행은 마커와 동일한 단일 속도/단일 임계/0.5초 endpoint 계약을 쓴다.
         # brake_v3는 2026-08-14 이전 세션을 재생·진단하기 위한 legacy profile이다.
+        D("ss_lidar_control_profile", "marker_matched_v1")
+        D("ss_lidar_start_tolerance_m", 0.5)
+        D("ss_lidar_max_age_sec", 0.5)
+        D("ss_lidar_invalid_grace_sec", 1.0)
+        D("ss_lidar_stop_confirm_frames", 1)
+        D("ss_lidar_max_step_m", 0.5)
+        D("ss_lidar_dlat_limit_m", 0.5)
+        D("ss_lidar_dlat_confirm_frames", 3)
+        D("ss_lidar_backup_margin_m", 0.3)
+        D("ss_lidar_max_wall_rms_m", 0.05)
+        D("ss_lidar_slow_distance_m", 2.5)
+        D("ss_lidar_slow_lin_x", 0.1)
+        D("ss_lidar_stop_lead_m", 0.0)
+        D("ss_lidar_wall_rms_confirm_frames", 3)
+        D("ss_lidar_frozen_confirm_frames", 5)
         # old-protocol 41회에서 공식 효과값과 분리해 얻은 진단 초기값. Site-B 4m
         # bridge에서 새 marker_matched_v1 자료로 반드시 재확인한다.
+        D("ss_lidar_mount_yaw_deg", 23.4)
+        D("ss_lidar_final_min_distance_m", 1.0)
+        D("ss_lidar_final_max_distance_m", 2.0)
+        D("ss_lidar_settle_min_sec", 3.0)
+        D("ss_lidar_settle_window_sec", 1.0)
+        D("ss_lidar_settle_max_span_m", 0.06)
+        D("ss_lidar_settle_timeout_sec", 7.0)
         D("ss_max_forward_sec", 30.0)            # 전진 안전 타임아웃 (마커 미검출·장애물 대응)
         D("ss_post_forward_settle_sec", 0.5)     # 전진 종료 후 d_lat 측정 안정화 대기
         D("ss_min_frames_forward", 20)           # 전진 중 최소 검출 프레임 (미달 시 trial 폐기)
@@ -797,6 +858,16 @@ class SACCalibratorNode(Node):
     def _gnss2_cb(self, msg): self.gnss2_snap.update(msg)
     def _joint_cb(self, msg): self.joint_snap.update(msg)
 
+    def _melon_load_cb(self, msg: String):
+        try:
+            data = json.loads(msg.data)
+            self._melon_load_ids = tuple(str(x) for x in data["melon_ids"])
+            self._melon_load_id = str(data.get("load_id", ""))
+            self._true_mass_kg = float(data["true_mass_kg"])
+            self._melon_load_recv_monotonic = time.monotonic()
+        except Exception as exc:
+            self.get_logger().warn(f"[melon_load] invalid JSON: {exc}")
+
     @staticmethod
     def _raw_image_to_gray(msg: Image):
         """raw sensor_msgs/Image → grayscale ndarray (AprilTag 검출용).
@@ -819,6 +890,34 @@ class SACCalibratorNode(Node):
         code = {"bgra8": cv2.COLOR_BGRA2GRAY, "rgba8": cv2.COLOR_RGBA2GRAY,
                 "bgr8": cv2.COLOR_BGR2GRAY, "rgb8": cv2.COLOR_RGB2GRAY}[enc]
         return cv2.cvtColor(img, code)
+
+    def _marker_stall_watchdog(self):
+        """마커 검출이 멎으면 한 번만 전체 스레드 스택을 남긴다.
+
+        `marker_tracker._last_detection_time` 을 **락 없이** 읽는다 — 잠긴 락이
+        바로 그 락일 수 있고, 그러면 감시자까지 같이 멈춰 아무것도 못 남긴다.
+        float 한 개 읽기는 CPython 에서 원자적이라 락이 필요 없다.
+        """
+        last = float(getattr(self.marker_tracker, "_last_detection_time", 0.0))
+        if last <= 0.0:
+            return                      # 아직 한 번도 검출 못 함 — 기동 직후다
+        age = time.time() - last
+        if age < 20.0:
+            self._marker_stall_dumped = False
+            return
+        if self._marker_stall_dumped:
+            return
+        self._marker_stall_dumped = True
+        locked = self._marker_detect_lock.locked()
+        self.get_logger().error(
+            f"마커 검출이 {age:.0f}초째 멎었다 (detect_lock held={locked}). "
+            "전체 스레드 스택을 stderr 로 남긴다 — 이 출력을 그대로 보고할 것. "
+            "추가로 `kill -USR1 <pid>` 로 언제든 다시 뽑을 수 있다.")
+        try:
+            import faulthandler
+            faulthandler.dump_traceback(all_threads=True)
+        except Exception as e:
+            self.get_logger().error(f"스택 덤프 실패: {e}")
 
     def _marker_img_cb(self, msg: Image):
         """ZED rectified raw image → AprilTag 검출 → marker_tracker 갱신.
@@ -2412,6 +2511,11 @@ class SACCalibratorNode(Node):
         self._ep_traj_msg.poses.append(ps)
         self.pub_ep_traj.publish(self._ep_traj_msg)
 
+    def _reset_stationary_trajectory_viz(self):
+        """Stationary trial별 Path를 분리해 rosbag/Foxglove 재생 시 겹치지 않게 한다."""
+        self._ep_traj_msg = Path()
+        self._ep_traj_msg.header.frame_id = "odom"
+
     def _publish_trajectory(self):
         """현재 위치를 trajectory path에 누적 publish."""
         use_utm = self.mdp.lateral_source == LATERAL_ODOM_UTM
@@ -2496,7 +2600,16 @@ class SACCalibratorNode(Node):
                      d_lat_rms=float("nan"), d_lat_max_abs=float("nan"),
                      d_lat_bias=float("nan"), d_lat_resid_sd=float("nan"),
                      drift_cm_per_m=float("nan"), d_lat_end=float("nan"),
-                     span_m=float("nan")):
+                     span_m=float("nan"),
+                     lidar_stop_command_x=float("nan"),
+                     lidar_final_x=float("nan"),
+                     lidar_final_dlat=float("nan"),
+                     lidar_heading_error_deg=float("nan"),
+                     lidar_start_x=float("nan"),
+                     lidar_start_dlat=float("nan"),
+                     lidar_start_yaw_deg=float("nan"),
+                     lidar_forward_start_t=float("nan"),
+                     lidar_final_t=float("nan")):
         """trial 1행 append. 뒤쪽 컬럼은 stationary 평가용 (walking 모드는 기본값).
 
         - `ref_refreshed`/`ref_n_frames`: 기준선이 확정된 프레임 수와 성공 여부 (층화 분석용).
@@ -2508,6 +2621,18 @@ class SACCalibratorNode(Node):
         - `drift_cm_per_m`: d_lateral 대 진행거리 회귀 기울기. 측정 구간 길이에 둔감하다.
         - `d_lat_end`: 마지막 0.25m 평균 (종점 편차). `span_m`: 지표를 낸 구간 길이.
         """
+        melon_fields = ["", "", "", "", "", ""]
+        if self._stationary is not None:
+            try:
+                spec = self._stationary._melon_expected_spec()
+                ack = getattr(self._stationary, "_melon_trial_ack", None)
+                if spec is not None:
+                    melon_fields = [str(spec.sequence), str(spec.pass_idx),
+                                    str(spec.load_segment), spec.load_id,
+                                    "+".join(spec.melon_ids),
+                                    f"{ack[1]:.4f}" if ack is not None else "nan"]
+            except Exception:
+                pass
         with open(self._stats_path, "a") as f:
             f.write(f"{self._total_episodes},{self._total_steps},"
                     f"{self._episode_step},{ep_reward:.4f},{d_mean:.4f},"
@@ -2521,7 +2646,12 @@ class SACCalibratorNode(Node):
                     f"{d_lat_rms:.4f},{d_lat_max_abs:.4f},{d_lat_bias:.4f},"
                     f"{d_lat_resid_sd:.4f},{drift_cm_per_m:.4f},"
                     f"{d_lat_end:.4f},{span_m:.4f},{self._lidar_row()},"
-                    f"{self._true_mass_kg:.3f}\n")
+                    f"{self._true_mass_kg:.4f},{','.join(melon_fields)},"
+                    f"{lidar_stop_command_x:.4f},{lidar_final_x:.4f},"
+                    f"{lidar_final_dlat:.4f},{lidar_heading_error_deg:.4f},"
+                    f"{lidar_start_x:.4f},{lidar_start_dlat:.4f},"
+                    f"{lidar_start_yaw_deg:.4f},{lidar_forward_start_t:.6f},"
+                    f"{lidar_final_t:.6f}\n")
 
     def _true_mass_cb(self, msg: Float32):
         """운영자 입력 실측 하중 캐시 (로그/평가 전용, obs 미사용)."""
@@ -2532,6 +2662,12 @@ class SACCalibratorNode(Node):
     def _cb_lidar_state(self, msg):
         self._lidar_last = (
             self.get_clock().now().nanoseconds * 1e-9, list(msg.data))
+
+    def _lidar_snapshot(self):
+        if self._lidar_last is None:
+            return None
+        recv_t, data = self._lidar_last
+        return snapshot_from_state(data, recv_t)
 
     def _lidar_row(self) -> str:
         """stats CSV 에 붙일 라이다 컬럼 7개. `lidar_age` 가 크면(노드 죽음/지연)
@@ -2554,28 +2690,62 @@ class SACCalibratorNode(Node):
             f"{self._p('results_dir')}/{_date}/rosbag")
         os.makedirs(_base, exist_ok=True)
         bag_dir = f"{_base}/sac_bag_{self._ts}"
+        free = shutil.disk_usage(_base).free
+        if free < 10 * 1024 ** 3:
+            raise RuntimeError(f"rosbag 여유 공간 부족: {free / 1024**3:.1f} GiB")
         topics = [
             "/mcu/state/imu", "/gx5/nav/odom", "/gx5/gnss1/fix", "/gx5/gnss2/fix",
             "/odom", "/zed/zed_node/odom", "/mcu/state/jointURDF",
             "/mcu/command/manual_twist", "/payload_rl/d_lateral",
+            # Foxglove 사후 재생용 파생 시각화. 카메라 원본은 용량 때문에 제외한다.
+            "/payload_rl/trajectory", "/payload_rl/episode_trajectory",
+            "/payload_rl/episode_reference_line", "/payload_rl/d_lateral_vector",
+            "/payload_rl/heading_line", "/payload_rl/marker_pose",
+            "/payload_rl/marker_state", "/lidar_room/state",
+            "/lidar_room/pose", "/lidar_room/pose_smooth", "/lidar_room/walls",
+            "/tf", "/tf_static",
         ]
         cmd = ["ros2", "bag", "record", "-o", bag_dir] + topics
         try:
+            self._bag_log_stream = open(f"{_base}/rosbag_{self._ts}.log", "a")
             self._bag_proc = subprocess.Popen(
-                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                cmd, stdout=self._bag_log_stream, stderr=subprocess.STDOUT,
                 preexec_fn=os.setsid)
+            time.sleep(0.5)
+            if self._bag_proc.poll() is not None:
+                raise RuntimeError(f"ros2 bag record 즉시 종료 rc={self._bag_proc.returncode}")
+            self.get_logger().info(f"rosbag recording: {bag_dir}")
         except Exception as e:
+            if getattr(self, "_bag_log_stream", None):
+                self._bag_log_stream.close(); self._bag_log_stream = None
+            self._bag_proc = None
             self.get_logger().warn(f"rosbag failed: {e}")
+            if bool(self._p("eval_mode")):
+                raise
+
+    def _rosbag_alive(self) -> bool:
+        """Return whether recording is usable for an official evaluation trial."""
+        if not bool(self._p("enable_rosbag")):
+            return True
+        return self._bag_proc is not None and self._bag_proc.poll() is None
 
     def _stop_rosbag(self):
         if self._bag_proc:
             try:
                 os.killpg(os.getpgid(self._bag_proc.pid), signal.SIGINT)
-                self._bag_proc.wait(timeout=5.0)
+                self._bag_proc.wait(timeout=15.0)
             except Exception:
-                try: self._bag_proc.kill()
-                except Exception: pass
+                try:
+                    os.killpg(os.getpgid(self._bag_proc.pid), signal.SIGTERM)
+                    self._bag_proc.wait(timeout=5.0)
+                except Exception:
+                    try: os.killpg(os.getpgid(self._bag_proc.pid), signal.SIGKILL)
+                    except Exception: pass
+                    try: self._bag_proc.wait(timeout=2.0)
+                    except Exception: pass
             self._bag_proc = None
+        if getattr(self, "_bag_log_stream", None):
+            self._bag_log_stream.close(); self._bag_log_stream = None
 
     # ═══════════════════════════════════════════
     # User Commands
@@ -2667,16 +2837,35 @@ class SACCalibratorNode(Node):
             self.get_logger().warn(f"[f] ignored in state {self._fsm}")
 
     def shutdown(self):
-        """안전 종료: 저장 후 정리."""
-        if self._fsm == ST_EPISODE:
-            self._finish_episode("quit")
-        self._stop_twist()
-        self.pub_action.publish(UInt32(data=1))  # stand
-        self._walking_active = False
+        """안전 종료: 저장 후 정리.
 
-        self._save_checkpoint()
-        self._stop_rosbag()
-        self._event_csv.close()
+        rosbag 정리를 finally 에 두는 이유 — 2026-08-14 하루에 좀비 레코더가 세 번
+        남았다(11:36, 14:03, 14:37). 예전 구조는 `_finish_episode` → `_save_checkpoint`
+        가 예외를 던지면 그 아래 `_stop_rosbag` 이 통째로 건너뛰어졌고, `_shutdown_done`
+        가드 때문에 `finally: node.shutdown()` 재호출도 즉시 반환해 **부분 종료가
+        영구화**됐다. 남은 레코더는 세션이 끝난 뒤에도 분당 10MB 씩 계속 쓰고, 다음
+        세션과 같은 토픽을 이중 기록한다.
+        """
+        if getattr(self, "_shutdown_done", False):
+            return
+        self._shutdown_done = True
+        try:
+            if self._fsm == ST_EPISODE:
+                self._finish_episode("quit")
+            self._stop_twist()
+            self.pub_action.publish(UInt32(data=1))  # stand
+            self._walking_active = False
+            self._save_checkpoint()
+        finally:
+            # 로봇 정지는 위에서 이미 했다. 여기서는 기록물만 확실히 닫는다.
+            try:
+                self._stop_rosbag()
+            except Exception as e:
+                self.get_logger().error(f"rosbag 정리 실패: {e}")
+            try:
+                self._event_csv.close()
+            except Exception:
+                pass
 
         self.get_logger().info(
             f"Shutdown. ep={self._total_episodes} steps={self._total_steps} "
@@ -2720,14 +2909,14 @@ class SACCalibratorNode(Node):
             label = f"warm-up {trial}/{n_warm} · 조건 {cond}"
         else:
             blk = int(getattr(st, "_block_idx", -1))
-            blk_s = f"blk {blk}/{total // 3} · " if blk > 0 else ""
+            blk_s = f"blk {blk}/{total // st._schedule_block_size()} · " if blk > 0 else ""
             label = (f"{blk_s}조건 {cond} · 스케줄 {done}/{total}"
                      f" (시도 {trial})")
         return {"label": label, "done": done, "total": total,
                 "remaining": max(total - done, 0), "cond": cond, "trial": trial,
                 "warmup": bool(getattr(st, "_is_warmup", False)),
                 "block": int(getattr(st, "_block_idx", -1)),
-                "n_blocks": total // 3,
+                "n_blocks": total // st._schedule_block_size(),
                 "offsets": self._condition_start_offsets(cond)}
 
     def _condition_start_offsets(self, cond):
@@ -2791,6 +2980,17 @@ class SACCalibratorNode(Node):
                 cond_offsets=sched_prog["offsets"],
                 sched_done=sched_prog["done"], sched_total=sched_prog["total"],
             )
+        if self._stationary is not None:
+            spec = self._stationary._melon_expected_spec()
+            if spec is not None:
+                state.update(
+                    melon_load_id=spec.load_id,
+                    melon_ids=list(spec.melon_ids),
+                    melon_expected_mass_kg=spec.true_mass_kg,
+                    melon_actual_ids=list(self._melon_load_ids),
+                    melon_actual_mass_kg=self._true_mass_kg,
+                    melon_load_segment=spec.load_segment,
+                )
         # 다음 trial 을 기다리는 중인지 — 모니터가 크게 띄운다
         state["awaiting_operator"] = bool(
             self._stationary is not None and ui_state == "SS_WAIT_RETURN")
@@ -3059,6 +3259,10 @@ class SACCalibratorNode(Node):
             ("Training",    ""),
             ("  resume",              f"{self._p('resume')}"),
             ("  eval_mode",           f"{self._p('eval_mode')}"),
+            # 어떤 정책이 실제로 로드됐는지 기동 배너에 남긴다 — 이게 없어서
+            # "무작위 정책으로 평가" 를 세 세션 동안 못 봤다 (worklog 08-11 17:40)
+            ("  loaded ckpt",         os.path.basename(
+                getattr(self, "_eval_loaded_ckpt_path", "") or "(없음 — 학습 시작)")),
             ("  auto_continue",       f"{self._auto_continue}"),
             ("  reset_offset/ep",     f"{self._p('reset_offset_each_episode')}"),
             ("  randomize_init",      f"{self._p('randomize_init_offset')}"),
@@ -3155,6 +3359,15 @@ def _key_listener(node: SACCalibratorNode, stop_event: threading.Event):
 # ═══════════════════════════════════════════════
 
 def main(args=None):
+    # 멈춘 노드의 스택을 sudo 없이 뽑기 위한 트리거.
+    #   kill -USR1 <pid>   → 모든 스레드의 파이썬 스택이 이 터미널 stderr 로 나온다
+    # 2026-08-14 실기: LiDAR 제동 경로로 trial 2~3회를 마친 뒤 마커 검출 콜백만
+    # 죽는데(노드는 파라미터 응답·FSM 동작 정상, 디버그 이미지만 0장) 어느 락에서
+    # 잠기는지 밖에서 볼 방법이 없었다. py-spy 는 ptrace_scope=1 때문에 sudo 가 필요해
+    # 운영 중에 붙이기 어렵다. 이 등록은 신호가 오기 전까지 아무 비용도 없다.
+    import faulthandler
+    faulthandler.register(signal.SIGUSR1, all_threads=True, chain=False)
+
     rclpy.init(args=args)
     node = SACCalibratorNode()
 
@@ -3174,6 +3387,7 @@ def main(args=None):
         print("\n  Ctrl+C — saving checkpoint...")
         node.shutdown()
     finally:
+        node.shutdown()
         executor.shutdown()
         node.destroy_node()
         if rclpy.ok():

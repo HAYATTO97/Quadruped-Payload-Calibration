@@ -74,6 +74,51 @@ def rms(xs):
     return math.sqrt(sum(x * x for x in xs) / len(xs)) if xs else NAN
 
 
+def circular_mean_deg(xs):
+    """각도 목록의 원형 평균(deg). ±180° 경계에서도 연속이다."""
+    xs = finite(xs)
+    if not xs:
+        return NAN
+    rs = [math.radians(x) for x in xs]
+    return math.degrees(math.atan2(mean([math.sin(x) for x in rs]),
+                                   mean([math.cos(x) for x in rs])))
+
+
+def angle_delta_deg(final, initial):
+    if math.isnan(final) or math.isnan(initial):
+        return NAN
+    return (final - initial + 180.0) % 360.0 - 180.0
+
+
+def endpoint_comparison_ok(row):
+    """동일 trial 종점 비교에 두 센서의 선/오차 표본이 모두 있는가."""
+    if row.get("comparison_time_source") != "stats_motion_settle":
+        return False
+    if fnum(row.get("m_departure_line_valid")) != 1.0:
+        return False
+    if fnum(row.get("l_departure_line_valid")) != 1.0:
+        return False
+    if (fnum(row.get("m_start_n")) < 2 or
+            fnum(row.get("l_start_n")) < 2 or
+            fnum(row.get("m_endpoint_n")) < 2 or
+            fnum(row.get("l_endpoint_n")) < 2):
+        return False
+    return all(math.isfinite(fnum(row.get(k))) for k in (
+        "m_dlat_end", "l_dlat_end", "m_heading_error_deg",
+        "l_heading_error_deg", "l_x_end"))
+
+
+def official_comparison_required(row):
+    """공식 성공 trial만 센서 비교 계약의 필수 행으로 삼는다."""
+    return (row.get("stats_condition") in ("A", "B", "C") and
+            row.get("stats_warmup", "0") == "0" and
+            row.get("stats_reason") == "lidar_stop_success")
+
+
+def time_window(rows, time_key, lo, hi):
+    return [r for r in rows if lo <= fnum(r.get(time_key)) <= hi]
+
+
 def ols(xs, ys):
     """최소제곱 y = a·x + b 와 피어슨 r. 표본 3 미만이거나 x 가 상수면 nan."""
     pairs = [(x, y) for x, y in zip(xs, ys)
@@ -97,6 +142,37 @@ def read_csv(path):
         # 일부 marker_frames 파일에 NUL 이 섞여 있다 (filter_buffer.py 가 겪은 것과
         # 같은 문제 — logging fsync 이슈). 읽는 쪽에서 지운다.
         return list(csv.DictReader(x.replace("\0", "") for x in f))
+
+
+def read_many(paths, what):
+    """중단·재개 로그를 헤더가 같은지 확인한 뒤 시간 분석용으로 합친다."""
+    out = []
+    expected_fields = None
+    for path in paths:
+        with open(path, newline="") as f:
+            reader = csv.DictReader(x.replace("\0", "") for x in f)
+            fields = reader.fieldnames or []
+            if expected_fields is None:
+                expected_fields = fields
+            elif fields != expected_fields:
+                sys.exit(f"[중단] {what} 분할 파일 헤더가 다르다: {path}\n"
+                         f"        기대: {expected_fields}\n        실제: {fields}")
+            out.extend(reader)
+    return out
+
+
+def unique_uid_index(rows, what):
+    """stats처럼 trial당 한 행이어야 하는 로그의 UID 중복을 차단한다."""
+    out = {}
+    for row in rows:
+        try:
+            uid = int(float(row.get("trial_uid", -1)))
+        except (TypeError, ValueError):
+            continue
+        if uid in out:
+            sys.exit(f"[중단] {what}에 중복 trial_uid={uid}가 있다")
+        out[uid] = row
+    return out
 
 
 def need_cols(rows, cols, what, path):
@@ -202,7 +278,9 @@ def assign(lrows, ranges, window):
             unassigned += 1
             continue
         for d in ranges:
-            if d["t0"] <= t - window and t <= d["t1"]:
+            t0 = d.get("measure_t0", d["t0"])
+            t1 = d.get("measure_t1", d["t1"])
+            if t0 <= t - window and t <= t1:
                 d["lidar"].append(r)
                 break
         else:
@@ -212,7 +290,8 @@ def assign(lrows, ranges, window):
 
 # ── 4) trial 별 집계 ─────────────────────────────────────────
 
-def agg_marker(rows, filt):
+def agg_marker(rows, filt, departure_time=None, endpoint_time=None,
+               endpoint_window=1.0):
     """마커 쪽 trial 요약. `filt` 로 어느 프레임을 쓸지 고른다.
 
     used   — RL 이 step 평균에 실제로 쓴 프레임 (`used_in_average`). 기본값.
@@ -225,6 +304,34 @@ def agg_marker(rows, filt):
     used = [r for r in det if r.get("used_in_average") in ("1", "True", "true")]
     src = {"used": used, "detect": det, "all": rows}[filt]
     d = [fnum(r.get("d_lateral_raw")) for r in src]
+    times = finite([fnum(r.get("timestamp")) for r in src])
+    t0 = (departure_time if departure_time is not None else
+          (min(times) if times else NAN))
+    t1 = endpoint_time if endpoint_time is not None else (max(times) if times else NAN)
+    start = time_window(src, "timestamp", t0, t0 + endpoint_window)
+    end = time_window(src, "timestamp", t1 - endpoint_window, t1)
+
+    def marker_yaw(r):
+        hx = fnum(r.get("robot_heading_marker_x"))
+        hz = fnum(r.get("robot_heading_marker_z"))
+        return math.degrees(math.atan2(hx, hz)) if not (math.isnan(hx) or math.isnan(hz)) else NAN
+
+    yaw0 = circular_mean_deg([marker_yaw(r) for r in start])
+    yaw1 = circular_mean_deg([marker_yaw(r) for r in end])
+    p0x = mean([fnum(r.get("robot_pos_marker_x")) for r in start])
+    p0z = mean([fnum(r.get("robot_pos_marker_z")) for r in start])
+    p1x = mean([fnum(r.get("robot_pos_marker_x")) for r in end])
+    p1z = mean([fnum(r.get("robot_pos_marker_z")) for r in end])
+    line_dlat = NAN
+    if not any(math.isnan(v) for v in (p0x, p0z, p1x, p1z, yaw0)):
+        # 실제 forward 출발 창의 평균 pose를 지나고 그 heading을 따르는 직선.
+        h0x, h0z = math.sin(math.radians(yaw0)), math.cos(math.radians(yaw0))
+        line_dlat = h0x * (p1z - p0z) - h0z * (p1x - p0x)
+    logged_ref_dlat = mean([fnum(r.get("d_lateral_raw")) for r in end])
+    def raw_pose_valid(r):
+        return all(not math.isnan(fnum(r.get(k))) for k in (
+            "robot_pos_marker_x", "robot_pos_marker_z",
+            "robot_heading_marker_x", "robot_heading_marker_z"))
     return {
         "m_n_frames": n_all,
         "m_n_detected": len(det),
@@ -235,14 +342,41 @@ def agg_marker(rows, filt):
         "m_dlat_sd": sd(d),
         "m_dlat_rms": rms(d),
         "m_dist_mean": mean([fnum(r.get("distance_to_marker")) for r in src]),
+        "m_start_n": sum(raw_pose_valid(r) for r in start),
+        "m_endpoint_n": sum(raw_pose_valid(r) for r in end),
+        "m_dlat_end": line_dlat,
+        "m_dlat_end_logged_ref": logged_ref_dlat,
+        "m_departure_line_valid": int(not math.isnan(line_dlat)),
+        "m_heading_start_deg": yaw0,
+        "m_heading_end_deg": yaw1,
+        "m_heading_error_deg": angle_delta_deg(yaw1, yaw0),
+        "m_start_delay_sec": ((min(times) - t0) if times else NAN),
     }
 
 
-def agg_lidar(rows):
+def agg_lidar(rows, departure_time=None, endpoint_time=None,
+              endpoint_window=1.0):
     """라이다 쪽 trial 요약. 통계는 유효 창만, 유효율은 전체 대비."""
     n = len(rows)
     ok = [r for r in rows if r.get("valid") == "1"]
     d = [fnum(r["d_lat"]) for r in ok]
+    times = finite([fnum(r.get("t_ros")) for r in ok])
+    t0 = (departure_time if departure_time is not None else
+          (min(times) if times else NAN))
+    t1 = endpoint_time if endpoint_time is not None else (max(times) if times else NAN)
+    start = time_window(ok, "t_ros", t0, t0 + endpoint_window)
+    end = time_window(ok, "t_ros", t1 - endpoint_window, t1)
+    yaw0 = circular_mean_deg([fnum(r.get("yaw_delta")) for r in start])
+    yaw1 = circular_mean_deg([fnum(r.get("yaw_delta")) for r in end])
+    x0 = mean([fnum(r.get("x")) for r in start])
+    x1 = mean([fnum(r.get("x")) for r in end])
+    d0 = mean([fnum(r.get("d_lat")) for r in start])
+    d1 = mean([fnum(r.get("d_lat")) for r in end])
+    line_dlat = NAN
+    if not any(math.isnan(v) for v in (x0, x1, d0, d1, yaw0)):
+        yaw0r = math.radians(yaw0)
+        line_dlat = (math.cos(yaw0r) * (d1 - d0)
+                     - math.sin(yaw0r) * (x1 - x0))
     return {
         "l_n_windows": n,
         "l_n_valid": len(ok),
@@ -254,6 +388,16 @@ def agg_lidar(rows):
         "l_y_mean": mean([fnum(r["y"]) for r in ok]),
         "l_yaw_mean": mean([fnum(r["yaw"]) for r in ok]),
         "l_yaw_sd": sd([fnum(r["yaw"]) for r in ok]),
+        "l_start_n": len(finite([fnum(r.get("d_lat")) for r in start])),
+        "l_endpoint_n": len(finite([fnum(r.get("d_lat")) for r in end])),
+        "l_x_end": x1,
+        "l_dlat_end": line_dlat,
+        "l_dlat_end_logged_ref": d1,
+        "l_departure_line_valid": int(not math.isnan(line_dlat)),
+        "l_heading_start_deg": yaw0,
+        "l_heading_end_deg": yaw1,
+        "l_heading_error_deg": angle_delta_deg(yaw1, yaw0),
+        "l_start_delay_sec": ((min(times) - t0) if times else NAN),
         # 벽 피팅 잔차 — 이 trial 동안 벽이 얼마나 깨끗했나 (층화용)
         "l_rms0": mean([fnum(r.get("rms0")) for r in ok]),
         "l_rms1": mean([fnum(r.get("rms1")) for r in ok]),
@@ -265,10 +409,12 @@ def agg_lidar(rows):
 def main():
     ap = argparse.ArgumentParser(
         description="marker_frames 와 lidar_room 로그를 trial 단위로 조인한다.")
-    ap.add_argument("--marker", required=True, help="marker_frames_*.csv")
+    ap.add_argument("--marker", required=True, nargs="+",
+                    help="marker_frames_*.csv (중단·재개 시 여러 개)")
     ap.add_argument("--lidar", required=True, nargs="+",
                     help="lidar_room_*.csv (여러 개 가능 — 노드를 재시작했으면)")
-    ap.add_argument("--stats", help="training_stats_*.csv (있으면 trial_uid 로 병합)")
+    ap.add_argument("--stats", nargs="+",
+                    help="training_stats_*.csv (중단·재개 시 여러 개)")
     ap.add_argument("--window", type=float, default=1.0,
                     help="라이다 노드의 누적 창(초). 노드 기동 인자와 같아야 한다")
     ap.add_argument("--phase", default="forward",
@@ -279,14 +425,16 @@ def main():
                     default="used", help="마커 지표에 쓸 프레임 (기본 used)")
     ap.add_argument("--out", help="trial 별 조인 결과 CSV 경로")
     ap.add_argument("--out-rows", help="trial_uid 를 붙인 라이다 행 CSV 경로")
+    ap.add_argument("--require-endpoint-comparison", action="store_true",
+                    help="모든 공식 성공 trial에 센서 종점 비교가 없으면 비정상 종료")
     a = ap.parse_args()
 
     phases = None if a.phase == "all" else set(a.phase.split(","))
 
     # ── 읽기 ──
-    mrows = read_csv(a.marker)
+    mrows = read_many(a.marker, "marker_frames")
     need_cols(mrows, ["timestamp", "episode_id", "phase", "marker_detected",
-                      "d_lateral_raw"], "marker_frames", a.marker)
+                      "d_lateral_raw"], "marker_frames", " ".join(a.marker))
     lrows = []
     for p in a.lidar:
         rs = read_csv(p)
@@ -294,7 +442,9 @@ def main():
                   "lidar_room", p)
         lrows += rs
     lrows.sort(key=lambda r: fnum(r["t_ros"]))
-    print(f"마커  {a.marker}  {len(mrows)}행")
+    for p in a.marker:
+        print(f"마커  {p}")
+    print(f"마커 합계 {len(mrows)}행")
     for p in a.lidar:
         print(f"라이다 {p}")
     print(f"라이다 합계 {len(lrows)}행,  창 {a.window}s,  phase={a.phase},  "
@@ -304,48 +454,96 @@ def main():
     clock_check([fnum(r["timestamp"]) for r in mrows],
                 [fnum(r["t_ros"]) for r in lrows])
 
+    # ── stats 읽기 ──
+    # 실제 forward Twist 시각과 정착 판정 시각이 센서 비교 구간의 권위다.
+    # marker_frames의 마지막 시각을 endpoint로 쓰면 ZED가 일찍 종료됐을 때
+    # 오래된 프레임을 정상 endpoint처럼 오인할 수 있다.
+    stats_by_uid = {}
+    srows = []
+    if a.stats:
+        srows = read_many(a.stats, "training_stats")
+        if srows and "trial_uid" in srows[0]:
+            stats_by_uid = unique_uid_index(srows, "training_stats")
+            print(f"  stats {len(a.stats)}개 파일: {len(srows)}행, "
+                  f"trial_uid {len(stats_by_uid)}개")
+        else:
+            print(f"  [주의] stats 에 trial_uid 컬럼이 없다 (옛 스키마) — 병합 건너뜀")
+
     # ── trial 구간 + 귀속 ──
     ranges = trial_ranges(mrows, phases, a.max_gap)
     if not ranges:
         sys.exit(f"\n[중단] phase={a.phase} 인 marker_frames 행이 없다. "
                  f"있는 phase: {sorted({r.get('phase') for r in mrows})}")
+    for d in ranges:
+        n_same = sum(1 for e in ranges if e["uid"] == d["uid"])
+        s = stats_by_uid.get(d["uid"]) if n_same == 1 else None
+        start_t = fnum(s.get("lidar_forward_start_t")) if s else NAN
+        final_t = fnum(s.get("lidar_final_t")) if s else NAN
+        if (math.isfinite(start_t) and math.isfinite(final_t)
+                and final_t > start_t):
+            d["measure_t0"] = start_t
+            d["measure_t1"] = final_t
+            d["comparison_time_source"] = "stats_motion_settle"
+        else:
+            d["measure_t0"] = d["t0"]
+            d["measure_t1"] = d["t1"]
+            d["comparison_time_source"] = "marker_fallback"
     unassigned = assign(lrows, ranges, a.window)
 
     print(f"\n── trial {len(ranges)}개 ──")
     print(f"  라이다 행 {len(lrows)} 중 {len(lrows) - unassigned} 배정 / "
           f"{unassigned} 미배정 (trial 밖이거나 경계에 걸침)")
 
-    # ── stats 병합 (선택) ──
-    stats_by_uid = {}
-    if a.stats:
-        srows = read_csv(a.stats)
-        if srows and "trial_uid" in srows[0]:
-            for r in srows:
-                try:
-                    stats_by_uid[int(r["trial_uid"])] = r
-                except (TypeError, ValueError):
-                    pass
-            print(f"  stats {a.stats}: {len(srows)}행, trial_uid {len(stats_by_uid)}개")
-        else:
-            print(f"  [주의] stats 에 trial_uid 컬럼이 없다 (옛 스키마) — 병합 건너뜀")
-
     # ── 집계 ──
     out = []
     for d in ranges:
-        row = {"seq": d["seq"], "trial_uid": d["uid"],
-               "t_start": f"{d['t0']:.3f}", "t_end": f"{d['t1']:.3f}",
-               "dur_s": f"{d['t1'] - d['t0']:.2f}"}
-        row.update(agg_marker(d["rows"], a.marker_filter))
-        row.update(agg_lidar(d["lidar"]))
-        # uid 가 중복이면 어느 stats 행이 이 구간인지 알 수 없다 — 붙이지 않는다
         n_same = sum(1 for e in ranges if e["uid"] == d["uid"])
         s = stats_by_uid.get(d["uid"]) if n_same == 1 else None
+        departure_time = d["measure_t0"]
+        endpoint_time = d["measure_t1"]
+        row = {"seq": d["seq"], "trial_uid": d["uid"],
+               "t_start": f"{d['t0']:.3f}", "t_end": f"{d['t1']:.3f}",
+               "dur_s": f"{d['t1'] - d['t0']:.2f}",
+               "comparison_time_source": d["comparison_time_source"],
+               "comparison_departure_t": departure_time,
+               "comparison_endpoint_t": endpoint_time}
+        # 두 센서 모두 실제 정착 판정 시각 기준 마지막 1초 창으로 endpoint를 낸다.
+        row.update(agg_marker(
+            d["rows"], a.marker_filter,
+            departure_time=departure_time, endpoint_time=endpoint_time))
+        row.update(agg_lidar(
+            d["lidar"], departure_time=departure_time, endpoint_time=endpoint_time))
+        # uid 가 중복이면 어느 stats 행이 이 구간인지 알 수 없다 — 붙이지 않는다
         if s:
             # 실험이 실제로 보고하는 값. 위 m_* 는 프레임에서 재계산한 교차검증용.
             for k in ("condition", "block_idx", "warmup", "d_lat_rms",
-                      "d_lat_bias", "d_lat_resid_sd", "reason"):
+                      "d_lat_bias", "d_lat_resid_sd", "reason",
+                      "lidar_stop_command_x", "lidar_final_x",
+                      "lidar_final_dlat", "lidar_heading_error_deg",
+                      "lidar_start_x", "lidar_start_dlat",
+                      "lidar_start_yaw_deg", "lidar_forward_start_t",
+                      "lidar_final_t"):
                 if k in s:
                     row["stats_" + k] = s[k]
+            online = {k: fnum(s.get(k)) for k in (
+                "lidar_start_x", "lidar_start_dlat", "lidar_start_yaw_deg",
+                "lidar_final_x", "lidar_final_dlat",
+                "lidar_heading_error_deg")}
+            if all(not math.isnan(v) for v in online.values()):
+                row["l_dlat_end_offline"] = row["l_dlat_end"]
+                row["l_heading_error_deg_offline"] = row["l_heading_error_deg"]
+                row["l_x_end_offline"] = row["l_x_end"]
+                row["l_dlat_end"] = online["lidar_final_dlat"]
+                row["l_heading_error_deg"] = online["lidar_heading_error_deg"]
+                row["l_x_end"] = online["lidar_final_x"]
+                row["l_departure_line_valid"] = 1
+        md_end, ld_end = row["m_dlat_end"], row["l_dlat_end"]
+        mh, lh = row["m_heading_error_deg"], row["l_heading_error_deg"]
+        row["endpoint_abs_dlat_diff_m"] = (
+            abs(ld_end) - abs(md_end)
+            if not (math.isnan(md_end) or math.isnan(ld_end)) else NAN)
+        row["endpoint_abs_heading_diff_deg"] = (
+            abs(lh) - abs(mh) if not (math.isnan(mh) or math.isnan(lh)) else NAN)
         out.append(row)
 
     # ── 표 ──
@@ -364,6 +562,16 @@ def main():
               f"{r['l_valid_rate'] * 100 if not math.isnan(r['l_valid_rate']) else NAN:>6.1f}% "
               f"{ld * 100:>10.2f}cm "
               f"{diff:>7.2f}cm")
+
+    print("\n── 동일 trial 종점(마지막 1초 정착 창) ──")
+    print(f"{'seq':>3} {'uid':>4} {'marker dlat':>12} {'LiDAR dlat':>12} "
+          f"{'marker hdg':>12} {'LiDAR hdg':>12}")
+    for r in out:
+        print(f"{r['seq']:>3} {r['trial_uid']:>4} "
+              f"{r['m_dlat_end'] * 100:>+11.2f}cm "
+              f"{r['l_dlat_end'] * 100:>+11.2f}cm "
+              f"{r['m_heading_error_deg']:>+11.2f}° "
+              f"{r['l_heading_error_deg']:>+11.2f}°")
 
     # ── 비교 요약 ──
     md = [r["m_dlat_mean"] for r in out]
@@ -413,6 +621,19 @@ def main():
                 w.writerow({"seq": s, "trial_uid": u, **r})
         print(f"→ 행 단위: {a.out_rows}  (미배정 행은 seq=-1)")
 
+    if a.require_endpoint_comparison:
+        required = [r for r in out if official_comparison_required(r)]
+        skipped = len(out) - len(required)
+        if not required:
+            print("\n[FAIL] 공식 성공 trial이 없어 종점 센서 비교를 판정할 수 없다")
+            return 1
+        bad = [r["trial_uid"] for r in required if not endpoint_comparison_ok(r)]
+        if skipped:
+            print(f"\n진단 전용 warm-up/실패 trial {skipped}개는 공식 비교 게이트에서 제외")
+        if bad:
+            print(f"\n[FAIL] 종점 센서 비교 불완전 trial_uid={bad}")
+            return 1
+        print("\nPASS: 모든 trial의 LiDAR·마커 종점 비교 완전")
     return 0
 
 

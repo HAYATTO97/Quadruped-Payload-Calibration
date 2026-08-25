@@ -35,6 +35,8 @@ FILES=()
 while IFS= read -r f; do FILES+=("$f"); done < <(
   cd "$PROJ" && find payload_rl -maxdepth 1 -name "*.py" | sort)
 FILES+=("config/sac_stationary_config.yaml")
+# console_scripts(set_melon_load 등)와 package metadata도 함께 반영한다.
+FILES+=("setup.py" "package.xml")
 
 echo "── project → chamdog_ws/src/payload_rl ─────────────────────"
 n_diff=0

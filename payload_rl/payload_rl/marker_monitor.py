@@ -82,6 +82,8 @@ COND_STYLE = {
     "A": ("red",    "■", "무보정"),
     "B": ("yellow", "▲", "고정 보정"),
     "C": ("green",  "●", "RL 보정"),
+    "P": ("cyan",   "◆", "pooled GP"),
+    "O": ("magenta","◇", "contextual oracle GP"),
 }
 
 
@@ -100,6 +102,22 @@ def render(state: Optional[dict], recv_age: float,
     label = state.get("ui_label", "")
 
     table = Table(show_header=False, box=None, expand=False)
+
+    if state.get("melon_load_id"):
+        expected_ids = "+".join(state.get("melon_ids", [])) or "empty"
+        actual_ids = "+".join(state.get("melon_actual_ids", [])) or "미입력"
+        expected_mass = state.get("melon_expected_mass_kg")
+        actual_mass = state.get("melon_actual_mass_kg")
+        matched = (tuple(state.get("melon_ids", [])) == tuple(state.get("melon_actual_ids", []))
+                   and isinstance(actual_mass, (int, float))
+                   and abs(actual_mass - expected_mass) <= 0.001)
+        color = "green" if matched else "red"
+        table.add_row("[bold]참외 하중[/]",
+                      f"[{color}]예정 {expected_ids}, {expected_mass:.4f}kg | "
+                      f"입력 {actual_ids}, {actual_mass if isinstance(actual_mass,(int,float)) else '?'}kg[/]")
+        table.add_row("  구간", f"pass-load segment {state.get('melon_load_segment')}"
+                      + ("  [green]ACK[/]" if matched else "  [red]입력 후 진행 가능[/]"))
+        table.add_row("", "")
 
     # ── 평가 세션 헤더: 몇 번째 trial 이고 어떤 조건인지 ──
     cond = state.get("cond")

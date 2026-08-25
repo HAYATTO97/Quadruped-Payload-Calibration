@@ -98,6 +98,8 @@ class FakeNode:
     def _start_twist(self, v): pass
     def _ensure_walk_mode(self): pass
     def _check_safety(self): return None
+    def _rosbag_alive(self): return True
+    def _reset_stationary_trajectory_viz(self): pass
     def _select_action(self, s): return np.zeros(3, dtype=np.float32)
     def _do_sac_updates(self): pass
     def _save_checkpoint(self): pass

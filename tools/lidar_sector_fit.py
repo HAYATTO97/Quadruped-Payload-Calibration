@@ -527,26 +527,30 @@ def fit_all(Q, centers, hw, ref=None, iters=4, reject_deg=3.0, **kw):
     return out, yaw
 
 
-def solve_shift(fits, base):
-    """벽별 수직거리 변화로 **센서 프레임 변위 (dx, dy)** 를 푼다.
+def solve_shift(fits, base, *, normal_frame="current"):
+    """벽별 수직거리 변화로 2차원 변위 ``(dx, dy)`` 를 푼다.
 
     라이다가 v 만큼 움직이면 법선 n 인 평면까지의 거리는 -n·v 만큼 변한다. 벽마다
     한 개씩 이 식이 나오므로 법선이 서로 다른 벽 2면이면 v 가 결정된다(최소제곱).
 
-    **이게 라벨 문제의 근본 해법이다.** 어떤 벽을 '왼쪽' 이라 부르든, 축 방향에
-    벽이 있든 없든 상관없다 — 필요한 건 법선이 나란하지 않은 벽 두 면이다.
-    그리고 라이다 +X 를 로봇 전진 방향에 맞춰 놓았으므로 결과 (dx, dy) 는
-    **곧 로봇 기준 전후·좌우 변위**다. `d_lat` 이 여기서 바로 나온다.
+    ``normal_frame="current"`` 는 기존 진단 동작으로, 현재 센서 프레임의 법선을
+    쓴다. 로봇이 회전하면 누적 변위 축도 같이 돌아가므로 기준선 직진성 좌표로는
+    쓰면 안 된다. ``"reference"`` 는 기준 시점 법선을 고정해 변위를 기준 센서
+    프레임에서 복원한다. 직진성에는 이 결과를 방의 직교 X/Y 축으로 다시 투영한다.
 
     반환 dict(dx, dy, cond, n_walls, resid). `cond` 는 법선들이 얼마나 서로
     다른지 — 벽이 전부 평행하면 커지고(해가 한 방향으로 결정 불가) 직교하면 1 에
     가깝다. 이 값을 보고 결과를 믿을지 정한다.
     """
+    if normal_frame not in ("current", "reference"):
+        raise ValueError("normal_frame must be 'current' or 'reference'")
+
     A, b = [], []
     for k, f in fits.items():
         if f is None or base.get(k) is None:
             continue
-        A.append(-f["n"][:2])
+        n = f["n"] if normal_frame == "current" else base[k]["n"]
+        A.append(-np.asarray(n, dtype=float)[:2])
         b.append(f["dist"] - base[k]["dist"])
     if len(A) < 2:
         return None
@@ -557,6 +561,31 @@ def solve_shift(fits, base):
     return {"dx": float(v[0]), "dy": float(v[1]), "n_walls": len(A),
             "cond": float(s[0] / max(s[-1], 1e-12)),
             "resid": float(np.sqrt(np.mean((A @ v - b) ** 2)))}
+
+
+def solve_room_shift(fits, base, X, Y, *, max_condition=5.0):
+    """기준 벽 법선으로 이동을 풀어 직교 방 좌표로 투영한다.
+
+    ``X`` 는 첫 벽에서 방 안쪽으로 향하는 단위축, ``Y`` 는 ``Z x X`` 이다.
+    반환하는 ``forward`` 는 첫 벽을 향한 이동(즉 ``-X`` 방향)이 양수이고,
+    ``lateral`` 은 직교 ``Y`` 방향 변위다. 두 번째 벽이 정확히 90도가 아니어도
+    그 거리 변화가 전진 성분과 횡방향 성분으로 분리되므로 가짜 횡변위가 생기지
+    않는다. 법선 행렬 조건수가 한계를 넘으면 좌표가 결정되지 않는 것으로 보고
+    ``None`` 을 반환한다.
+    """
+    sol = solve_shift(fits, base, normal_frame="reference")
+    if sol is None or not np.isfinite(sol["cond"]) or sol["cond"] > max_condition:
+        return None
+    v = np.array([sol["dx"], sol["dy"]], dtype=float)
+    x_axis = np.asarray(X, dtype=float)[:2]
+    y_axis = np.asarray(Y, dtype=float)[:2]
+    if (not np.all(np.isfinite(v)) or not np.all(np.isfinite(x_axis))
+            or not np.all(np.isfinite(y_axis))):
+        return None
+    out = dict(sol)
+    out["forward"] = float(v @ -x_axis)
+    out["lateral"] = float(v @ y_axis)
+    return out
 
 
 def azimuth_profile(Q, step=2.0, pct=20.0):

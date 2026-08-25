@@ -1,0 +1,24 @@
+schema: payload_rl.official_data_exclusions.v1
+updated: 2026-08-18
+
+excluded_sessions:
+  - path: results/payload_rl/eval_lidar_4.0m_20260814_152626
+    manifest_schema: payload_rl.lidar_rcb_session.v1
+    observed_success_slots: 41
+    planned_success_slots: 54
+    completion_state: incomplete
+    official_status: excluded
+    reason: >-
+      brake_v3 used a pre-walk single-snapshot baseline, 2.5 m slowdown,
+      1.7 m three-frame leading stop, and a 3 s stable-window endpoint;
+      it is not exchangeable with marker_matched_v1.
+    raw_retention: preserve
+    allowed_uses:
+      - sensor_failure_diagnostics
+      - braking_sensitivity_analysis
+      - provisional_mount_yaw_initialization
+    prohibited_uses:
+      - official_ABC_effect_estimation
+      - filling_any_slot_in_a_new_54_trial_session
+      - resume_as_marker_matched_v1
+

@@ -1,0 +1,7 @@
+{
+  "schema": "payload_rl.melon_schedule_manifest.v1",
+  "registry": "/home/cv_test/payload_rl_project/experiments/melon_202608/melons.json",
+  "seed": 20260814,
+  "training_csv": "/home/cv_test/payload_rl_project/experiments/melon_202608/generated/training_levels.csv",
+  "validation_csv": "/home/cv_test/payload_rl_project/experiments/melon_202608/generated/validation_schedule.csv"
+}

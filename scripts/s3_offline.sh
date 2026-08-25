@@ -2,7 +2,7 @@
 # 책상 작업: 수집된 버퍼로 (0) pose flip 오측 제거, (1) offline SAC 재학습 → 조건 C 정책,
 # (2) GP 재적합 → 조건 B 의 θ̂.
 #
-# 사용: bash scripts/s3_offline.sh [--tag <이름>] [--session YYYYMMDD] [--steps N]
+# 사용: bash scripts/s3_offline.sh [--tag <이름>] [--session YYYYMMDD] [--steps N] [--hidden N] [--seed N]
 #                                 [--buffer <npz경로>] [--list]
 #                                 [--sac-only | --gp-only] [--no-filter]
 #   예) bash scripts/s3_offline.sh                              # 필터+학습+GP (live 버퍼)
@@ -34,13 +34,15 @@ cd "$(dirname "$0")/.."
 REPO="$PWD"
 BASE=~/chamdog_ws/results/payload_rl_stationary
 
-TAG=""; SESSION=""; STEPS=20000; DO_SAC=1; DO_GP=1; DO_FILTER=1; VARIANT=""
+TAG=""; SESSION=""; STEPS=20000; HIDDEN=0; SEED=42; DO_SAC=1; DO_GP=1; DO_FILTER=1; VARIANT=""
 BUFFER=""; DO_LIST=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --tag)     TAG="$2"; shift 2 ;;
     --session) SESSION="$2"; shift 2 ;;
     --steps)   STEPS="$2"; shift 2 ;;
+    --hidden)  HIDDEN="$2"; shift 2 ;;
+    --seed)    SEED="$2"; shift 2 ;;
     --buffer)  BUFFER="$2"; shift 2 ;;
     --list)    DO_LIST=1; shift ;;
     --sac-only) DO_GP=0; shift ;;
@@ -52,6 +54,8 @@ while [ $# -gt 0 ]; do
     *) echo "알 수 없는 인자: $1" >&2; exit 1 ;;
   esac
 done
+
+case "$SEED" in ''|*[!0-9-]*) echo "--seed 는 정수여야 한다: $SEED" >&2; exit 2;; esac
 
 for e in ~/torch_env ~/yolo_env; do
   [ -x "$e/bin/python3" ] || { echo "환경이 없다: $e" >&2; exit 1; }
@@ -142,16 +146,28 @@ if [ "$DO_SAC" = 1 ]; then
   echo "════════════════════════════════════════════════════════════"
   echo "[1/2] offline SAC 재학습  (~/torch_env)"
   echo "  버퍼   : $NPZ_PATH  (표본 $N, variant=$VARIANT)"
-  echo "  태그   : $TAG    step 상한: $STEPS  (gamma=0 밴딧, early stop)"
+  echo "  태그   : $TAG    step 상한: $STEPS  seed=$SEED (gamma=0 밴딧, early stop)"
   echo "  산출물 : $BASE/offline_ckpts/${TAG}_<ts>_best.pt"
   echo "════════════════════════════════════════════════════════════"
+  TRAIN_ARCH_ARGS=()
+  [ "$HIDDEN" -gt 0 ] && TRAIN_ARCH_ARGS+=(--hidden "$HIDDEN")
   ( cd "$REPO/payload_rl" && ~/torch_env/bin/python3 -m payload_rl.train \
       --mode offline_sac --buffer "$NPZ_PATH" \
-      --steps "$STEPS" --gamma 0.0 --out-tag "$TAG" )
+      --steps "$STEPS" --seed "$SEED" --gamma 0.0 --out-tag "$TAG" "${TRAIN_ARCH_ARGS[@]}" )
 
   CKPT="$(ls -t "$BASE"/offline_ckpts/${TAG}_*_best.pt 2>/dev/null | head -1 || true)"
   echo
   echo "→ 학습 완료: ${CKPT:-(생성물 없음)}"
+  if [ -n "$CKPT" ]; then
+    MANIFEST_HIDDEN="$HIDDEN"
+    if [ "$MANIFEST_HIDDEN" -le 0 ]; then
+      MANIFEST_HIDDEN="$(PYTHONPATH="$REPO/payload_rl" ~/torch_env/bin/python3 -c \
+        'from payload_rl.train import config_hidden; h,_=config_hidden(); print(h)')"
+    fi
+    ~/torch_env/bin/python3 "$REPO/tools/checkpoint_manifest.py" \
+      --buffer "$NPZ_PATH" --checkpoint "$CKPT" --seed "$SEED" \
+      --hidden "$MANIFEST_HIDDEN" --steps "$STEPS"
+  fi
   echo "  이 ckpt 가 평가의 조건 C 다. s2_eval_rcb.sh 는 offline_ckpts 의 최신 *_best.pt"
   echo "  를 자동으로 고르므로 그대로 두면 이게 쓰인다 (EVAL_CKPT 로 덮어쓸 수 있다)."
   echo

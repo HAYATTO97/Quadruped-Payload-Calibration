@@ -42,6 +42,10 @@ class FakeFSM:
     def _schedule(self):
         return self._sched
 
+    def _schedule_block_size(self):
+        labels = set(self._sched)
+        return 4 if labels.intersection({"P", "O"}) else 3
+
     def _condition_offsets(self, cond):
         return {"A": (0.0, 0.0, 8.0), "B": (0.0, -0.03, 9.0),
                 "C": (0.0, -0.02, 9.0)}[cond]

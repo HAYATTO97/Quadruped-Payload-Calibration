@@ -257,14 +257,17 @@ def main():
 
     print("\n9) end-to-end (CLI)")
     with tempfile.TemporaryDirectory() as td:
-        mp = os.path.join(td, "marker_frames_test.csv")
+        mp = os.path.join(td, "marker_frames_test_part1.csv")
+        mp2 = os.path.join(td, "marker_frames_test_part2.csv")
         lp = os.path.join(td, "lidar_room_test.csv")
         op = os.path.join(td, "per_trial.csv")
         rp = os.path.join(td, "rows.csv")
-        write_csv(mp, mrows)
+        split = len(mrows) // 2
+        write_csv(mp, mrows[:split])
+        write_csv(mp2, mrows[split:])
         write_csv(lp, make_lidar(random.Random(11)))
         p = subprocess.run(
-            [sys.executable, TOOL, "--marker", mp, "--lidar", lp,
+            [sys.executable, TOOL, "--marker", mp, mp2, "--lidar", lp,
              "--window", str(WINDOW), "--out", op, "--out-rows", rp],
             capture_output=True, text=True)
         check("종료코드 0", p.returncode == 0, p.stderr.strip()[:200])

@@ -31,6 +31,7 @@ setup(
             'train = payload_rl.train:main',
             'analyze_eval = payload_rl.analyze_eval:main',
             'marker_monitor = payload_rl.marker_monitor:main',
+            'set_melon_load = payload_rl.set_melon_load:main',
         ],
     },
 )

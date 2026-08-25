@@ -1,0 +1,60 @@
+# 참외 sequence-v2 전용 설정.
+#
+# 왜 별도 파일인가 — gamma 와 행동 한계를 일반 stationary 설정에서 암묵적으로 가져오면
+# "주 분석이 MDP 인지 bandit 인지"가 조용히 바뀐다 (worklog 2026-08-20 14:53).
+# 이 파일은 sac_stationary_config.yaml 을 읽지 않고, 그 파일도 이 값을 읽지 않는다.
+# 기존 Site-A 3D 경로는 이 파일과 무관하게 동작한다.
+
+melon_sequence_v2:
+  schema: payload_rl.melon_sequence_config.v2
+
+  # ── 목적 역할 (학습 전에 사전 기록한다) ──────────────────────────────
+  primary_objective: sequence_mdp        # 실제 next_state, done=sequence_done, gamma>0
+  reference_objective: horizon1_bandit   # 모든 transition terminal, gamma=0
+
+  # sequence MDP 의 할인율. 8 step episode 라 유효 지평이 sequence 를 덮도록 잡았다.
+  # 설계 파라미터이므로 값을 바꾸면 manifest 에 남고 주 분석 정의가 달라진다.
+  gamma_mdp: 0.9
+  gamma_bandit: 0.0                      # 기준선은 정의상 0 — 바꾸지 말 것
+
+  # ── sequence 구조 ─────────────────────────────────────────────────────
+  steps_per_sequence: 8                  # L0 + 참외 7개 누적
+  panel_size: 14                         # cyclic 7 + reverse 7
+  pilot_panel_repeats: 1                 # 14 sequence / 112 transition
+  official_panel_repeats: 2              # 28 sequence / 224 transition (첫 공식 후보)
+  schedule_seed: 20260820
+
+  # ── 행동 한계 (안전) ──────────────────────────────────────────────────
+  # delta_y_limit 은 기존 ss_delta_xy_range(0.08) 와 같은 값으로 선언한다.
+  # cumulative_y_limit 은 |offset_y| 절대 상한이다.
+  # ※ 두 값 모두 안전 관련이므로 현장 수집 전에 운영자 확인이 필요하다.
+  delta_y_limit: 0.08
+  cumulative_y_limit: 0.16
+  sequence_start_y: 0.0                  # sequence 시작에서만 적용하는 초기 carried_y
+  safe_return_neutral_y: 0.0             # 복귀 중 안전용 neutral (학습 reset 아님)
+
+  # 고정 x / declared mass — 참외 모드에서 정책이 건드리지 않는다
+  fixed_offset_x: 0.0
+  fixed_declared_mass_kg: 8.0
+
+  # ── behavior_target_y grid (미결정) ───────────────────────────────────
+  # 비어 있으면 schedule 생성과 수집을 **거부**한다 (fail-closed).
+  # 코드가 임의로 값을 만들지 않는다 — 승인된 값을 여기에 채워야 한다.
+  behavior_target_y_grid: []
+  behavior_target_y_grid_source: "UNSET — 운영자 승인 필요"
+
+  # ── 학습 ─────────────────────────────────────────────────────────────
+  hidden: 64
+  seeds: [0, 1, 2, 3, 4]
+  grouped_cv_folds: 4
+  grouped_cv_split_seed: 42
+  steps: 2000
+  batch_size: 64
+  reward_clip: null                      # 쓰면 raw/clipped 를 모두 기록한다
+  block_size: 14                         # 학습곡선 단위 = balanced block
+
+  # ── feature ───────────────────────────────────────────────────────────
+  # G2 산출물에서 하중 민감 proprio 를 고른다. 고정-payload state14 mask 는 재사용 금지.
+  g2_report_path: ""                     # 비면 fail-closed
+  g2_effect_min: 0.8
+  g2_stable_min: 6

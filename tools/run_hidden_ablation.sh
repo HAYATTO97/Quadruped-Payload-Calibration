@@ -9,7 +9,22 @@ TORCH_PY=/home/cv_test/torch_env/bin/python3
 YOLO_PY=/home/cv_test/yolo_env/bin/python3
 
 CHECK=0
-if [ "${1:-}" = "--check" ]; then CHECK=1; shift; fi
+# VAL_SPLIT: 학습의 train/val 분할 방식. 기본 random 은 2026-08-24 첫 실행
+# (`phase1_next_prereg_20260824.md`, c_axis_hidden_v1) 재현용으로 유지한다.
+# temporal 은 뒤쪽 20% 를 학습에서 완전히 빼서 채점의 `--states temporal-val` 과 같은
+# 행으로 만든다 — 계약은 `phase1_c_axis_temporal_holdout_prereg_20260824.md`.
+VAL_SPLIT=random
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --check) CHECK=1; shift ;;
+    --val-split) VAL_SPLIT="${2:?--val-split 에 random|temporal 을 주세요}"; shift 2 ;;
+    *) break ;;
+  esac
+done
+case "$VAL_SPLIT" in
+  random|temporal) ;;
+  *) echo "[FAIL] --val-split 은 random|temporal 이어야 한다: $VAL_SPLIT" >&2; exit 1 ;;
+esac
 OUT="$(realpath -m "${1:?출력 디렉토리를 주세요}")"
 
 # q_sweep 격자·box_edge_frac 의 기준 반폭. **명시적으로 고정한다** — 예전엔
@@ -37,6 +52,7 @@ if [ "$CHECK" = "1" ]; then
   echo "[ok] hidden ${HIDDENS[*]} / seeds ${SEEDS[*]} / steps $STEPS / normalized entropy"
   echo "[ok] final checkpoint만 채점(tag 당 1개 아니면 hard fail); _best.pt 자동 승격 없음"
   echo "[ok] box-half $BOX_HALF 명시 고정 (기본값 암묵 의존 없음)"
+  echo "[ok] val-split $VAL_SPLIT (temporal = 뒤쪽 20% 를 학습에서 제외 = 진짜 hold-out)"
   echo "[--check] ROS·로봇·sync/build·출력 디렉토리 생성 없음"
   exit 0
 fi
@@ -66,6 +82,7 @@ pick_final() {
 echo "== C축 ablation: hidden x seed =="
 echo "   buffer $BUFFER"
 echo "   hidden ${HIDDENS[*]} / init seeds ${SEEDS[*]} / split-seed $SPLIT_SEED"
+echo "   val-split $VAL_SPLIT / box-half $BOX_HALF"
 echo "   fixed steps $STEPS; _best.pt와 validation early stop은 선택에 사용하지 않음"
 
 cd "$PROJECT/payload_rl"
@@ -86,7 +103,7 @@ for HIDDEN in "${HIDDENS[@]}"; do
         --ckpt-dir "$OUT/ckpt" --log-dir "$OUT/logs" \
         --steps "$STEPS" --batch-size "$BATCH" --hidden "$HIDDEN" \
         --eval-interval 500 --save-interval 15000 --patience 0 --min-delta 0.01 \
-        --val-ratio 0.20 --val-split random --split-seed "$SPLIT_SEED" \
+        --val-ratio 0.20 --val-split "$VAL_SPLIT" --split-seed "$SPLIT_SEED" \
         --seed "$SEED" --gamma 0.0 --entropy-coords normalized \
         2>&1 | tee "$OUT/logs/${TAG}_train.txt"
       FINAL="$(pick_final "$TAG")"

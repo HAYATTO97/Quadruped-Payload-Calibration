@@ -25,6 +25,7 @@ Trial 구조 (bandit, horizon=1):
 """
 
 import json
+import hashlib
 import math
 import os
 import time
@@ -33,6 +34,11 @@ from typing import Optional
 import numpy as np
 
 from payload_rl.mdp import OBS_DIM, ACTION_DIM
+from payload_rl.lidar_wall_guard import (
+    LidarSettleConfig, LidarSettleMonitor, LidarTrajectoryAccumulator,
+    LidarWallConfig, LidarWallGuard, aggregate_lidar_reference,
+    marker_matched_endpoint,
+)
 
 NAN = float("nan")
 
@@ -83,6 +89,8 @@ class StationarySession:
 
         # Trial-local state
         self._trial_start_time = 0.0
+        self._forward_motion_start_monotonic = NAN
+        self._forward_motion_start_wall_time = NAN
         self._prev_obs: Optional[np.ndarray] = None   # 35D (obs+zeros action, K=1)
         self._prev_raw_obs: Optional[np.ndarray] = None  # 32D raw obs (for step_logger)
         self._prev_action: Optional[np.ndarray] = None
@@ -95,6 +103,14 @@ class StationarySession:
         self._dlat_over_count = 0          # d_lat 한계 연속 초과 카운터 (outlier 가드)
         self._dlat_last_det_t = 0.0        # 위 카운터가 마지막으로 센 검출 프레임의 시각
         self._last_dlat_log: float = 0.0   # 1Hz 진단 로그 타임스탬프
+        self._lidar_wall_guard = None
+        self._lidar_phase = "forward"
+        self._lidar_settle_monitor = None
+        self._lidar_stop_command = None
+        self._lidar_final_time = NAN
+        self._lidar_initial_yaw_deg = NAN
+        self._lidar_initial_dlat = NAN
+        self._lidar_trajectory = None
         # Trial 시작 시 offset snapshot — fall 시 revert 용
         self._pre_trial_offset = (0.0, 0.0, 0.0)
 
@@ -196,7 +212,7 @@ class StationarySession:
             self.node._log_event("SS_SESSION_START", f"n_trials={self._session_trials}")
         self._begin_next_trial()
 
-    def discard_current_trial(self) -> str:
+    def discard_current_trial(self, reason: str = "user_discard") -> str:
         """진행 중인 trial 을 버리고 WAIT_RETURN 으로 간다. 스케줄은 소비하지 않는다.
 
         용도 두 가지:
@@ -230,7 +246,7 @@ class StationarySession:
             roll = float(self._prev_raw_obs[0]) if self._prev_raw_obs is not None else NAN
             pitch = float(self._prev_raw_obs[1]) if self._prev_raw_obs is not None else NAN
             self.node._write_stats(
-                reason=f"user_discard_{prev_state}", ep_reward=0.0,
+                reason=f"{reason}_{prev_state}", ep_reward=0.0,
                 d_mean=NAN, d_max=NAN,
                 trial_uid=self.node._trial_uid, condition=self._condition,
                 block_idx=self._block_idx, warmup=self._is_warmup,
@@ -243,7 +259,7 @@ class StationarySession:
 
         self.node._log_event("SS_TRIAL_DISCARD",
             f"trial={self._trial_idx} uid={self.node._trial_uid} "
-            f"cond={self._condition or '-'} state={prev_state}")
+            f"cond={self._condition or '-'} state={prev_state} reason={reason}")
         self.node.get_logger().warn(
             f"[STATIONARY] trial #{self._trial_idx} 폐기 (조건 {self._condition or '-'} "
             f"유지, 스케줄 미소비) — 복귀 후 [f] 로 같은 조건 재시행")
@@ -324,6 +340,12 @@ class StationarySession:
 
     def _check_safety(self) -> bool:
         """safety 위반 시 handle_fall 호출. 위반이면 True 반환 (caller 는 즉시 복귀)."""
+        if getattr(self, "_melon_trial_ack", None) is not None:
+            ready, reason = self._melon_load_ready(require_same_trial=True)
+            if not ready:
+                self.node.get_logger().error(f"[MELON LOAD CHANGED] {reason} — trial 폐기")
+                self.discard_current_trial("melon_load_changed")
+                return True
         reason = self.node._check_safety()
         if reason is None:
             return False
@@ -372,7 +394,9 @@ class StationarySession:
             try:
                 fall_reward = float(self.node._p("ss_fall_reward"))
                 next_state = np.zeros_like(self._prev_obs)
-                if not self.node._p("eval_mode"):
+                record_failure = (not self.node._p("eval_mode") and
+                                  not self.node._p("ss_buffer_success_only"))
+                if record_failure:
                     self.node.buffer.push(
                         self._prev_obs, self._prev_action, fall_reward,
                         next_state, True, 0.0)
@@ -381,20 +405,21 @@ class StationarySession:
                 self.node.get_logger().warn(
                     f"  fall transition → buffer (reward={fall_reward:+.1f})")
 
-                # step_logger 에도 같이 기록
-                self.node._step_logger.push(
-                    ep_id=self._trial_idx, step_idx=1,
-                    prev_obs=self._prev_raw_obs,
-                    action=self._prev_action,
-                    reward=fall_reward,
-                    next_obs=np.zeros(OBS_DIM, dtype=np.float32),
-                    d_lateral=NAN,
-                    terminal=True, truncated=False, success=False,
-                    offset_x=self.node._offset_x,
-                    offset_y=self.node._offset_y,
-                    payload_mass=self.node._payload_mass,
-                )
-                self.node._step_logger.flush_episode(end_reason=f"fall_{reason}")
+                # step logger mirrors the replay inclusion contract.
+                if record_failure:
+                    self.node._step_logger.push(
+                        ep_id=self._trial_idx, step_idx=1,
+                        prev_obs=self._prev_raw_obs,
+                        action=self._prev_action,
+                        reward=fall_reward,
+                        next_obs=np.zeros(OBS_DIM, dtype=np.float32),
+                        d_lateral=NAN,
+                        terminal=True, truncated=False, success=False,
+                        offset_x=self.node._offset_x,
+                        offset_y=self.node._offset_y,
+                        payload_mass=self.node._payload_mass,
+                    )
+                    self.node._step_logger.flush_episode(end_reason=f"fall_{reason}")
             except Exception as e:
                 self.node.get_logger().warn(f"fall transition push 실패: {e}")
 
@@ -459,8 +484,12 @@ class StationarySession:
         nxt = self._next_condition_preview()
         sched = self._schedule()
         if nxt and sched:
-            mark = {"A": "■", "B": "▲", "C": "●"}.get(nxt, "?")
-            what = {"A": "무보정", "B": "고정 보정", "C": "RL 보정"}.get(nxt, "")
+            nxt_sweep = self._sweep_index(nxt)
+            mark = ("◈" if nxt_sweep is not None
+                    else {"A": "■", "B": "▲", "C": "●"}.get(nxt, "?"))
+            what = (f"sweep 수준 {nxt_sweep}" if nxt_sweep is not None
+                    else {"A": "무보정", "B": "고정 보정",
+                          "C": "RL 보정"}.get(nxt, ""))
             ox, oy, om = self._condition_offsets(nxt)
             done, tot = min(self._sched_pos, len(sched)), len(sched)
             nxt_warm = (self._trial_idx + 1) <= int(
@@ -495,6 +524,7 @@ class StationarySession:
         스케줄 위치는 **매 trial** 최신이어야 하므로 작은 JSON 을 따로 쓴다.
         """
         try:
+            melon_path = self._melon_schedule_path()
             data = {
                 "schedule": str(self.node._p("ss_eval_schedule")).strip(),
                 "sched_pos": int(self._sched_pos),
@@ -505,6 +535,8 @@ class StationarySession:
                 "done": bool(done),
                 "updated_at": time.time(),
                 "process_ts": getattr(self.node, "_ts", ""),
+                "melon_schedule_path": os.path.abspath(melon_path) if melon_path else "",
+                "melon_schedule_sha256": self._file_sha256(melon_path),
             }
             path = self._session_state_path()
             tmp = path + ".tmp"
@@ -538,6 +570,12 @@ class StationarySession:
                 "이전 세션 상태가 있지만 ss_eval_schedule 이 다르다 — 위치를 복원하지 않는다. "
                 f"(파일 {len(str(data.get('schedule','')).split(','))}칸 vs "
                 f"현재 {len(cur_sched.split(',')) if cur_sched else 0}칸)")
+            return
+        melon_path = self._melon_schedule_path()
+        if (str(data.get("melon_schedule_path", "")) !=
+                (os.path.abspath(melon_path) if melon_path else "") or
+                str(data.get("melon_schedule_sha256", "")) != self._file_sha256(melon_path)):
+            self.node.get_logger().warn("이전 세션의 참외 schedule 경로/hash가 달라 복원하지 않는다")
             return
         pos = int(data.get("sched_pos", 0))
         idx = int(data.get("trial_idx", 0))
@@ -609,17 +647,73 @@ class StationarySession:
             return ""          # 스케줄 소진 — 다음 호출에서 세션이 끝난다
         return sched[self._sched_pos]
 
+    # ── offset_y sweep (조건 B 용 자료 수집) ─────────────────────────────
+    # 라벨은 "Y0".."Y<n-1>" 이고 `ss_eval_sweep_y` 의 인덱스다. 목록이 비어 있으면
+    # sweep 은 꺼진 상태이고 기존 A/B/C 동작에 아무 영향이 없다.
+    #
+    # 왜 이게 필요했나 — 08-10 수집은 첫 32 step 만 무작위였고 이후 온라인 정책이
+    # 탐색을 좁혀서(마지막 1/3 의 offset_y sd 0.044→0.029, 양수 쪽 절단) 설계가 한쪽으로
+    # 쏠렸다. 최적점 근방 [-0.04,0) 에 20개, 원거리 y<-0.04 에 45개였고 2차항이 유의해
+    # (t=+2.81) 적합이 과대표집 구간에 끌렸다. sweep 은 **정책을 호출하지 않고** 사전 고정한
+    # 수준만 적용해서 그 결함을 없앤다.
+    SWEEP_PREFIX = "Y"
+
+    def _sweep_levels(self) -> list:
+        try:
+            return [float(v) for v in list(self.node._p("ss_eval_sweep_y"))]
+        except Exception:                       # 파라미터 미선언 구 노드 호환
+            return []
+
+    def _sweep_index(self, cond: str):
+        """"Y3" → 3. sweep 라벨이 아니면 None."""
+        if not cond or cond[0] != self.SWEEP_PREFIX or not cond[1:].isdigit():
+            return None
+        return int(cond[1:])
+
     def _condition_offsets(self, cond: str):
         """조건별 trial 시작 보정값 (offset_x, offset_y, mass).
 
         A/B 는 고정값을 그대로 쓰고 정책을 호출하지 않는다.
         C 는 init_offset_x/y + payload_mass 에서 출발해 정책이 delta 를 얹는다
         (06-12 평가의 C 설정과 동일).
+        Y<k> 는 sweep 수준 k 의 offset_y 를 쓰고 x·mass 는 조건 A 와 같게 둔다 —
+        오늘의 A 조건과 x·질량이 동일해야 y 축 단독 비교가 성립한다.
         """
+        sweep_idx = self._sweep_index(cond)
+        if sweep_idx is not None:
+            levels = self._sweep_levels()
+            if not levels:
+                raise ValueError(
+                    f"조건 {cond} 는 ss_eval_sweep_y 목록이 필요하다 (현재 비어 있음) — "
+                    "임의 기본값을 쓰지 않는다")
+            if not 0 <= sweep_idx < len(levels):
+                raise ValueError(
+                    f"조건 {cond} 의 인덱스가 sweep 범위를 벗어난다 "
+                    f"(0..{len(levels) - 1})")
+            base = list(self.node._p("ss_eval_offsets_a"))
+            return float(base[0]), float(levels[sweep_idx]), float(base[2])
         if cond == "A":
             v = list(self.node._p("ss_eval_offsets_a"))
         elif cond == "B":
             v = list(self.node._p("ss_eval_offsets_b"))
+        elif cond in ("P", "O"):
+            from payload_rl.melon_models import correction_for, load_artifact
+            path = str(self.node._p("ss_melon_model_path")).strip()
+            if not path:
+                raise ValueError(f"condition {cond} requires ss_melon_model_path")
+            cached = getattr(self, "_melon_model_artifact", None)
+            if cached is None:
+                cached = load_artifact(path)
+                self._melon_model_artifact = cached
+            # Logging mass is deliberately read only in the privileged O branch.
+            added = None
+            if cond == "O":
+                ack = getattr(self, "_melon_trial_ack", None)
+                true_mass = float(ack[1] if ack is not None else self.node._true_mass_kg)
+                if not math.isfinite(true_mass):
+                    raise ValueError("condition O requires acknowledged true_mass_kg")
+                added = true_mass - float(self.node._p("ss_melon_baseline_kg"))
+            v = correction_for(cached, cond, added)
         else:
             v = [float(self.node._p("init_offset_x")),
                  float(self.node._p("init_offset_y")),
@@ -631,6 +725,77 @@ class StationarySession:
                  float(self.node._p("init_offset_y")),
                  float(self.node._p("payload_mass"))]
         return float(v[0]), float(v[1]), float(v[2])
+
+    def _condition_uses_policy(self, cond: str) -> bool:
+        """Only learned-policy conditions call SAC; fixed conditions never do.
+
+        sweep 라벨(Y*)도 고정 조건이다. 여기서 빠뜨리면 sweep 이 정책 action 을 얹어서
+        수집 설계가 무너진다 (08-10 결함의 재발).
+        """
+        if self._sweep_index(cond) is not None:
+            return False
+        return cond not in ("A", "B", "P", "O")
+
+    def _schedule_block_size(self) -> int:
+        labels = set(self._schedule())
+        # sweep 은 한 블록이 곧 전체 수준 한 바퀴다 (수준 수 = 블록 크기).
+        sweep = {l for l in labels if self._sweep_index(l) is not None}
+        if sweep and sweep == labels:
+            return len(sweep)
+        return 4 if labels and labels.issubset({"A", "P", "O", "C"}) and \
+            bool(labels.intersection({"P", "O"})) else 3
+
+    def _melon_expected_spec(self):
+        path = self._melon_schedule_path()
+        if not path:
+            return None
+        from payload_rl.melon_load_contract import load_validation_rows
+        rows = getattr(self, "_melon_validation_rows", None)
+        if rows is None:
+            rows = load_validation_rows(path)
+            if [r.condition for r in rows] != self._schedule():
+                raise ValueError("melon CSV condition order != ss_eval_schedule")
+            self._melon_validation_rows = rows
+        if self._sched_pos >= len(rows):
+            return None
+        return rows[self._sched_pos]
+
+    def _melon_schedule_path(self) -> str:
+        try:
+            return str(self.node._p("ss_melon_schedule_path")).strip()
+        except Exception:
+            return ""
+
+    @staticmethod
+    def _file_sha256(path: str) -> str:
+        if not path:
+            return ""
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                h.update(chunk)
+        return h.hexdigest()
+
+    def _melon_load_ready(self, require_same_trial=False) -> tuple[bool, str]:
+        spec = self._melon_expected_spec()
+        if spec is None:
+            return True, "not a melon validation session"
+        from payload_rl.melon_load_contract import validate_current_load
+        age = time.monotonic() - float(getattr(self.node, "_melon_load_recv_monotonic", 0.0))
+        if age > float(self.node._p("ss_melon_heartbeat_max_age_sec")):
+            return False, f"melon_load heartbeat stale ({age:.1f}s)"
+        ok, reason = validate_current_load(
+            spec, getattr(self.node, "_melon_load_ids", ()),
+            getattr(self.node, "_true_mass_kg", NAN),
+            float(self.node._p("ss_melon_mass_tolerance_kg")))
+        if ok and require_same_trial:
+            ack = self._melon_trial_ack
+            current_ids = tuple(self.node._melon_load_ids)
+            current_mass = float(self.node._true_mass_kg)
+            tol = float(self.node._p("ss_melon_mass_tolerance_kg"))
+            if current_ids != ack[0] or abs(current_mass - ack[1]) > tol:
+                return False, "load input changed after trial start"
+        return ok, reason
 
     def _begin_next_trial(self) -> None:
         """다음 trial 진입. standstill 수집 시작."""
@@ -648,19 +813,49 @@ class StationarySession:
             self._finish_session()
             return
 
+        # 공식 평가에서는 재생 증거가 없는 trial을 만들지 않는다. recorder가 시작 후
+        # 중간에 죽었더라도 다음 출발 전에 차단한다.
+        if bool(self.node._p("eval_mode")) and not self.node._rosbag_alive():
+            self._state = SS_WAIT_RETURN
+            reason = "rosbag recorder is not running"
+            self.node.get_logger().error(
+                "[ROSBAG BLOCK] recorder가 종료됨 — 로봇을 움직이지 않는다. "
+                "rosbag 로그와 저장 공간을 확인한 뒤 세션을 재기동할 것")
+            self.node._log_event("SS_ROSBAG_BLOCK", reason)
+            return
+
+        # 참외 검증은 같은 load segment 안에서는 묻지 않고 계속 진행한다. 다만
+        # 매 trial 시작 직전 계약을 재검사해, 별도 터미널 값이 바뀌거나 다음 하중을
+        # 아직 입력하지 않은 경우 실제 움직임 전에 WAIT_RETURN에서 차단한다.
+        ready, reason = self._melon_load_ready()
+        if not ready:
+            self._state = SS_WAIT_RETURN
+            spec = self._melon_expected_spec()
+            expected = "+".join(spec.melon_ids) if spec else "?"
+            self.node.get_logger().error(
+                f"[MELON LOAD BLOCK] {reason}. 다음 하중 {expected}, "
+                f"{spec.true_mass_kg:.4f}kg 입력 후 [f]")
+            self.node._log_event("SS_MELON_LOAD_BLOCK", reason)
+            return
+        spec = self._melon_expected_spec()
+        self._melon_trial_ack = ((tuple(self.node._melon_load_ids), float(self.node._true_mass_kg))
+                                 if spec is not None else None)
+
         self._trial_idx += 1
         self.node._trial_uid += 1
         self._trial_start_time = time.time()
+        self.node._reset_stationary_trajectory_viz()
         self._standstill_buf = []
         # 재고정 결과는 trial 마다 새로 채운다 (전 trial 값이 stats 에 새지 않게)
         self._ref_refreshed = False
         self._ref_n_frames = -1
         self._fwd_metrics = None
+        self._lidar_trajectory = None
 
         # ── 이 trial 의 조건 결정 ──
         self._is_warmup = self._trial_idx <= int(self.node._p("ss_warmup_trials"))
         self._condition = self._condition_for_trial()
-        self._block_idx = (self._sched_pos // 3 + 1) if (
+        self._block_idx = (self._sched_pos // self._schedule_block_size() + 1) if (
             self._condition and not self._is_warmup and self._schedule()) else -1
 
         # trial 간 offset reset (one-shot bandit)
@@ -724,14 +919,18 @@ class StationarySession:
             # 조작자가 로그 스크롤 중에도 조건을 놓치지 않게 한 줄을 통째로 쓴다.
             # 기호는 모니터(marker_monitor.COND_STYLE)와 같은 것을 쓴다 — 두 화면을
             # 번갈아 보므로 표기가 다르면 대조에 부담이 된다.
-            mark = {"A": "■", "B": "▲", "C": "●"}.get(self._condition, "?")
-            what = {"A": "무보정", "B": "고정 보정",
-                    "C": "RL 보정"}.get(self._condition, "")
+            sweep_idx = self._sweep_index(self._condition)
+            mark = ("◈" if sweep_idx is not None else
+                    {"A": "■", "B": "▲", "P": "◆", "O": "◇",
+                     "C": "●"}.get(self._condition, "?"))
+            what = (f"sweep 수준 {sweep_idx}" if sweep_idx is not None else
+                    {"A": "무보정", "B": "고정 보정", "P": "pooled GP",
+                     "O": "contextual oracle GP", "C": "RL 보정"}.get(self._condition, ""))
             ox, oy, om = self._condition_offsets(self._condition)
             if self._is_warmup:
                 where = "WARM-UP (분석 제외)"
             elif self._schedule():
-                where = (f"블록 {self._block_idx}/{len(self._schedule()) // 3}"
+                where = (f"블록 {self._block_idx}/{len(self._schedule()) // self._schedule_block_size()}"
                          f" · 스케줄 {self._sched_pos}/{len(self._schedule())}")
             else:
                 where = ""
@@ -798,7 +997,8 @@ class StationarySession:
         # 가시성만 확인한다(임계 3 = 예전 finalize 최소 조건과 동일 — 폐기 판정을 그대로 유지).
         n_init = self.node.marker_tracker.get_reference_init_frames()
         self.node.marker_tracker.stop_collecting()
-        if n_init < 3:
+        lidar_mode = str(self.node._p("ss_forward_distance_source")) == "lidar_wall"
+        if n_init < 3 and not lidar_mode:
             self.node.get_logger().error(
                 f"정지 구간 마커 검출 부족 ({n_init}/3) — trial 취소, WAIT_RETURN 으로 복귀")
             self.node._log_event("SS_REF_FAIL",
@@ -835,10 +1035,10 @@ class StationarySession:
         _apply_action(0) 은 값이 그대로라도 한 번 더 전송해, set_param 경로가 살아 있는지
         확인하는 절차를 조건마다 동일하게 유지한다.
         """
-        if self._condition in ("A", "B"):
-            action = np.zeros(ACTION_DIM, dtype=np.float32)
-        else:
+        if self._condition_uses_policy(self._condition):
             action = self.node._select_action(self._prev_obs)
+        else:
+            action = np.zeros(ACTION_DIM, dtype=np.float32)
         self._prev_action = action.astype(np.float32)
         applied = self.node._apply_action(action)
         if not applied:
@@ -974,6 +1174,68 @@ class StationarySession:
         self._to_wait_return()
         return False
 
+    def _refresh_lidar_reference_line(self):
+        """Mirror Marker baseline timing with five unique post-walk LiDAR frames."""
+        walk_settle = float(self.node._p("ss_walk_settle_sec"))
+        if walk_settle > 0.0:
+            self.node.get_logger().info(
+                f"  walk 정착 대기 {walk_settle:.1f}s (LiDAR 기준선)")
+            time.sleep(walk_settle)
+            if self._state != SS_DECIDE or self._check_safety():
+                return None
+
+        min_n = int(self.node._p("ss_ref_refresh_min_frames"))
+        refresh_sec = float(self.node._p("ss_ref_refresh_sec"))
+        if min_n < 1 or refresh_sec <= 0.0:
+            self.node.get_logger().error(
+                "LiDAR 기준선 설정 오류 — min_frames와 timeout은 양수여야 한다")
+            self._to_wait_return()
+            return None
+
+        samples = []
+        last_recv_time = None
+        ref_epoch = None
+        deadline = time.time() + refresh_sec
+        while time.time() < deadline:
+            if self._state != SS_DECIDE:
+                return None
+            snap = self.node._lidar_snapshot()
+            if snap is not None and snap.recv_time != last_recv_time:
+                last_recv_time = snap.recv_time
+                if ref_epoch is None and snap.valid:
+                    ref_epoch = snap.ref_epoch
+                if snap.valid and ref_epoch is not None and snap.ref_epoch != ref_epoch:
+                    self.node.get_logger().error(
+                        "LiDAR 기준선 수집 중 ref epoch 변경 — trial 폐기")
+                    self.node._log_event(
+                        "SS_LIDAR_REF_FAIL", "reason=ref_epoch_changed")
+                    self._to_wait_return()
+                    return None
+                samples.append(snap)
+                estimate = aggregate_lidar_reference(
+                    samples, min_frames=min_n,
+                    max_wall_rms_m=float(self.node._p("ss_lidar_max_wall_rms_m")))
+                if estimate is not None:
+                    self._ref_refreshed = True
+                    self._ref_n_frames = estimate.n_frames
+                    self.node._log_event(
+                        "SS_LIDAR_REF_REFRESH",
+                        f"trial={self._trial_idx} uid={self.node._trial_uid} "
+                        f"n={estimate.n_frames} epoch={estimate.snapshot.ref_epoch}")
+                    self.node.get_logger().info(
+                        f"  LiDAR 기준선 확정 — n={estimate.n_frames} 프레임")
+                    return estimate.snapshot
+            time.sleep(0.05)
+
+        self._ref_n_frames = len({s.recv_time for s in samples if s.valid})
+        self.node.get_logger().error(
+            f"LiDAR 기준선 표본 부족 ({self._ref_n_frames}/{min_n}) — trial 폐기")
+        self.node._log_event(
+            "SS_LIDAR_REF_FAIL",
+            f"reason=low_frames n={self._ref_n_frames} min={min_n}")
+        self._to_wait_return()
+        return None
+
     def _begin_forward(self) -> None:
         # [s] abort 가 DECIDE 체인(sleep ~3s) 도중에 들어오면 state 는 이미
         # SS_IDLE 이다. 그대로 전진하면 abort 가 무력화되므로 막는다.
@@ -988,6 +1250,75 @@ class StationarySession:
 
         # 1. Walk mode 진입 (1s 정도 걸리고, 자세 보정으로 marker frame 위치가 바뀜)
         self.node._ensure_walk_mode()
+        if not self._motion_evidence_ready():
+            return
+
+        lidar_mode = str(self.node._p("ss_forward_distance_source")) == "lidar_wall"
+        if lidar_mode:
+            control_profile = str(self.node._p("ss_lidar_control_profile"))
+            c = LidarWallConfig(
+                expected_start_m=float(self.node._p("ss_lidar_expected_start_m")),
+                stop_distance_m=float(self.node._p("ss_lidar_stop_distance_m")),
+                start_tolerance_m=float(self.node._p("ss_lidar_start_tolerance_m")),
+                max_age_sec=float(self.node._p("ss_lidar_max_age_sec")),
+                invalid_grace_sec=float(self.node._p("ss_lidar_invalid_grace_sec")),
+                stop_confirm_frames=int(self.node._p("ss_lidar_stop_confirm_frames")),
+                max_step_m=float(self.node._p("ss_lidar_max_step_m")),
+                dlat_limit_m=float(self.node._p("ss_lidar_dlat_limit_m")),
+                dlat_confirm_frames=int(self.node._p("ss_lidar_dlat_confirm_frames")),
+                backup_margin_m=float(self.node._p("ss_lidar_backup_margin_m")),
+                max_wall_rms_m=float(self.node._p("ss_lidar_max_wall_rms_m")),
+                slow_distance_m=float(self.node._p("ss_lidar_slow_distance_m")),
+                stop_lead_m=float(self.node._p("ss_lidar_stop_lead_m")),
+                wall_rms_confirm_frames=int(
+                    self.node._p("ss_lidar_wall_rms_confirm_frames")),
+                frozen_confirm_frames=int(
+                    self.node._p("ss_lidar_frozen_confirm_frames")),
+                mount_yaw_deg=float(self.node._p("ss_lidar_mount_yaw_deg")),
+                control_profile=control_profile)
+            self._lidar_wall_guard = LidarWallGuard(c)
+            now = self.node.get_clock().now().nanoseconds * 1e-9
+            start_snapshot = (self._refresh_lidar_reference_line()
+                              if control_profile == "marker_matched_v1"
+                              else self.node._lidar_snapshot())
+            if start_snapshot is None:
+                return
+            now = self.node.get_clock().now().nanoseconds * 1e-9
+            decision = self._lidar_wall_guard.start(start_snapshot, now)
+            if decision.action != "continue":
+                self.node._stop_twist()
+                self.node.get_logger().error(
+                    f"LiDAR 전진 시작 거부 — {decision.reason}, x={decision.x:.3f}m")
+                self.node._log_event("SS_LIDAR_START_REJECT",
+                    f"reason={decision.reason} x={decision.x:.4f}")
+                self._to_wait_return()
+                return
+
+            self._forward_start_fwd = decision.x
+            self._lidar_initial_yaw_deg = (
+                start_snapshot.yaw_deg if start_snapshot is not None else NAN)
+            self._lidar_initial_dlat = (
+                start_snapshot.d_lat if start_snapshot is not None else NAN)
+            self._lidar_phase = "forward"
+            self._lidar_settle_monitor = None
+            self._lidar_stop_command = None
+            self._lidar_final_time = NAN
+            self._lidar_trajectory = LidarTrajectoryAccumulator(
+                self._lidar_wall_guard)
+            self._state = SS_FORWARD
+            # 마커는 종료 판단에서 완전히 제외하지만 보이는 구간의 대조 로그는 남긴다.
+            self.node.marker_tracker.start_collecting("forward", step_idx=1)
+            if not self._start_forward_twist_if_evidence(lin_x):
+                return
+            self.node.get_logger().info(
+                f"  LiDAR 벽 전진 시작 — x={decision.x:.2f}m → "
+                f"{c.stop_distance_m:.2f}m (epoch={self._lidar_wall_guard.ref_epoch})")
+            self.node._log_event("SS_LIDAR_FORWARD_START",
+                f"x={decision.x:.4f} target={c.stop_distance_m:.4f} "
+                f"epoch={self._lidar_wall_guard.ref_epoch}")
+            self._forward_poll_timer = self.node.create_timer(
+                0.1, self._on_forward_poll)
+            return
 
         # 2. Ref 재고정. standstill 종료부터 walk 진입 사이의 자세 변화 때문에
         #    d_lat 가 이미 0 이 아닌 채로 forward 가 시작되면 첫 poll 에서 false
@@ -999,6 +1330,7 @@ class StationarySession:
         #    어느 쪽을 썼는지 로그에도 없었다. 그래서 "검출 수 기준 대기 + 미달 시 폐기" 로 바꾼다.
         if not self._refresh_reference_line():
             return  # 표본 미달 → trial 폐기 (WAIT_RETURN 으로 이미 전환됨)
+        self.node._publish_reference_line_viz()
 
         # 3. 재고정된 ref 기준으로 fwd_now 를 스냅샷
         fwd_now = self.node.marker_tracker.get_current_forward_dist()
@@ -1013,7 +1345,8 @@ class StationarySession:
 
         # 4. 전진 중 마커 프레임 수집 시작 + twist
         self.node.marker_tracker.start_collecting("forward", step_idx=1)
-        self.node._start_twist(lin_x)
+        if not self._start_forward_twist_if_evidence(lin_x):
+            return
 
         self.node.get_logger().info(
             f"  전진 시작 — fwd_start={fwd_now:+.2f}m, "
@@ -1023,11 +1356,219 @@ class StationarySession:
         self._forward_poll_timer = self.node.create_timer(
             0.1, self._on_forward_poll)
 
+    def _motion_evidence_ready(self) -> bool:
+        """준비 구간 중 recorder가 죽었으면 실제 Twist 직전에 다시 차단한다."""
+        if bool(self.node._p("eval_mode")) and not self.node._rosbag_alive():
+            self.node._stop_twist()
+            self.node.get_logger().error(
+                "[ROSBAG BLOCK] 전진 직전 recorder가 종료됨 — 이동하지 않는다")
+            self.node._log_event(
+                "SS_ROSBAG_BLOCK", "recorder died before forward Twist")
+            self._to_wait_return()
+            return False
+        return True
+
+    def _start_forward_twist_if_evidence(self, lin_x: float) -> bool:
+        """Recorder를 실제 Twist 발행 직전에 재검사하고 출발 시각을 고정한다."""
+        if not self._motion_evidence_ready():
+            try:
+                self.node.marker_tracker.stop_collecting()
+            except Exception as e:
+                self.node.get_logger().debug(
+                    f"rosbag block: stop_collecting 실패: {e}")
+            return False
+        self._forward_motion_start_monotonic = time.monotonic()
+        self._forward_motion_start_wall_time = time.time()
+        self.node._start_twist(lin_x)
+        return True
+
+    def _lidar_settle_config(self) -> LidarSettleConfig:
+        return LidarSettleConfig(
+            target_distance_m=float(self.node._p("ss_lidar_stop_distance_m")),
+            min_safe_distance_m=float(
+                self.node._p("ss_lidar_final_min_distance_m")),
+            max_safe_distance_m=float(
+                self.node._p("ss_lidar_final_max_distance_m")),
+            max_age_sec=float(self.node._p("ss_lidar_max_age_sec")),
+            min_settle_sec=float(self.node._p("ss_lidar_settle_min_sec")),
+            stable_window_sec=float(
+                self.node._p("ss_lidar_settle_window_sec")),
+            max_stable_span_m=float(
+                self.node._p("ss_lidar_settle_max_span_m")),
+            timeout_sec=float(self.node._p("ss_lidar_settle_timeout_sec")),
+            dlat_limit_m=float(self.node._p("ss_lidar_dlat_limit_m")),
+            max_wall_rms_m=float(self.node._p("ss_lidar_max_wall_rms_m")),
+            frozen_confirm_frames=int(
+                self.node._p("ss_lidar_frozen_confirm_frames")))
+
+    def _forward_elapsed_sec(self) -> float:
+        """실제 첫 forward Twist 이후 경과시간 (trial 준비시간 제외)."""
+        if not math.isfinite(self._forward_motion_start_monotonic):
+            return math.inf
+        return time.monotonic() - self._forward_motion_start_monotonic
+
+    def _handle_lidar_decision(self, decision, now: float) -> bool:
+        """Apply a non-terminal LiDAR motion decision. True means caller returns."""
+        if decision.action == "slow":
+            speed = float(self.node._p("ss_lidar_slow_lin_x"))
+            self.node._start_twist(speed)  # 살아 있는 publish thread의 속도만 원자적으로 변경
+            self.node._log_event(
+                "SS_LIDAR_SLOW",
+                f"uid={self.node._trial_uid} x={decision.x:.4f} speed={speed:.3f}")
+            self.node.get_logger().info(
+                f"LiDAR 감속 — x={decision.x:.3f}m, {speed:.2f}m/s")
+            return True
+        if decision.action != "finish":
+            return False
+
+        if str(self.node._p("ss_lidar_control_profile")) == "marker_matched_v1":
+            self._finish_lidar_marker_matched(decision, now)
+            return True
+
+        # 여기서의 x는 '정지 명령 위치'이지 endpoint가 아니다. timer/state를 유지해
+        # 실제 관성·보행 정착이 끝난 뒤 별도로 final pose를 판정한다.
+        self._lidar_phase = "braking"
+        self._lidar_stop_command = decision
+        self.node._stop_twist()
+        self.node._log_event(
+            "SS_LIDAR_STOP",
+            f"uid={self.node._trial_uid} reason={decision.reason} "
+            f"x_command={decision.x:.4f} traveled={decision.traveled:.4f}")
+        self.node._log_event(
+            "SS_TWIST_STOP",
+            f"uid={self.node._trial_uid} zero=1 source=lidar_brake_start")
+        self._lidar_settle_monitor = LidarSettleMonitor(self._lidar_settle_config())
+        self._lidar_settle_monitor.start(
+            initial_x=self._forward_start_fwd,
+            initial_d_lat=self._lidar_initial_dlat,
+            initial_yaw_deg=self._lidar_initial_yaw_deg,
+            ref_epoch=self._lidar_wall_guard.ref_epoch, now=now,
+            departure_theta_deg=self._lidar_wall_guard.departure_theta_deg)
+        self.node.get_logger().info(
+            f"LiDAR 정지 명령 — x={decision.x:.3f}m. endpoint 안정화 감시 시작")
+        return True
+
+    def _finish_lidar_marker_matched(self, decision, now: float) -> None:
+        """Use the collected Marker contract: zero Twist, fixed 0.5s endpoint."""
+        self._lidar_stop_command = decision
+        self.node._stop_twist()
+        self.node._log_event(
+            "SS_LIDAR_STOP",
+            f"uid={self.node._trial_uid} reason={decision.reason} "
+            f"x_command={decision.x:.4f} traveled={decision.traveled:.4f}")
+        self.node._log_event(
+            "SS_TWIST_STOP",
+            f"uid={self.node._trial_uid} zero=1 source=lidar_marker_matched")
+        settle = float(self.node._p("ss_post_forward_settle_sec"))
+        time.sleep(settle)
+        final_now = self.node.get_clock().now().nanoseconds * 1e-9
+        snapshot = self.node._lidar_snapshot()
+        final = marker_matched_endpoint(
+            self._lidar_wall_guard, snapshot, final_now, settle)
+        if final.action != "success":
+            self.node._log_event(
+                "SS_LIDAR_FINAL_FAIL",
+                f"uid={self.node._trial_uid} reason={final.reason} "
+                f"x_final={final.x:.4f} d_lat={final.d_lat:.4f}")
+            self._abort_forward_with_penalty(
+                f"lidar_{final.reason}", d_lat=final.d_lat,
+                twist_already_stopped=True, lidar_final=final)
+            return
+
+        if self._lidar_trajectory is not None:
+            self._lidar_trajectory.add(snapshot)
+            self._fwd_metrics = self._lidar_trajectory.metrics()
+        n_used = int((self._fwd_metrics or {}).get("n_used", 0))
+        if n_used < int(self.node._p("ss_min_frames_forward")):
+            self.node._log_event(
+                "SS_LOW_FRAMES", f"source=lidar n={n_used}")
+            self._abort_forward_with_penalty(
+                "lidar_low_frames", d_lat=final.d_lat,
+                twist_already_stopped=True, lidar_final=final)
+            return
+
+        self._lidar_final_time = final_now
+        self.node._log_event(
+            "SS_LIDAR_FINAL_PASS",
+            f"uid={self.node._trial_uid} x_final={final.x:.4f} "
+            f"d_lat={final.d_lat:.4f} heading_error_deg="
+            f"{final.heading_error_deg:.4f} settle={settle:.3f}")
+        self._finish_lidar_trial(final)
+
+    def _poll_lidar_braking(self, now: float) -> None:
+        result = self._lidar_settle_monitor.update(
+            self.node._lidar_snapshot(), now)
+        if result.action == "continue":
+            return
+        if result.action == "success":
+            # `now` is the ROS/system timestamp of the poll that accepted the
+            # settled endpoint.  Persist it so marker and LiDAR endpoint
+            # windows are anchored to the same physical instant, rather than
+            # to the last marker frame (which may be stale if ZED stopped).
+            self._lidar_final_time = now
+            self.node._log_event(
+                "SS_LIDAR_FINAL_PASS",
+                f"uid={self.node._trial_uid} x_final={result.x:.4f} "
+                f"d_lat={result.d_lat:.4f} heading_error_deg="
+                f"{result.heading_error_deg:.4f} span={result.stable_span_m:.4f}")
+            self._finish_lidar_trial(result)
+            return
+
+        self.node._log_event(
+            "SS_LIDAR_FINAL_FAIL",
+            f"uid={self.node._trial_uid} reason={result.reason} "
+            f"x_final={result.x:.4f} d_lat={result.d_lat:.4f} "
+            f"heading_error_deg={result.heading_error_deg:.4f}")
+        self._abort_forward_with_penalty(
+            f"lidar_{result.reason}", d_lat=result.d_lat,
+            twist_already_stopped=True,
+            lidar_final=result)
+
     def _on_forward_poll(self) -> None:
         if self._state != SS_FORWARD:
             return
         # 전진 중 넘어짐 감지
         if self._check_safety():
+            return
+
+        # stationary FSM도 일반 episode와 같은 Path/Marker를 발행해야 rosbag 재생에서
+        # 실제 이동 궤적이 보인다.
+        self.node._publish_episode_trajectory_viz()
+        self.node._publish_trajectory()
+        viz_dlat = self.node.marker_tracker.get_current_d_lateral()
+        if str(self.node._p("ss_forward_distance_source")) == "lidar_wall":
+            snap = self.node._lidar_snapshot()
+            if snap is not None:
+                viz_dlat = snap.d_lat
+        self.node._publish_dlat_arrow_viz(viz_dlat)
+
+        if str(self.node._p("ss_forward_distance_source")) == "lidar_wall":
+            now = self.node.get_clock().now().nanoseconds * 1e-9
+            if self._lidar_phase == "braking":
+                self._poll_lidar_braking(now)
+                return
+            snap = self.node._lidar_snapshot()
+            d = self._lidar_wall_guard.update(snap, now)
+            if d.action != "abort" and self._lidar_trajectory is not None:
+                self._lidar_trajectory.add(snap)
+            if self._handle_lidar_decision(d, now):
+                return
+            if d.action == "abort":
+                self.node.get_logger().error(
+                    f"LiDAR 안전 중단 — {d.reason}, x={d.x:.3f}m")
+                self.node._log_event("SS_LIDAR_ABORT",
+                    f"uid={self.node._trial_uid} reason={d.reason} "
+                    f"x={d.x:.4f} traveled={d.traveled:.4f}")
+                self._abort_forward_with_penalty(d.reason, d_lat=(
+                    self.node._lidar_snapshot().d_lat
+                    if self.node._lidar_snapshot() is not None else NAN))
+                return
+            elapsed = self._forward_elapsed_sec()
+            max_forward = float(self.node._p("ss_max_forward_sec"))
+            if elapsed > max_forward:
+                self.node.get_logger().error(
+                    f"LiDAR 전진 타임아웃 ({elapsed:.1f}s > {max_forward}s)")
+                self._abort_forward_with_penalty("lidar_timeout", d_lat=NAN)
             return
 
         # 마커 연속 미검출 체크 (age 기준)
@@ -1116,14 +1657,81 @@ class StationarySession:
                 return
 
         # 안전 타임아웃
-        elapsed = time.time() - self._trial_start_time
+        elapsed = self._forward_elapsed_sec()
         max_forward = float(self.node._p("ss_max_forward_sec"))
         if elapsed > max_forward:
             self.node.get_logger().warn(
                 f"전진 타임아웃 ({elapsed:.1f}s > {max_forward}s) — 종료")
             self._forward_finish(NAN)
 
-    def _abort_forward_with_penalty(self, reason: str, d_lat: float) -> None:
+    def _finish_lidar_trial(self, final) -> None:
+        """Close a LiDAR-authority trial after the endpoint has settled.
+
+        The zero Twist was already sent when braking started.  Keeping that
+        command separate from this final measurement prevents a second stop
+        command from hiding how far the robot coasted after the first one.
+        """
+        if self._forward_poll_timer is not None:
+            self.node.destroy_timer(self._forward_poll_timer)
+            self._forward_poll_timer = None
+        try:
+            self.node.marker_tracker.stop_collecting()
+            self.node.marker_tracker.flush_frame_log(
+                self.node._marker_frames_csv, append=True)
+        except Exception as e:
+            self.node.get_logger().debug(f"lidar finish marker flush 실패: {e}")
+        command = self._lidar_stop_command
+        command_x = command.x if command is not None else NAN
+        traveled = (self._forward_start_fwd - final.x
+                    if self._forward_start_fwd is not None else NAN)
+        metrics = self._fwd_metrics or {}
+        dlat_mean = metrics.get(
+            "mean_abs", abs(final.d_lat) if math.isfinite(final.d_lat) else NAN)
+        dlat_rms = metrics.get("rms", dlat_mean)
+        stats_written = False
+        try:
+            self.node._write_stats(
+                reason="lidar_stop_success", ep_reward=NAN,
+                d_mean=dlat_mean, d_max=dlat_rms,
+                trial_uid=self.node._trial_uid, condition=self._condition,
+                block_idx=self._block_idx, warmup=self._is_warmup,
+                roll_deg=float(self._prev_raw_obs[0]),
+                pitch_deg=float(self._prev_raw_obs[1]),
+                ref_refreshed=self._ref_refreshed,
+                ref_n_frames=self._ref_n_frames,
+                **self._stats_metric_kwargs(),
+                lidar_start_x=self._forward_start_fwd,
+                lidar_start_dlat=self._lidar_initial_dlat,
+                lidar_start_yaw_deg=self._lidar_initial_yaw_deg,
+                lidar_forward_start_t=self._forward_motion_start_wall_time,
+                lidar_final_t=self._lidar_final_time,
+                lidar_stop_command_x=command_x,
+                lidar_final_x=final.x,
+                lidar_final_dlat=final.d_lat,
+                lidar_heading_error_deg=final.heading_error_deg)
+            stats_written = True
+        except Exception as e:
+            self.node.get_logger().error(f"LiDAR stats write 실패: {e}")
+        if (stats_written and self._condition and not self._is_warmup
+                and self._schedule()):
+            self._sched_pos += 1
+            self.save_session_state()
+        self.node._log_event(
+            "SS_LIDAR_TRIAL_DONE",
+            f"uid={self.node._trial_uid} x_command={command_x:.4f} "
+            f"x_final={final.x:.4f} d_lat={final.d_lat:.4f} "
+            f"heading_error_deg={final.heading_error_deg:.4f} "
+            f"traveled={traveled:.4f}")
+        self._to_wait_return()
+        self.node.get_logger().info(
+            f"\n  === LiDAR trial #{self._trial_idx} 완료: "
+            f"x={final.x:.3f}m, d_lat={final.d_lat:+.3f}m, "
+            f"heading 오차={final.heading_error_deg:+.2f}deg. "
+            "로봇을 출발선으로 복귀한 뒤 [f]/Enter ===\n")
+
+    def _abort_forward_with_penalty(self, reason: str, d_lat: float, *,
+                                    twist_already_stopped: bool = False,
+                                    lidar_final=None) -> None:
         """전진 중단 (marker_lost / d_lateral_limit 등). penalty reward 로 buffer push.
 
         fall 과 달리 사람 개입 없이 WAIT_RETURN 으로 복귀한다 (정상 failure 로 간주).
@@ -1131,7 +1739,8 @@ class StationarySession:
         if self._forward_poll_timer is not None:
             self.node.destroy_timer(self._forward_poll_timer)
             self._forward_poll_timer = None
-        self.node._stop_twist()
+        if not twist_already_stopped:
+            self.node._stop_twist()
 
         # 수집 중이던 marker 프레임 폐기
         try:
@@ -1197,7 +1806,8 @@ class StationarySession:
                 f"로봇 복귀 후 [f]/Enter/서비스 호출 ===\n")
             return
 
-        if self._prev_obs is not None and self._prev_action is not None:
+        if (self._prev_obs is not None and self._prev_action is not None and
+                not self.node._p("ss_buffer_success_only")):
             next_state = np.zeros_like(self._prev_obs)
             if not self.node._p("eval_mode"):
                 self.node.buffer.push(
@@ -1207,19 +1817,20 @@ class StationarySession:
                 self.node._total_episodes += 1
 
             try:
-                self.node._step_logger.push(
-                    ep_id=self._trial_idx, step_idx=1,
-                    prev_obs=self._prev_raw_obs,
-                    action=self._prev_action,
-                    reward=reward,
-                    next_obs=np.zeros(OBS_DIM, dtype=np.float32),
-                    d_lateral=d_lat_for_reward,
-                    terminal=True, truncated=False, success=False,
-                    offset_x=self.node._offset_x,
-                    offset_y=self.node._offset_y,
-                    payload_mass=self.node._payload_mass,
-                )
-                self.node._step_logger.flush_episode(end_reason=reason)
+                if not self.node._p("eval_mode"):
+                    self.node._step_logger.push(
+                        ep_id=self._trial_idx, step_idx=1,
+                        prev_obs=self._prev_raw_obs,
+                        action=self._prev_action,
+                        reward=reward,
+                        next_obs=np.zeros(OBS_DIM, dtype=np.float32),
+                        d_lateral=d_lat_for_reward,
+                        terminal=True, truncated=False, success=False,
+                        offset_x=self.node._offset_x,
+                        offset_y=self.node._offset_y,
+                        payload_mass=self.node._payload_mass,
+                    )
+                    self.node._step_logger.flush_episode(end_reason=reason)
             except Exception as e:
                 self.node.get_logger().warn(f"step_logger 실패: {e}")
 
@@ -1237,6 +1848,16 @@ class StationarySession:
             # 만으로 계산할 수 있어야 한다.
             roll = float(self._prev_raw_obs[0]) if self._prev_raw_obs is not None else NAN
             pitch = float(self._prev_raw_obs[1]) if self._prev_raw_obs is not None else NAN
+            final_kwargs = {}
+            if lidar_final is not None:
+                command = self._lidar_stop_command
+                final_kwargs = {
+                    "lidar_stop_command_x": (
+                        command.x if command is not None else NAN),
+                    "lidar_final_x": lidar_final.x,
+                    "lidar_final_dlat": lidar_final.d_lat,
+                    "lidar_heading_error_deg": lidar_final.heading_error_deg,
+                }
             self.node._write_stats(
                 reason=reason, ep_reward=reward,
                 d_mean=d_lat_for_reward, d_max=d_lat_for_reward,
@@ -1245,7 +1866,7 @@ class StationarySession:
                 roll_deg=roll, pitch_deg=pitch,
                 ref_refreshed=self._ref_refreshed,
                 ref_n_frames=self._ref_n_frames,
-                **self._stats_metric_kwargs())
+                **self._stats_metric_kwargs(), **final_kwargs)
         except Exception as e:
             self.node.get_logger().error(f"stats write (abort) 실패: {e}")
 
@@ -1330,22 +1951,23 @@ class StationarySession:
 
         # Step-level raw log
         try:
-            self.node._step_logger.push(
-                ep_id=self.node._trial_uid,
-                step_idx=1,
-                prev_obs=self._prev_raw_obs,
-                action=a,
-                reward=reward,
-                next_obs=np.zeros(OBS_DIM, dtype=np.float32),
-                d_lateral=d_lat_rms,
-                terminal=True,
-                truncated=False,
-                success=False,
-                offset_x=self.node._offset_x,
-                offset_y=self.node._offset_y,
-                payload_mass=self.node._payload_mass,
-            )
-            self.node._step_logger.flush_episode(end_reason="stationary_trial")
+            if not self.node._p("eval_mode"):
+                self.node._step_logger.push(
+                    ep_id=self.node._trial_uid,
+                    step_idx=1,
+                    prev_obs=self._prev_raw_obs,
+                    action=a,
+                    reward=reward,
+                    next_obs=np.zeros(OBS_DIM, dtype=np.float32),
+                    d_lateral=d_lat_rms,
+                    terminal=True,
+                    truncated=False,
+                    success=False,
+                    offset_x=self.node._offset_x,
+                    offset_y=self.node._offset_y,
+                    payload_mass=self.node._payload_mass,
+                )
+                self.node._step_logger.flush_episode(end_reason="stationary_trial")
         except Exception as e:
             self.node.get_logger().warn(f"step_logger 실패: {e}")
 
