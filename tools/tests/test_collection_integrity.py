@@ -12,7 +12,8 @@ Codex 권고 `20260825_150400` (b) + 재검토 `20260825_153327` 개정 4건 반
   2. T11 원장: 시행별 직렬화, JSONL durability, retained 의 강한 조건, 닫힌 사유
   3. T12 ActionSchedule: resume 등가성(폐기가 draw 를 소비해도), sha256 검증, 경계
   4. T12 bit-generator 상태 저장/복원
-  5. 2026-08-25 반려 회귀 — seed 강제변환·원장 resume·표 길이 계약 아님
+  5. 2026-08-25 반려 회귀 — seed 강제변환·원장 resume·표 길이 계약 아님·
+     크래시 꼬리 수리(resume→append→resume 등가성)
 """
 from __future__ import annotations
 
@@ -209,6 +210,40 @@ def main() -> int:
             f.write('{"broken"\n{"also": 1}\n')
         check(raises(CensorLedger.resume_from, bad_path), "중간 줄 손상은 예외")
         check(raises(CensorLedger, None, True), "jsonl_path 없이 resume 은 거부")
+
+    # 결함 4(2026-08-25 16:34) — resume → append → resume 등가성.
+    # 이전 판은 잘린 줄을 남겨둔 채 append 해서 그 줄에 다음 JSON 이 붙었고, 이후 resume 이
+    # 합쳐진 줄을 버려 **기록된 시행이 영구히 사라졌다**.
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, "crash.jsonl")
+        L = CensorLedger(jsonl_path=path)
+        L.record(0, 1, "C", a, OUTCOME_RETAINED, commanded=a, apply_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write('{"draw_index": 1, "trial')          # 프로세스 사망 모사
+        R = CensorLedger.resume_from(path)
+        check(R.n_attempted == 1 and R.truncated_tail, "잘린 꼬리를 인식한다")
+        check(len(R.repaired_fragments) == 1 and os.path.exists(R.repaired_fragments[0]),
+              "깨진 조각을 별 파일로 **보존**한다 (조용히 버리지 않는다)")
+        check(open(R.repaired_fragments[0], encoding="utf-8").read().startswith('{"draw_index": 1'),
+              "조각 내용이 그대로 남는다")
+        R.record(2, 3, "C", a, "user_discard")            # 이어서 기록
+        R2 = CensorLedger.resume_from(path)
+        check(R2.n_attempted == 2, "resume→append→resume 후 행 수가 맞다", f"{R2.n_attempted}")
+        check(2 in [x.draw_index for x in R2.attempts],
+              "append 한 시행이 **살아남는다** (이전 판은 영구 유실됐다)")
+        check(len(open(path, encoding="utf-8").readlines()) == 2, "파일에 완결된 2줄만 남는다")
+        # 개행 없이 끝난 온전한 줄은 잘라내지 않고 개행만 보충한다
+        path2 = os.path.join(td, "nonl.jsonl")
+        L2 = CensorLedger(jsonl_path=path2)
+        L2.record(0, 1, "C", a, "user_discard")
+        with open(path2, "rb+") as f:                     # 마지막 개행 제거
+            data = f.read().rstrip(b"\n")
+            f.seek(0); f.truncate(); f.write(data)
+        R3 = CensorLedger.resume_from(path2)
+        check(R3.n_attempted == 1 and not R3.repaired_fragments,
+              "개행만 없는 온전한 줄은 보존한다 (잘라내지 않는다)")
+        R3.record(1, 2, "C", a, "user_discard")
+        check(CensorLedger.resume_from(path2).n_attempted == 2, "그 뒤 append 도 정상")
 
     # 결함 3 — n_draws 는 사전등록 계약이 아니다 (최대 시도 횟수 결정과 얽힌다)
     prov = ActionSchedule(1, 0.04, 0.06, 2.0, 140).provenance()

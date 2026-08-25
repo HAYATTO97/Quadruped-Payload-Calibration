@@ -1,4 +1,8 @@
-# T10~T12 FSM 배선 제안 — **적용하지 않았다** (2026-08-25)
+# T10~T12 FSM 배선 제안 (2026-08-25, 갱신 16:5x)
+
+> **상태**: Group C 커밋(`10e6ca6`)으로 HEAD-only import 계약이 닫혀
+> **hunk 충돌은 해소됐다**(worktree modified 0). 남은 전제는 `ss_action_seed` 값(사용자 승인)과
+> 최대 시도 횟수 결정이다. 아래 코드는 strict seed·표 길이 미결을 반영해 갱신했다.
 
 Codex `20260825_153327` 요구 4: "minimal, separately reviewable FSM wiring patch. …
 if safe hunk separation cannot be proved, leave the wiring patch unapplied and state the
@@ -20,8 +24,8 @@ Codex 재검증을 받는다.
 
 | 파라미터 | 기본값 제안 | 이유 |
 |---|---|---|
-| `ss_action_seed` | **필수, 기본값 없음** | 현재 `mdp.random_action()` 은 전역 `np.random` 을 쓰고 config 에 `seed` 항목이 0건 — 지금 상태로는 R120 표집이 **재현 불가능**하다. 기본값을 주면 "seed 없음" 이 조용히 지나간다 |
-| `ss_action_schedule_len` | `140` | 120 valid + 폐기 여유. 표를 넘기면 fail (사전등록 갱신 없이 늘리지 못하게) |
+| `ss_action_seed` | **필수, 기본값 없음** | 현재 `mdp.random_action()` 은 전역 `np.random` 을 쓰고 config 에 `seed` 항목이 0건 — 지금 상태로는 R120 표집이 **재현 불가능**하다. 기본값을 주면 "seed 없음" 이 조용히 지나간다. 값은 **사용자 승인 정수**이며 launcher 가 pin·기록한다 |
+| `ss_action_schedule_len` | **미결 — 기본값 제안 없음** | 표 길이는 곧 "최대 시도 횟수" 정지 규칙을 함의한다(예: 140 이면 검열 20회까지만 허용). **별도 사용자 결정 + 사전등록 버전 변경** 사항이다(Codex `20260825_160114` 결함 3). 배선은 값을 받기만 하고 계약으로 못 박지 않는다 |
 | `ss_censor_ledger_path` | `<results>/censor_ledger.jsonl` | 시행별 durable 기록 |
 
 ## 배선 ① 행동 표집 — `ActionSchedule` (T12)
@@ -35,7 +39,9 @@ from payload_rl.collection_integrity import ActionSchedule, CensorLedger, check_
 
 # start_session:
 self._schedule = ActionSchedule(
-    seed=int(self.node._p("ss_action_seed")),
+    # ⚠ `int(...)` 로 감싸지 않는다 — 그러면 True/1.5/'7' 이 통과한다
+    #   (Codex `20260825_160114` 결함 1, `validate_seed()` 로 fail-closed).
+    seed=self.node._p("ss_action_seed"),
     x_half=float(self.node._p("ss_delta_x_range")),
     y_half=float(self.node._p("ss_delta_y_range")),
     mass_half=float(self.node._p("ss_delta_mass_range")),

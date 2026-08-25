@@ -25,7 +25,9 @@ def main():
     os.makedirs(args.out_dir, exist_ok=True)
     train_path = os.path.join(args.out_dir, "training_levels.csv")
     with open(train_path, "w", newline="", encoding="utf-8") as stream:
-        writer = csv.writer(stream)
+        # lineterminator 를 명시하지 않으면 csv 가 CRLF 를 쓴다 (RFC 4180 기본값).
+        # 리눅스 저장소에서는 `git diff --check` 가 꼬리 공백으로 잡는다 (2026-08-25 실측 343줄).
+        writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(["level", "melon_ids", "added_g", "true_mass_kg", "valid_trials"])
         for level in training_levels(registry):
             writer.writerow([level.level, "+".join(level.melon_ids) or "empty",
@@ -33,7 +35,9 @@ def main():
                              f"{level.logged_true_mass_kg:.4f}", level.trials])
     validation_path = os.path.join(args.out_dir, "validation_schedule.csv")
     with open(validation_path, "w", newline="", encoding="utf-8") as stream:
-        writer = csv.writer(stream)
+        # lineterminator 를 명시하지 않으면 csv 가 CRLF 를 쓴다 (RFC 4180 기본값).
+        # 리눅스 저장소에서는 `git diff --check` 가 꼬리 공백으로 잡는다 (2026-08-25 실측 343줄).
+        writer = csv.writer(stream, lineterminator="\n")
         writer.writerow(["sequence", "pass", "load_id", "block", "position",
                          "condition", "melon_ids", "added_g", "true_mass_kg"])
         for trial in validation_schedule(registry, args.seed):

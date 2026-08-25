@@ -133,6 +133,7 @@ class CensorLedger:
         self.jsonl_path = jsonl_path
         self.resumed_rows = 0
         self.truncated_tail = False
+        self.repaired_fragments: List[str] = []
         if resume:
             if not jsonl_path:
                 raise ValueError("resume 하려면 jsonl_path 가 필요하다")
@@ -148,7 +149,10 @@ class CensorLedger:
         return cls(jsonl_path=jsonl_path, resume=True)
 
     def _rehydrate(self) -> None:
-        rows, self.truncated_tail = self._read_tolerant(self.jsonl_path)  # type: ignore[arg-type]
+        # 읽기 전에 손상 꼬리를 잘라 파일 자체를 정상화한다 — 그래야 이후 append 가 안전하다.
+        self._repair_tail(self.jsonl_path)                        # type: ignore[arg-type]
+        rows, tail_bad = self._read_tolerant(self.jsonl_path)     # type: ignore[arg-type]
+        self.truncated_tail = self.truncated_tail or tail_bad
         for d in rows:
             mism = tuple(AxisMismatch(m["axis"], m["requested"], m["commanded"])
                          for m in d.get("mismatch", []))
@@ -237,13 +241,60 @@ class CensorLedger:
         return a
 
     def _append(self, a: Attempt) -> None:
-        d = os.path.dirname(os.path.abspath(self.jsonl_path))  # type: ignore[arg-type]
+        path = self.jsonl_path                                  # type: ignore[assignment]
+        d = os.path.dirname(os.path.abspath(path))
         if d:
             os.makedirs(d, exist_ok=True)
-        with open(self.jsonl_path, "a", encoding="utf-8") as f:  # type: ignore[arg-type]
+        # 손상된 꼬리를 **물리적으로 잘라낸 뒤** 이어 쓴다 (Codex `20260825_163429`).
+        # 이전 판은 잘린 줄을 남겨둔 채 append 해서 그 줄에 다음 JSON 이 이어 붙었고,
+        # 그 뒤 resume 이 합쳐진 줄을 버려 **기록된 시행이 영구히 사라졌다**(실측 재현).
+        self._repair_tail(path)
+        with open(path, "a", encoding="utf-8") as f:
             f.write(json.dumps(a.to_dict(), ensure_ascii=False, sort_keys=True) + "\n")
             f.flush()
             os.fsync(f.fileno())
+
+    def _repair_tail(self, path: str) -> bool:
+        """마지막 줄이 깨졌으면 잘라내고 조각을 별 파일로 보존한다. 조용히 버리지 않는다.
+
+        Returns: 수리했으면 True.
+        """
+        if not os.path.exists(path):
+            return False
+        with open(path, "rb") as f:
+            raw = f.read()
+        if not raw:
+            return False
+        # 개행으로 끝나면 완결된 줄만 있는 것이다 (append 안전).
+        if raw.endswith(b"\n"):
+            return False
+        head, sep, tail = raw.rpartition(b"\n")
+        try:
+            json.loads(tail.decode("utf-8"))
+            complete = True
+        except Exception:
+            complete = False
+        if complete:
+            # 마지막 줄은 온전하지만 개행이 없다 → 개행만 보충한다.
+            with open(path, "ab") as f:
+                f.write(b"\n")
+                f.flush()
+                os.fsync(f.fileno())
+            return False
+        # 깨진 조각을 보존한 뒤 파일을 완결된 줄까지로 자른다.
+        idx = 0
+        while os.path.exists(f"{path}.corrupt.{idx}"):
+            idx += 1
+        frag = f"{path}.corrupt.{idx}"
+        with open(frag, "wb") as f:
+            f.write(tail)
+        with open(path, "wb") as f:
+            f.write(head + sep if sep else b"")
+            f.flush()
+            os.fsync(f.fileno())
+        self.repaired_fragments.append(frag)
+        self.truncated_tail = True
+        return True
 
     # ── 집계 ──
     @property
@@ -288,6 +339,7 @@ class CensorLedger:
             "missing_draw_indices": self.missing_draw_indices(),
             "resumed_rows": self.resumed_rows,
             "truncated_tail_recovered": self.truncated_tail,
+            "repaired_fragments": list(self.repaired_fragments),
         }
         if include_attempts:
             out["attempts"] = self.records()
