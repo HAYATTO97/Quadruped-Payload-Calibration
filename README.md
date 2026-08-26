@@ -7,6 +7,12 @@
 > 실험 환경, 시스템 아키텍처, 무게중심 보정 배경(`PC_PEXTB_X/Y`)은
 > [`docs/experiment_background.md`](docs/experiment_background.md)에 정리해 두었습니다.
 
+> **현재 실험 단계 (2026-08-26):** 아래 초기 3-way 결과 이후 발견된 수집 편향, 세션 내
+> 표류, 온라인 SAC의 고정 페이로드 한계와 모델 선택 누출을 반영해 R120 재수집 프로토콜을
+> 사전등록했습니다. 아직 R120 실물 수집·학습·최종 검증 결과는 없습니다. 전체 과정과 재수집
+> 근거는 [`docs/experiment_evolution_and_r120_rationale.md`](docs/experiment_evolution_and_r120_rationale.md)에
+> 정리했습니다.
+
 ## 핵심 결과
 
 정지보정 정책을 실기에서 3-way로 비교 검증했습니다 (각 세션 10 trial 실행 · success 8건 집계, 평균 |횡편차| @2.5m):
@@ -66,6 +72,11 @@ payload_rl_project/
 
 파이프라인(Random Explore → Online SAC → Offline Fine-tune → Deploy)과 노드 간 데이터
 흐름은 [`payload_rl/GUIDE.md`](payload_rl/GUIDE.md)에 자세히 적어 두었습니다.
+
+현재 고정 페이로드 연구는 수집과 학습을 분리한
+`R120 uniform-random collection → same-buffer offline B/C selection → independent RCB` 구조를
+사용합니다. 이 구조는 [R120 재수집 근거와 방법](docs/experiment_evolution_and_r120_rationale.md)을
+참고하세요.
 
 ## 빌드 & 실행
 
