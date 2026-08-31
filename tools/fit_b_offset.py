@@ -22,7 +22,8 @@ B 는 동결된 고정값 하나다. 자료를 보기 전에 정한 응답모형
   - 사전등록 문서는 **고정 경로 + 기대 hash** 가 모두 맞아야 한다.
 
 사용:
-  python tools/fit_b_offset.py --stats <training_stats_*.csv> \
+  python tools/fit_b_offset.py --stats <training_stats_part1.csv> \
+      [--stats <training_stats_part2.csv> ...] \
       --ledger <censor_ledger.jsonl> --buffer <buffer.npz> [--verdict <session_verdict.json>] \
       [--c-value -0.0212] [--out b_offset.json]
 """
@@ -89,15 +90,17 @@ def sha256_file(path: str) -> str:
     return h.hexdigest()
 
 
-def load_stats(path: str) -> tuple:
-    """stats CSV 전체를 읽는다. **필터는 열 유효성만** 본다 (자료를 보고 정하지 않는다)."""
-    with open(os.path.expanduser(path), newline="") as f:
-        rdr = csv.DictReader(f)
-        missing = [c for c in REQUIRED_COLS if c not in (rdr.fieldnames or [])]
-        if missing:
-            sys.exit(f"ERROR: stats CSV 에 필요한 열이 없다: {missing}\n"
-                     f"       (있는 열: {rdr.fieldnames})")
-        rows = list(rdr)
+def load_stats(paths: list[str]) -> tuple:
+    """One or more chronological stats CSV segments; never rewrites source data."""
+    rows = []
+    for path in paths:
+        with open(os.path.expanduser(path), newline="") as f:
+            rdr = csv.DictReader(f)
+            missing = [c for c in REQUIRED_COLS if c not in (rdr.fieldnames or [])]
+            if missing:
+                sys.exit(f"ERROR: stats CSV 에 필요한 열이 없다: {missing}\n"
+                         f"       파일: {path}\n       (있는 열: {rdr.fieldnames})")
+            rows.extend(rdr)
     by_uid, dup = {}, []
     for r in rows:
         try:
@@ -111,7 +114,7 @@ def load_stats(path: str) -> tuple:
 
 
 def join_or_die(ledger: CensorLedger, by_uid: dict, dup_uids: list,
-                buf_actions: np.ndarray) -> list:
+                buf_actions: np.ndarray, response_indices: set[int]) -> list:
     """원장 retained 120행을 권위로 stats·buffer 를 1:1 결속한다. 실패면 종료.
 
     반환: valid index(0..119) 순서의 `{draw_index, trial_uid, action, stats_row}` 목록.
@@ -186,29 +189,27 @@ def join_or_die(ledger: CensorLedger, by_uid: dict, dup_uids: list,
         row = by_uid.get(a.trial_uid)
         if row is None:
             sys.exit(f"ERROR: stats 에 trial_uid={a.trial_uid} (draw {a.draw_index}) 행이 없다")
-        # retained 인데 stats 가 **명시적 폐기 표시**를 달고 있으면 모순이다. `fall_*`·
-        # `marker_lost_*` 는 penalty 로 buffer 에 들어갈 수 있으므로 폐기로 보지 않는다 —
-        # 접두 추론의 오분류를 피하려고 "조작자 폐기" 계열만 본다.
-        rsn_ret = str(row.get("reason", "")).strip().lower()
-        if rsn_ret.startswith(("user_discard", "discard")):
-            sys.exit(f"ERROR: 원장은 retained 인데 stats reason 이 명시적 폐기다: "
-                     f"uid={a.trial_uid} reason={rsn_ret!r} — 두 기록이 모순이다")
-        # retained 행은 signed bias 가 반드시 있어야 한다. 없으면 **조용히 검열로 바꾸지 않고**
-        # 명시적으로 실패한다 (Codex `20260825_213100` 요구 4) — retained fall/penalty 가
-        # bias 를 못 남긴 경우가 이에 해당한다.
-        try:
-            bias = float(row["d_lat_bias"])
-        except (TypeError, ValueError):
-            bias = float("nan")
-        if not np.isfinite(bias):
-            sys.exit(f"ERROR: retained uid={a.trial_uid}(draw {a.draw_index}) 에 signed bias 가 "
-                     f"없다 (reason={str(row.get('reason', '')).strip()!r}). 응답모형을 적합할 수 "
-                     "없다 — B 사용 불가이며 세션 계약(보존 판정)을 먼저 확인할 것")
+        # B 의 response 경계는 P 뿐이다. S/H reason·bias 를 읽거나 오류에 싣지 않는다.
+        # UID·행동 1:1 결속은 아래에서 120행 전부 계속 검사한다 (D10).
+        bias = None
+        if i in response_indices:
+            # retained 인데 stats 가 **명시적 폐기 표시**를 달고 있으면 모순이다.
+            rsn_ret = str(row.get("reason", "")).strip().lower()
+            if rsn_ret.startswith(("user_discard", "discard")):
+                sys.exit(f"ERROR: P 원장은 retained 인데 stats reason 이 명시적 폐기다: "
+                         f"uid={a.trial_uid} reason={rsn_ret!r} — 두 기록이 모순이다")
+            try:
+                bias = float(row["d_lat_bias"])
+            except (TypeError, ValueError):
+                bias = float("nan")
+            if not np.isfinite(bias):
+                sys.exit(f"ERROR: P retained uid={a.trial_uid}(draw {a.draw_index}) 에 signed bias 가 "
+                         f"없다 (reason={str(row.get('reason', '')).strip()!r}). 응답모형을 적합할 "
+                         "수 없다 — B 사용 불가이며 P 보존 판정을 먼저 확인할 것")
         try:
             vals = {c: float(row[c]) for c in ("offset_y", "offset_x", "mass")}
         except (TypeError, ValueError):
             sys.exit(f"ERROR: uid={a.trial_uid} stats offset/mass 가 비었다/파싱 불가")
-        vals["d_lat_bias"] = bias
         if not all(np.isfinite(list(vals.values()))):
             sys.exit(f"ERROR: uid={a.trial_uid} stats 에 비유한 값이 있다")
         req = np.asarray(a.requested, dtype=float)
@@ -231,16 +232,19 @@ def join_or_die(ledger: CensorLedger, by_uid: dict, dup_uids: list,
                          f"{ref.round(5).tolist()} (허용 {tol.tolist()})")
         # 회귀의 x/y/mass 설명변수는 **rounded stats 가 아니라 권위 행동**을 쓴다
         # (Codex 요구 3) — stats 는 `d_lat_bias` 와 진단값의 출처로만 남긴다.
-        joined.append({"valid_index": i, "draw_index": a.draw_index,
-                       "trial_uid": a.trial_uid, "action": req.tolist(),
-                       "commanded": cmd.tolist(), "stats": vals,
-                       "signed_bias": bias})
+        item = {"valid_index": i, "draw_index": a.draw_index,
+                "trial_uid": a.trial_uid, "action": req.tolist(),
+                "commanded": cmd.tolist()}
+        if i in response_indices:
+            item.update(stats=vals, signed_bias=bias)
+        joined.append(item)
     return joined
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--stats", required=True, help="trial 별 stats CSV")
+    ap.add_argument("--stats", required=True, action="append",
+                    help="trial 별 stats CSV; resume로 분할됐으면 시간순으로 반복 지정")
     ap.add_argument("--ledger", required=True, help="censor_ledger.jsonl (권위)")
     ap.add_argument("--buffer", required=True, help="수집 buffer npz (행동 대조)")
     ap.add_argument("--verdict", default="", help="session_verdict.json (있으면 계약 검사)")
@@ -265,8 +269,9 @@ def main() -> int:
         sys.exit(f"ERROR: buffer R120 계약 위반 — {berr}")
     ledger = CensorLedger.resume_from(os.path.expanduser(args.ledger))
     rows, by_uid, dup = load_stats(args.stats)
+    sp = time_ordered_split(R120_N)
     joined = join_or_die(ledger, by_uid, dup,
-                         np.asarray(buf["actions"], dtype=float)[:, :3])
+                         np.asarray(buf["actions"], dtype=float)[:, :3], set(sp.P))
     led_stats = ledger.to_dict(include_attempts=False)
     print(f"[join] 원장 retained {R120_N}행 ↔ stats ↔ buffer 1:1 확인 "
           f"(시도 {led_stats['n_attempted']} / 검열 {led_stats['n_censored']})")
@@ -289,7 +294,6 @@ def main() -> int:
                      f"!= {R120_N}")
 
     # ── P(0–71) 만 적합 ──────────────────────────────────────────────────
-    sp = time_ordered_split(R120_N)
     P = [joined[i] for i in sp.P]
     # 설명변수 = 원장 commanded(= buffer action, 3자 대조 통과분). `%.1f` 로 반올림된 stats
     # mass 를 쓰지 않으므로 0.06 kg 모호성이 회귀에 들어오지 않는다.
@@ -306,8 +310,9 @@ def main() -> int:
     out = {
         "prereg": {"path": PREREG, "sha256": prereg_sha,
                    "expected_sha256": PREREG_SHA256 or None},
-        "stats": {"path": os.path.realpath(os.path.expanduser(args.stats)),
-                  "sha256": sha256_file(args.stats)},
+        "stats": {"paths": [os.path.realpath(os.path.expanduser(p)) for p in args.stats],
+                  "sha256": [sha256_file(p) for p in args.stats],
+                  "n_files": len(args.stats), "n_rows": len(rows)},
         "ledger": {"path": os.path.realpath(os.path.expanduser(args.ledger)),
                    "sha256": sha256_file(args.ledger), "summary": led_stats},
         "buffer": {"path": os.path.realpath(os.path.expanduser(args.buffer)),
@@ -353,7 +358,7 @@ def main() -> int:
                   f"거리 {dup2['distance_m']:.4f} m → 팔 {dup2['arms']}  ({dup2['note']})")
 
     dest = args.out or os.path.join(os.path.dirname(os.path.abspath(
-        os.path.expanduser(args.stats))), "b_offset.json")
+        os.path.expanduser(args.stats[0]))), "b_offset.json")
     with open(dest, "w") as f:
         json.dump(out, f, indent=2, ensure_ascii=False, sort_keys=True)
     print(f"[산출] {dest}")

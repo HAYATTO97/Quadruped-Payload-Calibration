@@ -1,0 +1,44 @@
+{
+  "schema": "payload_rl/p_bias_recovery_inputs/1",
+  "session_id": "sitea_4.0m_r120_20260828_v4",
+  "note": "복구 도구의 정본 입력 목록. 상대경로는 session root 기준이고 hash 는 절대 경로와 무관하게 검증된다. 이 파일의 sha256 을 도구 또는 결정 기록에 고정한 뒤에만 정본 산출물을 만들 수 있다.",
+  "ledger": {
+    "relpath": "censor_ledger.jsonl",
+    "sha256": "467abee2eca270bf48e1559d4e6efba9df814a5955df1f035b30c391c1afdc36",
+    "bytes": 70239
+  },
+  "buffer": {
+    "relpath": "buffer/replay_buffer.npz",
+    "sha256": "8869eca67e431ca3076ab0e1333c76e613fb9a6a8e97d920f13b0cd34a8ead88",
+    "bytes": 16829
+  },
+  "meta": {
+    "relpath": "checkpoints/meta.json",
+    "sha256": "9a3ed7464beaf216dd4c5cc843e7c945c5817168187785cced9cfd243507d044",
+    "bytes": 948
+  },
+  "stats": [
+    {
+      "relpath": "20260828/stats/training_stats_20260828_135456.csv",
+      "sha256": "aa8814c36848103823cd9babebdee7d34e3621c27912d25ffb67a7e71e0c08f0",
+      "bytes": 9650
+    },
+    {
+      "relpath": "20260828/stats/training_stats_20260828_144435.csv",
+      "sha256": "1ac9957d88b1bd7d296a28528fa2c739335b9743b2faa4164a0cdf1f5cb216c4",
+      "bytes": 19570
+    }
+  ],
+  "frames": [
+    {
+      "relpath": "20260828/log/marker_frames_20260828_135456.csv",
+      "sha256": "b4aadbd17b17f91d0ecb6a6bf00f51a347a29569ce11d9f1e7de0fcb7847631f",
+      "bytes": 958129
+    },
+    {
+      "relpath": "20260828/log/marker_frames_20260828_144435.csv",
+      "sha256": "5bcbf27cebf97e918f87266da792c253ee3afdd12730d19d7439144cd7dfa837",
+      "bytes": 1953272
+    }
+  ]
+}

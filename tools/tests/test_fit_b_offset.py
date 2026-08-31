@@ -365,6 +365,34 @@ def main() -> int:
         check(d["join"]["draw_index_range"][1] > 119, "draw 는 검열만큼 더 진행됐다",
               str(d["join"]["draw_index_range"]))
 
+    print("\n5b) resume로 분할된 stats 원본을 반복 지정")
+    with tempfile.TemporaryDirectory() as td:
+        s = build_session(td)
+        rows = list(csv.DictReader(open(s["stats"])))
+        parts = []
+        for part_no, part_rows in enumerate((rows[:39], rows[39:]), 1):
+            path = os.path.join(td, f"stats_part{part_no}.csv")
+            with open(path, "w", newline="") as f:
+                w = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
+                w.writeheader()
+                w.writerows(part_rows)
+            parts.append(path)
+        out = os.path.join(td, "b_split.json")
+        cmd = [PY_BIN, TOOL, "--stats", parts[0], "--stats", parts[1],
+               "--ledger", s["ledger"], "--buffer", s["buffer"], "--out", out]
+        r = subprocess.run(cmd, capture_output=True, text=True)
+        d = json.load(open(out)) if r.returncode == 0 else {}
+        check(r.returncode == 0 and d.get("stats", {}).get("n_files") == 2
+              and d.get("stats", {}).get("n_rows") == 120,
+              "분할 stats 2개를 원본 경로·hash와 함께 결속", (r.stdout + r.stderr)[-80:])
+
+        with open(parts[1], "a", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
+            w.writerow(rows[0])
+        r_dup = subprocess.run(cmd, capture_output=True, text=True)
+        check(r_dup.returncode != 0 and "중복" in (r_dup.stdout + r_dup.stderr),
+              "분할 경계 UID 중복 거부")
+
     print("\n6) verdict incomplete 는 거부")
     with tempfile.TemporaryDirectory() as td:
         s = build_session(td)
@@ -381,6 +409,24 @@ def main() -> int:
         d = json.load(open(out))
         check(r2.returncode == 0 and d["verdict"]["action_schedule_sha256"] == "abc",
               "정상 verdict 는 통과하고 표 hash 를 기록한다")
+
+    print("\n6b) D10 — S/H response 결측·reason은 B 오류 채널이 아니다")
+    with tempfile.TemporaryDirectory() as td:
+        s = build_session(td)
+        rows = list(csv.DictReader(open(s["stats"])))
+        rows[80]["d_lat_bias"] = ""
+        rows[80]["reason"] = "S_H_SENTINEL_DLAT_LIMIT"
+        stats = os.path.join(td, "stats_sh_sentinel.csv")
+        with open(stats, "w", newline="") as f:
+            w = csv.DictWriter(f, fieldnames=COLS, extrasaction="ignore")
+            w.writeheader()
+            w.writerows(rows)
+        out = os.path.join(td, "b_sh_safe.json")
+        r = run(s, "--out", out, stats=stats)
+        msg = r.stdout + r.stderr
+        check(r.returncode == 0 and os.path.exists(out),
+              "S/H bias 결측이 P-only B를 막지 않는다", msg[-80:])
+        check("S_H_SENTINEL" not in msg, "S/H reason이 오류·stdout에 노출되지 않는다")
 
     print("\n7) rank-deficient → B 사용 불가")
     with tempfile.TemporaryDirectory() as td:

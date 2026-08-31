@@ -1,0 +1,22 @@
+{
+  "ckpt": "/home/cv_test/payload_rl_project/results/payload_rl/model_select/sitea_4.0m_r120_20260828_v4/checkpoints/seed12_20260828_175108.pt",
+  "training_manifest": {
+    "bounds_rows": 72,
+    "buffer_path": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/sitea_4.0m_r120_20260828_v4/buffer/replay_buffer.npz",
+    "buffer_sha256": "8869eca67e431ca3076ab0e1333c76e613fb9a6a8e97d920f13b0cd34a8ead88",
+    "entropy_coords": "normalized",
+    "gamma": 0.0,
+    "hidden": 128,
+    "mode": "offline_sac",
+    "obs_whiten": false,
+    "patience": 0,
+    "prereg_path": "/home/cv_test/payload_rl_project/results/payload_rl/docs/phase1_r120_prereg_20260825.md",
+    "prereg_sha256": "03504d3ff66cff5ad0014982cbae2f42fa61f4f10b451eb43240f03524e0d9b9",
+    "require_beat_baseline": false,
+    "reward_clip": 0.0,
+    "seed": 12,
+    "steps": 15000,
+    "val_split": "psh"
+  },
+  "training_manifest_sha256": "2bd43c1c74c3aec93a0f6eb103cb8aa163018acd670184754ba4c58544ab0907"
+}

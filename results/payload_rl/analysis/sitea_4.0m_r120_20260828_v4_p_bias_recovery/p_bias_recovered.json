@@ -1,0 +1,300 @@
+{
+  "tool": "recover_p_bias/2.0.0",
+  "tool_source_sha256": "f8ff3c8b553e21c7c155a2d16afedbbee2d1b2bc6498f679cfffa94cc817c1e5",
+  "analysis_dependency_sha256": {
+    "payload_rl/payload_rl/offline_selection.py": "55ee8576283e960618b843afc80bcc5ad76d8f1eb567ffd38104605d620d8d99"
+  },
+  "runtime": {
+    "python": "3.10.12",
+    "numpy": "1.26.4",
+    "executable": "/home/cv_test/yolo_env/bin/python3"
+  },
+  "generated_at": "2026-08-31T21:17:32+0900",
+  "decision_record": ".agents/decisions/20260831_161800_user_authorized_b_recovery_3arms_and_c_seed11.md",
+  "definition": {
+    "formula": "bias = mean(d_lateral_raw)",
+    "frame_filter": "phase=forward AND marker_detected=1 AND used_in_average=1",
+    "join_key": "marker_frames.episode_id == stats.trial_uid",
+    "runtime_equivalent": "MarkerTracker.get_forward_phase_metrics().bias — 3-sigma MAD rejection 없음",
+    "max_d_lateral_m": 0.5,
+    "stats_decimals": 4
+  },
+  "provenance": {
+    "session_root": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/sitea_4.0m_r120_20260828_v4",
+    "session_id": "sitea_4.0m_r120_20260828_v4",
+    "input_manifest": {
+      "path": "/home/cv_test/payload_rl_project/results/payload_rl/analysis/sitea_4.0m_r120_20260828_v4_p_bias_recovery/input_manifest.json",
+      "sha256": "ee9c861cf4dd2250d76db575fdb4a17271091031386f9cc4b43ca3912def1a8e",
+      "pin_source": "builtin PINNED_INPUT_MANIFESTS",
+      "files": [
+        {
+          "role": "ledger",
+          "relpath": "censor_ledger.jsonl",
+          "sha256": "467abee2eca270bf48e1559d4e6efba9df814a5955df1f035b30c391c1afdc36"
+        },
+        {
+          "role": "buffer",
+          "relpath": "buffer/replay_buffer.npz",
+          "sha256": "8869eca67e431ca3076ab0e1333c76e613fb9a6a8e97d920f13b0cd34a8ead88"
+        },
+        {
+          "role": "meta",
+          "relpath": "checkpoints/meta.json",
+          "sha256": "9a3ed7464beaf216dd4c5cc843e7c945c5817168187785cced9cfd243507d044"
+        },
+        {
+          "role": "stats[0]",
+          "relpath": "20260828/stats/training_stats_20260828_135456.csv",
+          "sha256": "aa8814c36848103823cd9babebdee7d34e3621c27912d25ffb67a7e71e0c08f0"
+        },
+        {
+          "role": "stats[1]",
+          "relpath": "20260828/stats/training_stats_20260828_144435.csv",
+          "sha256": "1ac9957d88b1bd7d296a28528fa2c739335b9743b2faa4164a0cdf1f5cb216c4"
+        },
+        {
+          "role": "frames[0]",
+          "relpath": "20260828/log/marker_frames_20260828_135456.csv",
+          "sha256": "b4aadbd17b17f91d0ecb6a6bf00f51a347a29569ce11d9f1e7de0fcb7847631f"
+        },
+        {
+          "role": "frames[1]",
+          "relpath": "20260828/log/marker_frames_20260828_144435.csv",
+          "sha256": "5bcbf27cebf97e918f87266da792c253ee3afdd12730d19d7439144cd7dfa837"
+        }
+      ]
+    },
+    "reproduce_command": "/home/cv_test/yolo_env/bin/python3 tools/recover_p_bias.py --session-root /home/cv_test/chamdog_ws/results/payload_rl_stationary/sitea_4.0m_r120_20260828_v4 --manifest /home/cv_test/payload_rl_project/results/payload_rl/analysis/sitea_4.0m_r120_20260828_v4_p_bias_recovery/input_manifest.json --out results/payload_rl/analysis/sitea_4.0m_r120_20260828_v4_p_bias_recovery/p_bias_recovered.json"
+  },
+  "verification": {
+    "p_rows": 72,
+    "rows_with_finite_stats_bias": 67,
+    "round4_equal_bias": 67,
+    "round4_equal_rms": 67,
+    "max_abs_err_bias_m": 4.9925925925925485e-05,
+    "median_abs_err_bias_m": 2.4749999999990058e-05,
+    "max_abs_err_rms_m": 4.97650298290353e-05,
+    "rounding_bound_m": 5e-05,
+    "mismatches": []
+  },
+  "recovered_rows": [
+    {
+      "trial_uid": 16,
+      "p_index": 15,
+      "reason": "d_lateral_limit",
+      "source": "marker_frames_raw",
+      "ledger_outcome": "retained",
+      "ledger_note": "penalty:d_lateral_limit",
+      "truncated": true,
+      "truncation_basis": "reason=d_lateral_limit + 원장 retained + 종단 서명 (last=-0.5832 m, max_abs=0.5832 m > limit 0.5, 연속 초과 3) → live abort 로 forward 수집이 조기 종료됐고 settle 프레임이 없다",
+      "offset_x": 0.01769079826772213,
+      "offset_y": 0.04374333471059799,
+      "mass": 6.949178695678711,
+      "action_source": "ledger_commanded",
+      "bias": -0.2685067407407407,
+      "bias_under_limit": -0.23253499999999996,
+      "rms": 0.32540317796770435,
+      "max_abs": 0.583223,
+      "sd": 0.18732598869178102,
+      "n_frames": 27,
+      "n_frames_under_limit": 24,
+      "frames_over_limit": 3,
+      "max_consecutive_over_limit": 3,
+      "span_proxy_m": 2.5844750000000003,
+      "d_lateral_min": -0.583223,
+      "d_lateral_max": 0.072059
+    },
+    {
+      "trial_uid": 20,
+      "p_index": 19,
+      "reason": "d_lateral_limit",
+      "source": "marker_frames_raw",
+      "ledger_outcome": "retained",
+      "ledger_note": "penalty:d_lateral_limit",
+      "truncated": true,
+      "truncation_basis": "reason=d_lateral_limit + 원장 retained + 종단 서명 (last=-0.5885 m, max_abs=0.5885 m > limit 0.5, 연속 초과 3) → live abort 로 forward 수집이 조기 종료됐고 settle 프레임이 없다",
+      "offset_x": 0.024690963327884674,
+      "offset_y": 0.058233048766851425,
+      "mass": 8.611574411392212,
+      "action_source": "ledger_commanded",
+      "bias": -0.2925063478260869,
+      "bias_under_limit": -0.23579094736842104,
+      "rms": 0.34556847527340023,
+      "max_abs": 0.588545,
+      "sd": 0.18813981435928503,
+      "n_frames": 23,
+      "n_frames_under_limit": 19,
+      "frames_over_limit": 4,
+      "max_consecutive_over_limit": 3,
+      "span_proxy_m": 2.213202,
+      "d_lateral_min": -0.588545,
+      "d_lateral_max": 0.002702
+    },
+    {
+      "trial_uid": 22,
+      "p_index": 21,
+      "reason": "d_lateral_limit",
+      "source": "marker_frames_raw",
+      "ledger_outcome": "retained",
+      "ledger_note": "penalty:d_lateral_limit",
+      "truncated": true,
+      "truncation_basis": "reason=d_lateral_limit + 원장 retained + 종단 서명 (last=-0.6002 m, max_abs=0.6002 m > limit 0.5, 연속 초과 3) → live abort 로 forward 수집이 조기 종료됐고 settle 프레임이 없다",
+      "offset_x": -0.01856387034058571,
+      "offset_y": 0.05520593374967575,
+      "mass": 7.81651546061039,
+      "action_source": "ledger_commanded",
+      "bias": -0.2569596,
+      "bias_under_limit": -0.21654054545454546,
+      "rms": 0.3121950246486321,
+      "max_abs": 0.600164,
+      "sd": 0.18096240799541766,
+      "n_frames": 25,
+      "n_frames_under_limit": 22,
+      "frames_over_limit": 3,
+      "max_consecutive_over_limit": 3,
+      "span_proxy_m": 2.5472619999999995,
+      "d_lateral_min": -0.600164,
+      "d_lateral_max": -0.003375
+    },
+    {
+      "trial_uid": 30,
+      "p_index": 29,
+      "reason": "d_lateral_limit",
+      "source": "marker_frames_raw",
+      "ledger_outcome": "retained",
+      "ledger_note": "penalty:d_lateral_limit",
+      "truncated": true,
+      "truncation_basis": "reason=d_lateral_limit + 원장 retained + 종단 서명 (last=-0.5718 m, max_abs=0.5718 m > limit 0.5, 연속 초과 3) → live abort 로 forward 수집이 조기 종료됐고 settle 프레임이 없다",
+      "offset_x": -0.004332154989242554,
+      "offset_y": 0.05091308802366257,
+      "mass": 7.222800612449646,
+      "action_source": "ledger_commanded",
+      "bias": -0.31464719230769234,
+      "bias_under_limit": -0.2724841363636364,
+      "rms": 0.35196645380594266,
+      "max_abs": 0.571783,
+      "sd": 0.1608497128897703,
+      "n_frames": 26,
+      "n_frames_under_limit": 22,
+      "frames_over_limit": 4,
+      "max_consecutive_over_limit": 3,
+      "span_proxy_m": 2.6146450000000003,
+      "d_lateral_min": -0.571783,
+      "d_lateral_max": 0.007866
+    },
+    {
+      "trial_uid": 42,
+      "p_index": 40,
+      "reason": "d_lateral_limit",
+      "source": "marker_frames_raw",
+      "ledger_outcome": "retained",
+      "ledger_note": "penalty:d_lateral_limit",
+      "truncated": true,
+      "truncation_basis": "reason=d_lateral_limit + 원장 retained + 종단 서명 (last=-0.6043 m, max_abs=0.6043 m > limit 0.5, 연속 초과 3) → live abort 로 forward 수집이 조기 종료됐고 settle 프레임이 없다",
+      "offset_x": 0.007673400454223156,
+      "offset_y": 0.05694214254617691,
+      "mass": 9.227619886398315,
+      "action_source": "ledger_commanded",
+      "bias": -0.27432900000000005,
+      "bias_under_limit": -0.23827972000000003,
+      "rms": 0.327661224959125,
+      "max_abs": 0.604337,
+      "sd": 0.18246799687129311,
+      "n_frames": 28,
+      "n_frames_under_limit": 25,
+      "frames_over_limit": 3,
+      "max_consecutive_over_limit": 3,
+      "span_proxy_m": 2.639095,
+      "d_lateral_min": -0.604337,
+      "d_lateral_max": 0.046312
+    }
+  ],
+  "normal_row_span_proxy_m": {
+    "n": 67,
+    "mean": 2.8195248059701488,
+    "min": 2.6576129999999996,
+    "max": 2.982421
+  },
+  "sensitivity": {
+    "complete_case": {
+      "n": 67,
+      "available": true,
+      "rank": 6,
+      "coef": [
+        -0.10446643452478874,
+        -3.247933332077361,
+        10.93335978347648,
+        -0.27504506598171846,
+        -0.0038807940251454442,
+        -0.005183452082099689
+      ],
+      "quadratic_at_ref": {
+        "a": 10.93335978347648,
+        "b": -3.247933332077361,
+        "c": -0.10446643452478874
+      },
+      "y_star_m": -0.029278347821731977,
+      "kind": "root",
+      "abs_q_at_y_star": 0.0,
+      "resid_sd_m": 0.05075667966051976
+    },
+    "recovered_all_frames": {
+      "n": 72,
+      "available": true,
+      "rank": 6,
+      "coef": [
+        -0.10112760731686041,
+        -3.376026599198885,
+        6.851314331012057,
+        -0.30505345525278077,
+        -0.003250822653625187,
+        -0.002711995770716092
+      ],
+      "quadratic_at_ref": {
+        "a": 6.851314331012057,
+        "b": -3.376026599198885,
+        "c": -0.10112760731686041
+      },
+      "y_star_m": -0.028326276743070686,
+      "kind": "root",
+      "abs_q_at_y_star": 8.326672684688674e-17,
+      "resid_sd_m": 0.049935735418744145
+    },
+    "recovered_under_limit": {
+      "n": 72,
+      "available": true,
+      "rank": 6,
+      "coef": [
+        -0.10617399267895475,
+        -3.1761797312756337,
+        13.871967161298576,
+        -0.30082858305233734,
+        -0.0030499482559644187,
+        -0.004911951706115216
+      ],
+      "quadratic_at_ref": {
+        "a": 13.871967161298576,
+        "b": -3.1761797312756337,
+        "c": -0.10617399267895475
+      },
+      "y_star_m": -0.02960125328041455,
+      "kind": "root",
+      "abs_q_at_y_star": 0.0,
+      "resid_sd_m": 0.04907815518210943
+    },
+    "spread_mm": {
+      "all_minus_complete": 0.9520710786612916,
+      "under_minus_complete": -0.3229054586825729,
+      "all_minus_under": 1.2749765373438644
+    },
+    "note": "세 판을 함께 보고한다. 주 분석은 recovered_all_frames (tail 제외는 안전 실패를 관측에서 지우는 낙관 방향)."
+  },
+  "constraints": [
+    "원본 stats/buffer/ledger 는 수정하지 않는다",
+    "복구행은 truncated=true 표시 없이 정상행과 같은 마커로 그리지 않는다",
+    "민감도 3종을 항상 함께 보고한다",
+    "S/H response 는 읽지 않았다 (S/H stats 는 uid 순서 검사에만 사용)",
+    "회귀 설명변수는 원장 commanded 다 (stats offset/mass 는 3-way 결속 검사에만 사용)",
+    "복구 허용 사유는 ['d_lateral_limit'] 뿐이고 프레임 종단 서명을 요구한다"
+  ]
+}

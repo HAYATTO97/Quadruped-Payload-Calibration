@@ -1,0 +1,2915 @@
+{
+  "buffer": {
+    "path": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/sitea_4.0m_r120_20260828_v4/buffer/replay_buffer.npz",
+    "sha256": "8869eca67e431ca3076ab0e1333c76e613fb9a6a8e97d920f13b0cd34a8ead88"
+  },
+  "candidates": {
+    "seed11": {
+      "entropy_coords": "normalized",
+      "hidden": 128,
+      "manifest_sha256": "e6a0d011cba70397a283961f6d2f71166c4fc4c48039e1e5f3c11d07f0c381e0",
+      "path": "/home/cv_test/payload_rl_project/results/payload_rl/model_select/sitea_4.0m_r120_20260828_v4/checkpoints/seed11_20260828_174215.pt",
+      "seed": 11,
+      "sha256": "3766bb7cd6f5196036f8b59f063031d1343a7f8fd1d6d11904c8fbfe5f30d823",
+      "training_manifest": {
+        "bounds_rows": 72,
+        "buffer_path": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/sitea_4.0m_r120_20260828_v4/buffer/replay_buffer.npz",
+        "buffer_sha256": "8869eca67e431ca3076ab0e1333c76e613fb9a6a8e97d920f13b0cd34a8ead88",
+        "entropy_coords": "normalized",
+        "gamma": 0.0,
+        "hidden": 128,
+        "mode": "offline_sac",
+        "obs_whiten": false,
+        "patience": 0,
+        "prereg_path": "/home/cv_test/payload_rl_project/results/payload_rl/docs/phase1_r120_prereg_20260825.md",
+        "prereg_sha256": "03504d3ff66cff5ad0014982cbae2f42fa61f4f10b451eb43240f03524e0d9b9",
+        "require_beat_baseline": false,
+        "reward_clip": 0.0,
+        "seed": 11,
+        "steps": 15000,
+        "val_split": "psh"
+      },
+      "update_count": 15000
+    },
+    "seed12": {
+      "entropy_coords": "normalized",
+      "hidden": 128,
+      "manifest_sha256": "2bd43c1c74c3aec93a0f6eb103cb8aa163018acd670184754ba4c58544ab0907",
+      "path": "/home/cv_test/payload_rl_project/results/payload_rl/model_select/sitea_4.0m_r120_20260828_v4/checkpoints/seed12_20260828_175108.pt",
+      "seed": 12,
+      "sha256": "01bc4be006031d3555b5a73a97a0ca493f2bf3f14185ba0b58de508908d24bed",
+      "training_manifest": {
+        "bounds_rows": 72,
+        "buffer_path": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/sitea_4.0m_r120_20260828_v4/buffer/replay_buffer.npz",
+        "buffer_sha256": "8869eca67e431ca3076ab0e1333c76e613fb9a6a8e97d920f13b0cd34a8ead88",
+        "entropy_coords": "normalized",
+        "gamma": 0.0,
+        "hidden": 128,
+        "mode": "offline_sac",
+        "obs_whiten": false,
+        "patience": 0,
+        "prereg_path": "/home/cv_test/payload_rl_project/results/payload_rl/docs/phase1_r120_prereg_20260825.md",
+        "prereg_sha256": "03504d3ff66cff5ad0014982cbae2f42fa61f4f10b451eb43240f03524e0d9b9",
+        "require_beat_baseline": false,
+        "reward_clip": 0.0,
+        "seed": 12,
+        "steps": 15000,
+        "val_split": "psh"
+      },
+      "update_count": 15000
+    },
+    "seed13": {
+      "entropy_coords": "normalized",
+      "hidden": 128,
+      "manifest_sha256": "417535bbe5ea7a677162381955a4c10a8d6f16f1aaef9913a0dff47cd219ef09",
+      "path": "/home/cv_test/payload_rl_project/results/payload_rl/model_select/sitea_4.0m_r120_20260828_v4/checkpoints/seed13_20260828_180017.pt",
+      "seed": 13,
+      "sha256": "98ef0220f3f5b969eb50f8c62d51fed69561e7ea3062a27c9ec1c23117797eb7",
+      "training_manifest": {
+        "bounds_rows": 72,
+        "buffer_path": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/sitea_4.0m_r120_20260828_v4/buffer/replay_buffer.npz",
+        "buffer_sha256": "8869eca67e431ca3076ab0e1333c76e613fb9a6a8e97d920f13b0cd34a8ead88",
+        "entropy_coords": "normalized",
+        "gamma": 0.0,
+        "hidden": 128,
+        "mode": "offline_sac",
+        "obs_whiten": false,
+        "patience": 0,
+        "prereg_path": "/home/cv_test/payload_rl_project/results/payload_rl/docs/phase1_r120_prereg_20260825.md",
+        "prereg_sha256": "03504d3ff66cff5ad0014982cbae2f42fa61f4f10b451eb43240f03524e0d9b9",
+        "require_beat_baseline": false,
+        "reward_clip": 0.0,
+        "seed": 13,
+        "steps": 15000,
+        "val_split": "psh"
+      },
+      "update_count": 15000
+    }
+  },
+  "claim_key": "516d2d7f414f87b5",
+  "coverage": null,
+  "created_at": 1787908728.3798208,
+  "frozen_constants": {
+    "beta": 0.5,
+    "min_df_resid": 12,
+    "preregistered_cids": [
+      "seed11",
+      "seed12",
+      "seed13"
+    ],
+    "tie_margin": 0.02
+  },
+  "prereg": {
+    "path": "/home/cv_test/payload_rl_project/results/payload_rl/docs/phase1_r120_prereg_20260825.md",
+    "sha256": "03504d3ff66cff5ad0014982cbae2f42fa61f4f10b451eb43240f03524e0d9b9",
+    "sha_locked": true
+  },
+  "production": true,
+  "ranking": {
+    "ineligible": [
+      {
+        "action_median": [
+          0.024779115803539753,
+          -0.0544193834066391,
+          -0.42042112350463867
+        ],
+        "cid": "seed11",
+        "eligible": false,
+        "global_ok": false,
+        "n_states": 24,
+        "score": -0.4253671052531268,
+        "support": {
+          "eligible": false,
+          "eligible_frac": 0.4583333333333333,
+          "n_actions": 24,
+          "n_eligible": 11,
+          "per_action": [
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.5540574789047241,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 7,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.03508704900741577,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05833244323730469,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": true,
+              "inside_all": true,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.01413627341389656,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.00043671473395079374,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 9,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.04364125430583954,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 1.0
+            },
+            {
+              "dense_all": true,
+              "eligible": true,
+              "inside_all": true,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.09195399284362793,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.003117451909929514,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 9,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.04454224556684494,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 1.0
+            },
+            {
+              "dense_all": true,
+              "eligible": true,
+              "inside_all": true,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.43853113055229187,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.0210725124925375,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 7,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.055101871490478516,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 1.0
+            },
+            {
+              "dense_all": true,
+              "eligible": true,
+              "inside_all": true,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": 0.1222095787525177,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 8,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.030290167778730392,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 9,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.04102054238319397,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 1.0
+            },
+            {
+              "dense_all": true,
+              "eligible": true,
+              "inside_all": true,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": 0.18449918925762177,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.021536149084568024,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.035246409475803375,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 1.0
+            },
+            {
+              "dense_all": true,
+              "eligible": true,
+              "inside_all": true,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": 0.13122376799583435,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 6,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.02295163832604885,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 7,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.037275366485118866,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 1.0
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.6724701523780823,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 7,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.03830013424158096,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05787330120801926,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": false,
+              "eligible": false,
+              "inside_all": true,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.4450157582759857,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": false,
+                  "inside": true,
+                  "n_in_window": 2,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.01946251094341278,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 7,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.055123910307884216,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 1.0
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.3991236388683319,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 7,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.028856590390205383,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 5,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05891531705856323,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": true,
+              "inside_all": true,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.5316427946090698,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 8,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.030565548688173294,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 7,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.055633336305618286,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 1.0
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.3456416130065918,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 6,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.026606593281030655,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 5,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.059080056846141815,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": true,
+              "inside_all": true,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.17076820135116577,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.009961850009858608,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 8,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.04676787555217743,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 1.0
+            },
+            {
+              "dense_all": true,
+              "eligible": true,
+              "inside_all": true,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.46943986415863037,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.03147123008966446,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 8,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.0535164475440979,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 1.0
+            },
+            {
+              "dense_all": true,
+              "eligible": true,
+              "inside_all": true,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.4023111164569855,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 6,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.006402148865163326,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 8,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05128556489944458,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 1.0
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.7083060145378113,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 7,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.03681529313325882,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05610750615596771,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.5928791761398315,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 7,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.04018639028072357,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 8,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05301305651664734,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.9032068848609924,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.04119182378053665,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.0569940060377121,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.3333333333333333
+            },
+            {
+              "dense_all": false,
+              "eligible": false,
+              "inside_all": true,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.2149282693862915,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": false,
+                  "inside": true,
+                  "n_in_window": 2,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.009539772756397724,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 8,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.047913528978824615,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 1.0
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.46430012583732605,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 8,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.03152714669704437,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 5,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.0587642639875412,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.7272739410400391,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 7,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.038650497794151306,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05739540606737137,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": false,
+              "eligible": false,
+              "inside_all": true,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.056501224637031555,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": false,
+                  "inside": true,
+                  "n_in_window": 1,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.0038640019483864307,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 9,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.044381529092788696,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 1.0
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.4948272109031677,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 8,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.033038266003131866,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 5,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.0586489737033844,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": true,
+              "inside_all": true,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.3613331913948059,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.030233832076191902,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 8,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05373689532279968,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 1.0
+            }
+          ],
+          "worst_action": {
+            "dense_all": true,
+            "eligible": false,
+            "inside_all": false,
+            "min_count": 3,
+            "per_axis": {
+              "dmass": {
+                "dense": true,
+                "inside": true,
+                "n_in_window": 5,
+                "s_max": 1.6357924938201904,
+                "s_min": -1.982494592666626,
+                "value": -0.9032068848609924,
+                "window": 0.5
+              },
+              "dx": {
+                "dense": true,
+                "inside": false,
+                "n_in_window": 6,
+                "s_max": 0.03906000033020973,
+                "s_min": -0.038390107452869415,
+                "value": 0.04119182378053665,
+                "window": 0.01
+              },
+              "dy": {
+                "dense": true,
+                "inside": false,
+                "n_in_window": 6,
+                "s_max": 0.04890062287449837,
+                "s_min": -0.05574369058012962,
+                "value": -0.0569940060377121,
+                "window": 0.015
+              }
+            },
+            "support_inside_frac": 0.3333333333333333
+          }
+        }
+      },
+      {
+        "action_median": [
+          -0.020625830627977848,
+          -0.05829620733857155,
+          -0.49370378255844116
+        ],
+        "cid": "seed12",
+        "eligible": false,
+        "global_ok": false,
+        "n_states": 24,
+        "score": -0.5209908901705231,
+        "support": {
+          "eligible": false,
+          "eligible_frac": 0.0,
+          "n_actions": 24,
+          "n_eligible": 0,
+          "per_action": [
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.37286096811294556,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.02459300309419632,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 5,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05851247161626816,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.7024370431900024,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.01140468381345272,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05816230922937393,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": 0.09319980442523956,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.03295951336622238,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.055818550288677216,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.5346065759658813,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.01917416974902153,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05832649767398834,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.5778548717498779,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.01664874143898487,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.058266781270504,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.39102160930633545,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.02202552743256092,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05763276666402817,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": 0.13698993623256683,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.03367532789707184,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05595756322145462,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.48361414670944214,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.022084543481469154,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 5,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05841442942619324,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.5383968949317932,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.019049612805247307,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.0583256334066391,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.29326361417770386,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.021278604865074158,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 5,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05846463143825531,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.5619813799858093,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.01872287318110466,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05834902077913284,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.17651410400867462,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.02121109701693058,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05786963552236557,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.6826605796813965,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.011926091276109219,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05814041197299957,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.7237504720687866,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.010235540568828583,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05811794847249985,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.5677512884140015,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.016957979649305344,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05825519561767578,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.5164987444877625,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.020008545368909836,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05835636705160141,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.49865609407424927,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.020040564239025116,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05833590775728226,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.45895621180534363,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.021821806207299232,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 5,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05837558954954147,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": 0.0012026242911815643,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.031172795221209526,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05605308711528778,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.3253578543663025,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.022652411833405495,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 5,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05859912186861038,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.48875147104263306,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.021501652896404266,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 5,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05839494615793228,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.6343720555305481,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.013565856963396072,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.058164000511169434,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.3007203936576843,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 6,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.022911516949534416,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 5,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.058640256524086,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.658032238483429,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.013738678768277168,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05820509046316147,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            }
+          ],
+          "worst_action": {
+            "dense_all": true,
+            "eligible": false,
+            "inside_all": false,
+            "min_count": 3,
+            "per_axis": {
+              "dmass": {
+                "dense": true,
+                "inside": true,
+                "n_in_window": 5,
+                "s_max": 1.6357924938201904,
+                "s_min": -1.982494592666626,
+                "value": -0.37286096811294556,
+                "window": 0.5
+              },
+              "dx": {
+                "dense": true,
+                "inside": true,
+                "n_in_window": 5,
+                "s_max": 0.03906000033020973,
+                "s_min": -0.038390107452869415,
+                "value": -0.02459300309419632,
+                "window": 0.01
+              },
+              "dy": {
+                "dense": true,
+                "inside": false,
+                "n_in_window": 5,
+                "s_max": 0.04890062287449837,
+                "s_min": -0.05574369058012962,
+                "value": -0.05851247161626816,
+                "window": 0.015
+              }
+            },
+            "support_inside_frac": 0.6666666666666666
+          }
+        }
+      },
+      {
+        "action_median": [
+          -0.029509912244975567,
+          -0.057030148804187775,
+          -0.31949134171009064
+        ],
+        "cid": "seed13",
+        "eligible": false,
+        "global_ok": false,
+        "n_states": 24,
+        "score": -0.4382273944479005,
+        "support": {
+          "eligible": false,
+          "eligible_frac": 0.041666666666666664,
+          "n_actions": 24,
+          "n_eligible": 1,
+          "per_action": [
+            {
+              "dense_all": true,
+              "eligible": true,
+              "inside_all": true,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.25679904222488403,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.03630363196134567,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 7,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05563446134328842,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 1.0
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.8216173648834229,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.022688357159495354,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.057350270450115204,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.9465765953063965,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.03151411563158035,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.057389937341213226,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.08616361021995544,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.035249680280685425,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05621708929538727,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": false,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.5377295017242432,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": false,
+                  "inside": true,
+                  "n_in_window": 2,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.007960500195622444,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.0579538568854332,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.7806852459907532,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.019506018608808517,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05816074460744858,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.8821527361869812,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.02750302106142044,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.057878367602825165,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.12319378554821014,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.034056439995765686,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.056358397006988525,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.0766754150390625,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.03546319901943207,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.0562361404299736,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.25186803936958313,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.030014192685484886,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.056333668529987335,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.13198354840278625,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.032703593373298645,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05660025030374527,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.18449686467647552,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 6,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.02283824048936367,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05672173947095871,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.8197753429412842,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.025971826165914536,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05728651583194733,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.6405676007270813,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.031275928020477295,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05641070008277893,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.45049211382865906,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.018712276592850685,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.057206593453884125,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.22553543746471405,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.018310068175196648,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.0573912039399147,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.4056892693042755,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.0036190212704241276,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05814896523952484,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.3640899360179901,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": 0.0028538175392895937,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.057966962456703186,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.9590266942977905,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.03221733123064041,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05722323805093765,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.27489274740219116,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.033325113356113434,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05603945255279541,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.11929862946271896,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 6,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.029005631804466248,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.056853704154491425,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 5,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.69081050157547,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.019628435373306274,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.0575454980134964,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.2691476345062256,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.03413006663322449,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.0558776780962944,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            },
+            {
+              "dense_all": true,
+              "eligible": false,
+              "inside_all": false,
+              "min_count": 3,
+              "per_axis": {
+                "dmass": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 3,
+                  "s_max": 1.6357924938201904,
+                  "s_min": -1.982494592666626,
+                  "value": -0.12978914380073547,
+                  "window": 0.5
+                },
+                "dx": {
+                  "dense": true,
+                  "inside": true,
+                  "n_in_window": 4,
+                  "s_max": 0.03906000033020973,
+                  "s_min": -0.038390107452869415,
+                  "value": -0.036335110664367676,
+                  "window": 0.01
+                },
+                "dy": {
+                  "dense": true,
+                  "inside": false,
+                  "n_in_window": 6,
+                  "s_max": 0.04890062287449837,
+                  "s_min": -0.05574369058012962,
+                  "value": -0.05613483488559723,
+                  "window": 0.015
+                }
+              },
+              "support_inside_frac": 0.6666666666666666
+            }
+          ],
+          "worst_action": {
+            "dense_all": false,
+            "eligible": false,
+            "inside_all": false,
+            "min_count": 3,
+            "per_axis": {
+              "dmass": {
+                "dense": true,
+                "inside": true,
+                "n_in_window": 5,
+                "s_max": 1.6357924938201904,
+                "s_min": -1.982494592666626,
+                "value": -0.5377295017242432,
+                "window": 0.5
+              },
+              "dx": {
+                "dense": false,
+                "inside": true,
+                "n_in_window": 2,
+                "s_max": 0.03906000033020973,
+                "s_min": -0.038390107452869415,
+                "value": -0.007960500195622444,
+                "window": 0.01
+              },
+              "dy": {
+                "dense": true,
+                "inside": false,
+                "n_in_window": 6,
+                "s_max": 0.04890062287449837,
+                "s_min": -0.05574369058012962,
+                "value": -0.0579538568854332,
+                "window": 0.015
+              }
+            },
+            "support_inside_frac": 0.6666666666666666
+          }
+        }
+      }
+    ],
+    "ranked": [],
+    "tie_group": [],
+    "tie_margin": 0.02,
+    "underdetermined": false,
+    "winner": null
+  },
+  "s_dm": {
+    "beta": 0.5,
+    "coef": [
+      -0.2842502763727731,
+      -6.82076724424363,
+      -105.9516782499567,
+      1.342857425726804,
+      -0.08183473493618779
+    ],
+    "coef_names": [
+      "const",
+      "dy",
+      "dy2",
+      "dx",
+      "dm"
+    ],
+    "df_resid": 17,
+    "n": 22,
+    "rank": 5,
+    "reason": "",
+    "resid_sd": 0.15640837078703498,
+    "underdetermined": false
+  },
+  "s_non_cliff_rows": 22,
+  "split": {
+    "H": [
+      96,
+      119
+    ],
+    "P": [
+      0,
+      71
+    ],
+    "S": [
+      72,
+      95
+    ]
+  }
+}
