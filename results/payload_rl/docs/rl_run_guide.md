@@ -1,6 +1,6 @@
 # 강화학습 실행 가이드 (온라인 · 오프라인 · 그래프)
 
-**마지막 실측 검증: 2026-08-26**
+**마지막 실측 검증: 2026-09-01**
 
 이 문서는 날짜 스탬프 없이 계속 갱신한다. 날짜별 경위는 `worklog/` 에 있다.
 
@@ -195,6 +195,9 @@ step 500 짜리가 best 로 남았다. **train loss 는 133 → 15 로 정상 �
 | **action delta range** (`ss_delta_xy_range`, `ss_delta_mass_range`) | 학습은 버퍼 min/max(`_action_bounds_from_data`), 평가는 config 로 스케일을 잡는다. 다르면 **정책 출력 크기가 그대로 틀어진다**(06-12 clean82 는 dm 84% 차). 새 ckpt 는 스케일을 저장해 해결되지만, **구 ckpt 는 복원 불가** — 로드 시 경고가 뜨면 재학습할 것 |
 | `buffer/` 경로·이름 | `train.py:_resolve_buffer_dir`, `scripts/_artifacts.sh` 둘 다 같은 규칙을 쓴다. 한쪽만 고치면 조용히 갈린다 |
 | stats CSV 컬럼명 | `filter_buffer`, `gp_estimate`, `plot_learning`, `stats_eval_rcb`, `plot_eval3way_ko` 가 전부 이름으로 읽는다 |
+| **stats 열 추가** | 소비자 전부가 이름으로 읽고 위치기반 `csv.reader` 는 저장소에 0건이므로 **뒤에 붙이면 안전**하다(`sac_calibrator.py` 헤더 주석도 같은 규칙). 단 변경 전후로 **resume 하면 한 세션에 헤더가 두 종류** 섞인다 — `check_r120_resume.py` 의 `runtime_module_sha256` 가드가 그 경로를 막는다. 검증: `grep -rn 'csv.reader' tools/ payload_rl/` 가 비어야 하고 헤더 문자열을 단정하는 테스트가 없어야 한다 |
+| **`fwd_metrics_source` / `fwd_truncated`** (2026-08-31 신설) | 지표 출처를 잃으면 정상 4m 측정과 조기종료 측정을 사후에 구별할 수 없다. 값은 `marker_normal`(정상+settle) / `marker_abort`(절단) / `lidar` / 빈 문자열(측정 전 폐기). **앞으로의 분석은 `fwd_truncated` 로 걸러야 한다** — 예전처럼 "abort 행이면 지표가 NaN" 이라는 전제를 쓰면 절단행을 정상행으로 섞는다 |
+| **abort 경로의 지표 소비** (`_consume_forward_metrics_once`) | abort 에서 **무조건** 추출하면 두 곳이 깨진다 — settle abort 는 이미 추출·버퍼 비움 후라 재추출이 빈 dict 로 **유한값을 NaN 으로 파괴**하고(v4 uid 37·47), lidar 경로는 `_fwd_metrics` 가 `_lidar_trajectory.metrics()` 라 **다른 센서 값이 같은 열에 섞인다**. 그래서 "이미 값이 있으면 손대지 않는다" 가 불변식이다. 보상은 이 지표에서 나오지 않는다(`mdp.compute_reward(d_lat…)`) — 동결된 보상 계약과 무관하다. 회귀 테스트: `tools/tests/test_fwd_metrics_single_consume.py` (T-A~T-G) |
 | 조건 정의(A/B/C 의 offset·질량) | `plot_eval3way_ko.py` 의 `COND` 부제에 값이 글로 적혀 있다. 조건을 바꾸면 그림 라벨이 조용히 거짓말을 한다 |
 | **조건 라벨을 늘릴 때** (`ss_eval_sweep_y` 의 `Y0..Y9` 등) | 세 곳을 같이 고쳐야 한다 — `_condition_offsets`(값), **`_condition_uses_policy`(빠뜨리면 정책이 호출돼 사전 고정 설계가 무너진다)**, `_schedule_block_size`(블록 크기 오산). 그리고 `tools/analyze_lidar_official.py`·`estimate_lidar_mount_yaw.py`·`join_marker_lidar.py` 는 `condition in ("A","B","C")` 로 **조용히 필터**하므로 새 라벨 행이 분석에서 사라진다 |
 | **평가 결과 폴더 ↔ GP 입력** | `gp_estimate.py` 는 `BASE/YYYYMMDD/stats/` 를 읽지만 평가는 `results_dir/YYYYMMDD/stats/` 에 쓴다. **평가·sweep 자료는 GP 기본 경로에 자동으로 안 잡힌다** — `--stats-glob` 으로 명시할 것 |
@@ -245,6 +248,8 @@ step 500 짜리가 best 로 남았다. **train loss 는 133 → 15 로 정상 �
 
 | 날짜 | 내용 |
 |---|---|
+| 2026-09-01 | **sync/build 실행 (사용자 승인)** — 08-31 의 abort lifecycle 수정과 stats 열 2개를 설치본에 반영했다. `bash scripts/sync_to_ws.sh --apply --build` → 39개 파일 복사(실제 변경은 `stationary_fsm.py` 71줄·`sac_calibrator.py` 13줄), `colcon build --symlink-install` 2.16s, shebang 복원 5개. **역방향 손실 없음** — dry-run 의 ws-only 줄 6개는 전부 이번 수정이 대체한 구 버전 줄이었다(`stop_collecting()` 블록, 옛 stats row). 적용 후 실측: source/ws/build 6개 모듈 **3자 hash 동일**(`stationary_fsm` `7515b2ab5442`, `sac_calibrator` `2959228cb04c`, 나머지 4개 불변), `build/payload_rl/payload_rl` 는 src 를 가리키는 **symlink 로 재확인**(기준 문서 기술 정확). `SEED=20260826 s2_collect_sitea_r120.sh --check` **전부 통과**하고 preflight provenance 의 `runtime_module_sha256` 이 새 hash 를 가리킨다. `--check` 는 출력만 하고 잔존물을 만들지 않았다. `pytest -q tools/tests` 104 passed, `git diff --check` PASS. 미승인 seed(`SEED=20260901`)는 게이트가 거부했다 — 승인값은 20260826 |
+| 2026-08-31 | **live abort 지표 결측 수정 + B 복구 sidecar (Codex 6라운드 적대 검증 반영)** — abort 가 `get_forward_phase_metrics()` 를 부르지 않아 R120 v4 P 5행(uid 16/20/22/30/42)의 `d_lat_bias` 가 결측됐다. 원인은 데이터 부재가 아니라 추출 호출 누락(`stop_collecting()` 은 버퍼를 비우지 않는다). ① `stationary_fsm._consume_forward_metrics_once()` — **단일 소비 + 센서 출처 확인**(lidar 모드는 marker 를 소비하지 않는다)으로 settle·lidar 경로를 보호하고 `fwd_metrics_source`·`fwd_truncated` 열 추가. 보상 계약 무영향(abort 보상은 `mdp.compute_reward(d_lat…)`). ② `tools/recover_p_bias.py` **2.0.0** — 봉인된 v4 를 원본 무수정으로 복구하는 sidecar 생성기. **입력은 검토·고정된 manifest 에서만** 나온다(세션 디렉터리 열거는 pin 이 아니다), 정상 67행 `round(·,4)` 재현·3-way 행동 결속·원장 final UID 전역 유일성·결측 사유+프레임 종단 서명·frame identity 를 모두 fail-closed 로 요구하고, 도구·의존 모듈 hash 와 런타임을 산출물에 기록한다. 2단계 CLI: `--write-manifest` → 검토·pin → `--manifest --out`. ③ 테스트 32개 추가 → `pytest -q tools/tests` **104 passed**. 실측: 재현 최대오차 bias `4.9926e-05` m, y* CC67 −29.278 → REC72-all −28.326 mm (bootstrap SD 0.30 cm, all−under +1.275 mm). **설치본 미반영** — 승인 후 `sync_to_ws.sh --apply --build` 필요. 영향 매트릭스 3행 추가 |
 | 2026-08-26 | **R120 sync/build 실행** — 저장소 → `chamdog_ws/src/payload_rl` 코드 20개(신규 12·변경 8) + `sac_stationary_config.yaml`(R120 키 3개) 반영, `colcon build --packages-select payload_rl --symlink-install` + shebang 복원 5개. 08-18 이후 stale 이던 런타임이 해소되고 `SEED=20260826 s2_collect_sitea_r120.sh --check` **전부 통과**(rc=0). 역방향 손실 없음 — ws 전용 줄은 전부 저장소가 뒤에 고친 구 버전 줄이었고 ws 전용 모듈 7개는 sync 대상이 아니다. 영향 매트릭스 3행 추가 |
 | 2026-08-20 | (2) **offset_y sweep 조건 신설** — `ss_eval_sweep_y` + 스케줄 라벨 `Y0..Y9`. 정책을 호출하지 않고 사전 고정 수준만 적용한다. 08-10 수집이 첫 32 step 만 무작위였고 이후 온라인 정책이 탐색을 좁힌(마지막 1/3 sd 0.044→0.029) 설계 결함을 없애기 위한 것. `tools/make_sweep_y_schedule.py`(균형·결정성·폐기위험 게이트), `scripts/s2_sweep_y.sh`, `tools/tests/test_sweep_y_contract.py` 동반. 영향 매트릭스 2행 추가 |
 | 2026-08-20 | (1) 문서 정정 — "시스템 python3 는 `import scipy` 가 실패하는 게 정상" 은 **더 이상 사실이 아니다**. 실측 scipy 1.15.3 / numpy 1.23.5 로 정상 import 된다 (numpy 가 2.2.6 → 1.23.5 로 내려가 불일치 해소). 다만 학습·GP 는 여전히 전용 env 를 쓴다 |
