@@ -14,7 +14,8 @@
 #       learning_starts  > ss_n_trials  → 버퍼가 문턱에 못 닿아 조기 반환한다
 #     둘은 독립이므로 하나가 잘못 override 돼도 다른 하나가 막고, --check 가 **양쪽을** 본다.
 #   현행 RMS 제곱 보상·action cost·soft-boundary 유지 (2026-08-24 결정, 재튜닝 금지)
-#   resume=false, 새 결과 경로 (기존 buffer/checkpoint 와 merge 금지)
+#   신규 수집은 resume=false + 새 결과 경로. 별도 `--resume` 경로는 기존 R120 산출물의
+#   원장/buffer/state/checkpoint/log 정합성이 전부 맞을 때만 같은 결과 경로를 이어받는다.
 #
 # 왜 warmup 만으로는 부족한가: `_do_sac_updates()` 는 `updates_per_step` 회 돌고
 #   `len(buffer) < max(batch_size, learning_starts)` 일 때만 건너뛴다 — **warmup_steps 와
@@ -64,6 +65,8 @@
 # 사용:
 #   SEED=20260826 bash scripts/s2_collect_sitea_r120.sh --check <세션명>   # 로봇 안 움직임
 #   bash scripts/s2_collect_sitea_r120.sh <세션명>
+#   SEED=20260826 bash scripts/s2_resume_sitea_r120.sh --check <세션명>    # 재개 점검
+#   SEED=20260826 bash scripts/s2_resume_sitea_r120.sh <세션명>            # 검증 후 재개
 #   bash scripts/s2_collect_sitea_r120.sh --provenance-only <세션명>  # provenance JSON 만
 #   추가 인자는 기본 거부다. 표시 전용 키만 예외: -p rich_display:=true
 set -euo pipefail
@@ -107,8 +110,17 @@ fail() { echo "[FAIL] $*" >&2; exit 1; }
 
 CHECK=0
 PROV_ONLY=0
-if [ "${1:-}" = "--check" ]; then CHECK=1; shift
-elif [ "${1:-}" = "--provenance-only" ]; then PROV_ONLY=1; shift; fi
+RESUME=0
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --check) CHECK=1; shift ;;
+    --provenance-only) PROV_ONLY=1; shift ;;
+    --resume) RESUME=1; shift ;;
+    *) break ;;
+  esac
+done
+[ "$CHECK" -eq 0 ] || [ "$PROV_ONLY" -eq 0 ] \
+  || fail "--check 와 --provenance-only 를 함께 쓸 수 없다"
 SESSION="${1:?세션명을 주세요 (예: sitea_4.0m_r120_20260825_v1)}"; shift || true
 
 # ── 세션명 slug 검증 (T9 결함 1, Codex 20260825_150400) ────────────────────────
@@ -173,7 +185,13 @@ esac
 PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
 WS=~/chamdog_ws
 RESULTS="$WS/results/payload_rl_stationary/$SESSION"
+INITIAL_PREFLIGHT="$WS/results/payload_rl_stationary/${SESSION}_preflight.json"
+RESUME_REPORT="null"
 SRC_NODE="$PROJECT/payload_rl/payload_rl/sac_calibrator.py"
+# R120 결과의 의미를 결정하는 실행 모듈은 저장소 소스와 byte 단위로 같아야 한다.
+# 문자열 몇 개만 검사하면 이번처럼 ledger 마감 로직이 stale 이어도 통과할 수 있다.
+RUNTIME_CONTRACT_MODULES="sac_calibrator.py stationary_fsm.py collection_integrity.py \
+process_lifecycle.py session_contract.py marker_tracker.py mdp.py"
 
 echo "════════════════════════════════════════════════════════"
 echo " Site-A R120 수집 계약 (전량 무작위 · 수집 중 학습 없음)"
@@ -185,7 +203,12 @@ echo "   online update = 0회  (updates_per_step=$UPDATES_PER_STEP, learning_sta
 echo "   학습 단계    = offline_after_collection (B/C 모두 이 buffer 로 사후 학습)"
 echo "   ss_n_trials  = $N_TRIALS  (정확히 $N_TRIALS valid transition 에서 정지)"
 echo "   ss_action_seed = $SEED  (표 길이 $SCHEDULE_LEN = 최대 시도 횟수)"
-echo "   resume = false / 결과 경로 = $RESULTS"
+if [ "$RESUME" -eq 1 ]; then
+  echo "   resume = true  / 기존 결과 경로 = $RESULTS"
+  echo "   재개 조건 = 원 preflight·runtime/config·ledger/buffer/state/checkpoint/log 전부 일치"
+else
+  echo "   resume = false / 신규 결과 경로 = $RESULTS"
+fi
 if [ "${#EXTRA[@]}" -gt 0 ]; then
   echo "   추가 인자(표시 전용, 계약 무관) = ${EXTRA[*]}"
 else
@@ -231,9 +254,16 @@ gate_node() {
 gate_node "$SRC_NODE" "저장소 소스"
 echo "[ok] 저장소 소스 게이트 5건 통과 (updates_per_step·learning_starts·_learning_starts·warmup·y축)"
 
-# ── 출력 충돌 ────────────────────────────────────────────────
-[ -e "$RESULTS" ] && fail "결과 경로가 이미 있다: $RESULTS (세션명을 바꿀 것)"
-echo "[ok] 결과 경로 신규"
+# ── 결과 경로 계약 ──────────────────────────────────────────
+if [ "$RESUME" -eq 1 ]; then
+  [ -d "$RESULTS" ] || fail "resume 할 기존 결과 디렉터리가 없다: $RESULTS"
+  [ -f "$INITIAL_PREFLIGHT" ] || fail "최초 preflight 가 없다: $INITIAL_PREFLIGHT"
+  echo "[ok] resume 대상 기존 결과 경로와 최초 preflight 존재"
+else
+  [ -e "$RESULTS" ] && fail "결과 경로가 이미 있다: $RESULTS (세션명을 바꿀 것)"
+  [ -e "$INITIAL_PREFLIGHT" ] && fail "preflight provenance 가 이미 있다: $INITIAL_PREFLIGHT (세션명을 바꿀 것)"
+  echo "[ok] 결과 경로 신규"
+fi
 
 # ── 기존 프로세스 부재 ───────────────────────────────────────
 # pgrep -f 는 **자기 자신과 부모의 명령줄**도 훑는다. 이 스크립트를 heredoc/eval 로 감싸
@@ -278,7 +308,12 @@ echo "[ok] installed config 계측 계약 8건 일치 (reset_offset·randomize_i
 # ── provenance (T9) ──────────────────────────────────────────────────────────
 # installed config 는 symlink 일 수 있다 (build 트리를 가리킨다) → 실경로도 남긴다.
 CFG_REAL="$(readlink -f "$CFG")"
-PREFLIGHT="$WS/results/payload_rl_stationary/${SESSION}_preflight.json"
+if [ "$RESUME" -eq 1 ]; then
+  RESUME_STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+  PREFLIGHT="$WS/results/payload_rl_stationary/${SESSION}_resume_preflight_${RESUME_STAMP}_$$.json"
+else
+  PREFLIGHT="$INITIAL_PREFLIGHT"
+fi
 sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1; }
 contract_json() {  # $1 = "k=v ..." → 관측값으로 만든 JSON object (T9 결함 2)
   local kv k got first=1
@@ -299,16 +334,23 @@ prov_json() {
   printf '{\n'
   printf '  "session": "%s",\n' "$SESSION"
   printf '  "utc": "%s",\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if [ "$RESUME" -eq 1 ]; then
+    printf '  "launch_mode": "resume",\n'
+    printf '  "initial_preflight": {"path": "%s", "sha256": "%s"},\n' \
+           "$INITIAL_PREFLIGHT" "$(sha "$INITIAL_PREFLIGHT")"
+  else
+    printf '  "launch_mode": "fresh",\n'
+  fi
   printf '  "launcher_sha256": "%s",\n' "$(sha "$0")"
   printf '  "installed_config": {"path": "%s", "realpath": "%s", "sha256": "%s"},\n' \
          "$CFG" "$CFG_REAL" "$(sha "$CFG_REAL")"
   printf '  "runtime_pkg": "%s",\n' "$RUNTIME_PKG"
   printf '  "runtime_module_sha256": {'
   local first=1 f
-  for f in sac_calibrator stationary_fsm mdp session_contract marker_tracker; do
-    [ -f "$RUNTIME_PKG/$f.py" ] || continue
+  for f in $RUNTIME_CONTRACT_MODULES; do
+    [ -f "$RUNTIME_PKG/$f" ] || continue
     [ $first -eq 1 ] || printf ','
-    printf '\n    "%s.py": "%s"' "$f" "$(sha "$RUNTIME_PKG/$f.py")"
+    printf '\n    "%s": "%s"' "$f" "$(sha "$RUNTIME_PKG/$f")"
     first=0
   done
   printf '\n  },\n'
@@ -319,7 +361,8 @@ prov_json() {
   printf '               "x_half": %s, "y_half": %s, "mass_half": %s,\n' \
          "$X_HALF" "$Y_HALF" "$MASS_HALF"
   printf '               "action_seed": %s, "action_schedule_len": %s,\n' "$SEED" "$SCHEDULE_LEN"
-  printf '               "behavior": "commanded_uniform_random"}\n'
+  printf '               "behavior": "commanded_uniform_random"},\n'
+  printf '  "resume_guard": %s\n' "$RESUME_REPORT"
   printf '}\n'
 }
 
@@ -348,12 +391,26 @@ RUNTIME_PKG="$(resolve_runtime_pkg || true)"
        site-packages 의 egg-link/.pth 대상을 확인하고, 사용자 승인 아래
        'bash scripts/sync_to_ws.sh --apply --build' 를 먼저 할 것"
 echo "[ok] 실행 모듈 경로: $RUNTIME_PKG"
-if [ "$PROV_ONLY" = "1" ]; then
+if [ "$PROV_ONLY" = "1" ] && [ "$RESUME" = "0" ]; then
   # 읽기 전용 진단: provenance JSON 만 내고 끝낸다. 파일을 쓰지 않고 노드를 띄우지 않으며
   # 계약 게이트를 우회하는 경로가 아니다 (수집으로 이어지지 않는다).
   prov_json
   exit 0
 fi
+
+# `--provenance-only` 는 불일치 자체를 관찰할 수 있게 예외로 두지만, `--check` 와 실 수집은
+# 반드시 같은 parity gate 를 지난다. sync/build 승인 전 stale 실행본으로 재시도하지 않는다.
+for f in $RUNTIME_CONTRACT_MODULES; do
+  src="$PROJECT/payload_rl/payload_rl/$f"
+  runtime="$RUNTIME_PKG/$f"
+  [ -f "$src" ] || fail "R120 계약 저장소 소스가 없다: $src"
+  [ -f "$runtime" ] || fail "R120 실행 모듈이 없다: $runtime — sync/build 필요"
+  cmp -s "$src" "$runtime" || fail "실행 모듈이 저장소 소스와 byte 불일치: $f
+       source:  $src (sha256 $(sha "$src"))
+       runtime: $runtime (sha256 $(sha "$runtime"))
+       사용자 승인 아래 sync/build 하기 전에는 --check/수집을 진행할 수 없다"
+done
+echo "[ok] R120 계약 모듈 source/runtime byte parity (${RUNTIME_CONTRACT_MODULES})"
 
 gate_node "$RUNTIME_PKG/sac_calibrator.py" "실행 모듈"
 echo "[ok] 실행 모듈 게이트 5건 통과 — 소스와 실행 대상이 같은 계약을 구현한다"
@@ -366,12 +423,34 @@ for tok in 'def online_updates_enabled' 'uniform_random' 'offline_after_collecti
 done
 echo "[ok] 실행 모듈 session_contract 필드 확인 (online_updates_enabled·uniform_random·offline_after_collection·planned_valid_trials)"
 
+# ── R120 resume artifact gate ────────────────────────────────────────────────
+# 실행 코드 안에도 복원 로직은 있지만 그것은 범용 crash recovery 다. 공식 R120 재개는 더 좁게,
+# WAIT_RETURN/IDLE 에서 끝난 세션이며 원본을 포함한 모든 분석 산출물이 서로 맞을 때만 허용한다.
+# checker 는 원장을 임시 복사본에서 열어 꼬리 수리 같은 쓰기가 실험 원본에 발생하지 않게 한다.
+if [ "$RESUME" -eq 1 ]; then
+  GUARD_PY="$HOME/torch_env/bin/python3"
+  [ -x "$GUARD_PY" ] || fail "resume guard Python이 없다: $GUARD_PY"
+  RESUME_REPORT="$(PYTHONPATH="$PROJECT/payload_rl${PYTHONPATH:+:$PYTHONPATH}" \
+    "$GUARD_PY" "$PROJECT/tools/check_r120_resume.py" \
+      --results "$RESULTS" --initial-preflight "$INITIAL_PREFLIGHT" \
+      --current-config "$CFG_REAL" --current-runtime-pkg "$RUNTIME_PKG" \
+      --seed "$SEED" --n-trials "$N_TRIALS" --schedule-len "$SCHEDULE_LEN" \
+      --learning-starts "$LEARNING_STARTS" --x-half "$X_HALF" \
+      --y-half "$Y_HALF" --mass-half "$MASS_HALF" --json)"
+  echo "[ok] R120 resume artifact 정합성: $RESUME_REPORT"
+fi
+
+if [ "$PROV_ONLY" = "1" ]; then
+  prov_json
+  exit 0
+fi
+
 PARAMS=(
   -p mode:=stationary -p lateral_source:=marker -p enable_marker:=true
   -p auto_continue:=false -p rich_display:=false
   -p ss_checkpoint_every_trials:=1
   -p results_dir:="$RESULTS"
-  -p resume:=false
+  -p resume:=$([ "$RESUME" -eq 1 ] && echo true || echo false)
   -p ss_n_trials:="$N_TRIALS"
   -p warmup_steps:="$WARMUP"
   -p updates_per_step:="$UPDATES_PER_STEP"
@@ -409,7 +488,7 @@ if [ "$CHECK" = "1" ]; then
 fi
 
 # provenance 를 먼저 남긴다 — 노드가 죽어도 무엇으로 돌렸는지 남아야 한다.
-[ -e "$PREFLIGHT" ] && fail "preflight provenance 가 이미 있다: $PREFLIGHT (세션명을 바꿀 것)"
+[ -e "$PREFLIGHT" ] && fail "preflight provenance 가 이미 있다: $PREFLIGHT"
 mkdir -p "$(dirname "$PREFLIGHT")"
 prov_json > "$PREFLIGHT"
 echo "[ok] provenance 기록: $PREFLIGHT"

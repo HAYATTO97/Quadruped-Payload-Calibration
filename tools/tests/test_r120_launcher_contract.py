@@ -32,6 +32,7 @@
   7. installed config 에서 보상 6계수·계측 8건을 검증한다 (T7·T8, fail-closed)
   8. provenance JSON (T9): launcher·installed config·실행 모듈 hash, 계약 객체,
      기동 전 기록, 세션명 slug 계약
+  9. R120 계약 모듈은 저장소 소스와 실행본이 byte-identical 이어야 한다
 """
 from __future__ import annotations
 
@@ -106,6 +107,11 @@ def main() -> int:
     check("EXTRA" in execline, "검증된 EXTRA 배열만 전달")
     check("PROTECTED_KEYS" in src and "ALLOWED_EXTRA_KEYS" in src,
           "보호/화이트리스트 목록 존재")
+    check("RUNTIME_CONTRACT_MODULES=" in src and "collection_integrity.py" in src
+          and "process_lifecycle.py" in src,
+          "R120 ledger·종료 handler 포함 실행 계약 모듈 목록 존재")
+    check('cmp -s "$src" "$runtime"' in src,
+          "--check/실 수집 공통 source-runtime byte parity 게이트")
 
     print("\n3) --check 가 정책 0회·학습 0회를 출력한다")
     with tempfile.TemporaryDirectory() as td:
@@ -300,6 +306,13 @@ def main() -> int:
             check({"path", "realpath", "sha256"} <= set(ic), "installed config provenance 3필드")
             check("sac_calibrator.py" in d.get("runtime_module_sha256", {}),
                   "실행 모듈 파일별 sha256")
+            check("collection_integrity.py" in d.get("runtime_module_sha256", {}),
+                  "ledger 실행 모듈 sha256")
+            # 설치 전 source-only 상태에서는 runtime에 파일이 아직 없을 수 있다.
+            if os.path.exists(os.path.join(d.get("runtime_pkg", ""),
+                                           "process_lifecycle.py")):
+                check("process_lifecycle.py" in d.get("runtime_module_sha256", {}),
+                      "종료 handler 실행 모듈 sha256")
             c = d.get("contract", {})
             check(c.get("n_trials") == 120 and c.get("updates_per_step") == 0
                   and c.get("behavior") == "commanded_uniform_random",

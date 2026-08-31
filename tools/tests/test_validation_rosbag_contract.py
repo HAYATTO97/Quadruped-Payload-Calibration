@@ -16,7 +16,12 @@ def main():
     assert "SS_ROSBAG_BLOCK" in fsm
     assert "self.node._publish_reference_line_viz()" in fsm
     assert "stderr=subprocess.STDOUT" in src and "stderr=subprocess.PIPE" not in src
-    assert "finally:\n        node.shutdown()" in src
+    install = "previous_handlers, shutdown_signal = install_graceful_shutdown_handlers(stop)"
+    construct = "node = SACCalibratorNode()"
+    assert install in src and construct in src
+    assert src.index(install) < src.index(construct)
+    assert "if node is not None:\n                node.shutdown()" in src
+    assert "restore_signal_handlers(previous_handlers)" in src
     for name in ("s2_lidar_stop_test.sh","s2_eval_lidar_rcb.sh"):
         launch=(ROOT/"scripts"/name).read_text()
         assert "enable_rosbag:=true" in launch

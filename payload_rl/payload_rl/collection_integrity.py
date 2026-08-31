@@ -285,17 +285,31 @@ class CensorLedger:
             return f"{what} draw 가 0..{max(idx)} 로 연속이 아니다 (빠짐 {missing[:8]})"
         return ""
 
-    def verify_against_schedule(self, schedule, tol: float = 1e-9) -> str:
-        """기록된 requested 가 불변 표의 해당 draw 와 같은지 (표 교체·오배치 탐지)."""
+    def verify_against_schedule(self, schedule, tol: Optional[float] = None) -> str:
+        """기록된 requested 가 불변 표의 해당 draw 와 같은지 (표 교체·오배치 탐지).
+
+        실제 행동 경로는 표의 float64 값을 ``np.float32`` 로 바꾼 뒤 원장에 기록한다.
+        따라서 기본 검사는 임의 오차 허용치 대신 표 원본 또는 그 **정확한 float32 실행 표현**
+        중 하나와 일치하는지만 본다. 명시적으로 ``tol`` 을 준 레거시 호출만 절대 오차 비교를
+        사용한다.
+        """
         for a in list(self.attempts) + self.unresolved_pending():
             try:
                 want = schedule.draw(a.draw_index)
             except Exception as e:
                 return f"draw {a.draw_index} 를 표에서 못 얻었다: {e}"
-            got = np.asarray(a.requested, dtype=float)
-            if not np.all(np.abs(got - np.asarray(want, dtype=float)) <= tol):
+            got = np.asarray(a.requested, dtype=np.float64)
+            want_source = np.asarray(want, dtype=np.float64)
+            want_executed = want_source.astype(np.float32).astype(np.float64)
+            if tol is None:
+                matched = (np.array_equal(got, want_source)
+                           or np.array_equal(got, want_executed))
+            else:
+                matched = bool(np.all(np.abs(got - want_source) <= tol))
+            if not matched:
                 return (f"draw {a.draw_index} 의 기록 행동이 표와 다르다: "
-                        f"{got.tolist()} vs {np.asarray(want).tolist()}")
+                        f"{got.tolist()} vs source={want_source.tolist()} "
+                        f"/ float32={want_executed.tolist()}")
         return ""
 
     def record(self, draw_index: int, trial_idx: int, condition: Optional[str],
@@ -317,6 +331,22 @@ class CensorLedger:
                 f"draw_index 가 뒤로 갔다: {draw_index} <= {self.attempts[-1].draw_index} "
                 "(중복·역순은 표집 순서를 깨뜨린다)")
         req = validate_action(requested, "requested")
+        pending = self.pending.get(int(draw_index))
+        if pending is not None:
+            if (pending.trial_idx != int(trial_idx)
+                    or pending.trial_uid != (None if trial_uid is None
+                                             else int(trial_uid))
+                    or pending.condition != condition):
+                raise ValueError(
+                    "final 메타데이터가 pending 과 다르다: "
+                    f"draw={draw_index} pending=(trial {pending.trial_idx}, "
+                    f"uid {pending.trial_uid}, condition {pending.condition!r}) "
+                    f"final=(trial {trial_idx}, uid {trial_uid}, condition {condition!r})")
+            if not np.allclose(np.asarray(pending.requested), np.asarray(req),
+                               rtol=0.0, atol=1e-12):
+                raise ValueError(
+                    f"final requested 가 pending 과 다르다: draw={draw_index} "
+                    f"{list(req)} != {list(pending.requested)}")
         cmd = None if commanded is None else validate_action(commanded, "commanded")
         mism: Tuple[AxisMismatch, ...] = ()
         if cmd is not None:

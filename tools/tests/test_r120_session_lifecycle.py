@@ -155,7 +155,8 @@ def one_trial(node, fsm, k, *, outcome=OUTCOME_RETAINED, crash_before_final=Fals
     """
     fsm._trial_idx = k + 1
     fsm.save_session_state()                       # `_begin_next_trial` 이 하는 일
-    act = node._action_schedule.draw(node._action_draw_index)
+    # 실제 calibrator/FSM 선택 경로와 같이 float32 로 실행·기록한다.
+    act = node._action_schedule.draw(node._action_draw_index).astype(np.float32)
     node._prev_action = act
     node._attempt_open = True
     ok = node.begin_attempt(draw_index=node._action_draw_index, trial_idx=k,

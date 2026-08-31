@@ -145,16 +145,48 @@ def main() -> int:
         check("crash_unresolved" in CENSOR_REASONS, "닫힌 사유에 crash_unresolved 포함")
         check(R.strict_prefix_check() == "", "0..1 연속")
 
+        M = CensorLedger()
+        M.record_pending(0, 7, "", a, trial_uid=70)
+        check(raises(M.record, 0, 8, "", a, OUTCOME_RETAINED,
+                     a, True, trial_uid=70),
+              "final trial_idx 가 pending 과 다르면 거부")
+        check(raises(M.record, 0, 7, "C", a, OUTCOME_RETAINED,
+                     a, True, trial_uid=70),
+              "final condition 이 pending 과 다르면 거부")
+        check(raises(M.record, 0, 7, "", [0.011, -0.02, 0.5],
+                     OUTCOME_RETAINED, a, True, trial_uid=70),
+              "final requested 가 pending 과 다르면 거부")
+        check(M.to_dict()["unresolved_pending"] == [0] and M.n_attempted == 0,
+              "메타데이터 불일치 뒤 pending 을 보존한다")
+
     print("\n2c) 원장 무결성 — prefix 유실·표 대조 (2026-08-25 F2)")
     with tempfile.TemporaryDirectory() as td:
         path = os.path.join(td, "strict.jsonl")
         S = CensorLedger(jsonl_path=path)
         sch = ActionSchedule(20260826, 0.04, 0.06, 2.0, 10)
         for i in range(4):
-            act = sch.draw(i)
+            # 실제 실행 경로는 표의 float64 행동을 float32 로 바꿔 원장에 기록한다.
+            act = sch.draw(i).astype(np.float32)
             S.record(i, i, "C", act, OUTCOME_RETAINED, commanded=act, apply_ok=True)
         check(S.strict_prefix_check() == "", "0..3 은 정상")
-        check(S.verify_against_schedule(sch) == "", "표와 일치")
+        check(S.verify_against_schedule(sch) == "",
+              "float32 실행 표현은 표와 일치")
+
+        exact = CensorLedger()
+        exact_action = sch.draw(0)
+        exact.record(0, 0, "C", exact_action, OUTCOME_RETAINED,
+                     commanded=exact_action, apply_ok=True)
+        check(exact.verify_against_schedule(sch) == "",
+              "float64 표 원본 기록도 호환")
+
+        changed = CensorLedger()
+        changed_action = sch.draw(0).astype(np.float32)
+        changed_action[0] = np.nextafter(
+            changed_action[0], np.float32(np.inf), dtype=np.float32)
+        changed.record(0, 0, "C", changed_action, OUTCOME_RETAINED,
+                       commanded=changed_action, apply_ok=True)
+        check(bool(changed.verify_against_schedule(sch)),
+              "float32 1 ULP 행동 변조도 거부")
         rows = [json.loads(x) for x in open(path) if x.strip()]
         with open(path, "w") as f:                     # draw 0 삭제
             for r in rows[1:]:

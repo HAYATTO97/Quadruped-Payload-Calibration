@@ -90,6 +90,7 @@ class FakeNode:
     _all_random_session = SACCalibratorNode._all_random_session
     ensure_collection_provenance = SACCalibratorNode.ensure_collection_provenance
     action_schedule_provenance = SACCalibratorNode.action_schedule_provenance
+    begin_attempt = SACCalibratorNode.begin_attempt
     record_attempt = SACCalibratorNode.record_attempt
     _open_censor_ledger = SACCalibratorNode._open_censor_ledger
 
@@ -114,6 +115,15 @@ def make_node(tmp: str, *, seed=SEED, warmup=120, trials=120) -> FakeNode:
         "results_dir": tmp,
         "ss_delta_x_range": 0.04, "ss_delta_y_range": 0.06, "ss_delta_mass_range": 2.0,
     })
+
+
+def open_attempt(node: FakeNode, action, trial_idx: int, condition="C") -> None:
+    node._prev_action = None  # 실제 stationary 경로의 node 필드 상태
+    node._trial_uid = trial_idx
+    node._attempt_open = True
+    assert node.begin_attempt(draw_index=node._action_draw_index,
+                              trial_idx=trial_idx, condition=condition,
+                              requested=action)
 
 
 def main() -> int:
@@ -145,14 +155,13 @@ def main() -> int:
         n._prev_action = a0
         n.record_attempt("user_discard", trial_idx=1, condition="C")
         check(n._action_draw_index == 0, "attempt 가 열려 있지 않으면 기록하지 않는다")
-        n._attempt_open = True
+        open_attempt(n, a0, 1)
         n.record_attempt("user_discard", trial_idx=1, condition="C")
         check(n._action_draw_index == 1, "폐기도 draw 를 소비한다")
         check(n._attempt_open is False, "기록하면 attempt 가 닫힌다")
         a1 = n._action_schedule.draw(n._action_draw_index)
         check(not np.allclose(a0, a1), "다음 trial 은 다음 행동을 받는다")
-        n._prev_action = a1
-        n._attempt_open = True
+        open_attempt(n, a1, 2)
         n.record_attempt(OUTCOME_RETAINED, trial_idx=2, condition="C",
                          commanded=[float(v) for v in a1], apply_ok=True)
         d = n._censor_ledger.to_dict()
@@ -160,6 +169,25 @@ def main() -> int:
               "원장 항등식", str(d["n_attempted"]))
         check(d["draw_index_contiguous"] is True, "draw_index 연속")
         check(os.path.exists(n._p("ss_censor_ledger_path")), "JSONL 이 디스크에 남는다")
+
+    print("\n2b) 실제 stationary 객체 경계 — pending 요청값으로 retained 마감")
+    with tempfile.TemporaryDirectory() as td:
+        n = make_node(td)
+        n.ensure_collection_provenance()
+        action = n._action_schedule.draw(0)
+        # 실기에서는 행동이 StationarySession._prev_action 에 있고,
+        # SACCalibratorNode._prev_action 은 walking 경로 필드라 None 이다.
+        open_attempt(n, action, 1, condition="")
+        check(n._censor_ledger.to_dict()["unresolved_pending"] == [0],
+              "실제 경로처럼 pending 기록")
+        n.record_attempt(OUTCOME_RETAINED, trial_idx=1, condition="",
+                         commanded=[float(v) for v in action], apply_ok=True)
+        d = n._censor_ledger.to_dict()
+        check(d["n_retained"] == 1 and d["unresolved_pending"] == [],
+              "node._prev_action 없이 pending→retained 마감",
+              f"retained={d['n_retained']} pending={d['unresolved_pending']}")
+        check(n._action_draw_index == 1 and n._attempt_open is False,
+              "마감 뒤 draw 소비·attempt close")
 
     print("\n3) 재시작 등가성 (세션 상태 왕복)")
     with tempfile.TemporaryDirectory() as td:
@@ -169,8 +197,7 @@ def main() -> int:
         for k in range(5):                        # 5 trial 진행 (3 보존 / 2 폐기)
             act = n._action_schedule.draw(n._action_draw_index)
             seq.append(act.copy())
-            n._prev_action = act
-            n._attempt_open = True
+            open_attempt(n, act, k)
             if k % 2 == 0:
                 n.record_attempt(OUTCOME_RETAINED, trial_idx=k, condition="C",
                                  commanded=[float(v) for v in act], apply_ok=True)
@@ -189,8 +216,7 @@ def main() -> int:
         m._action_draw_index = state["action_draw_index"]
         for k in range(5, 8):
             seq.append(m._action_schedule.draw(m._action_draw_index).copy())
-            m._prev_action = seq[-1]
-            m._attempt_open = True
+            open_attempt(m, seq[-1], k)
             m.record_attempt(OUTCOME_RETAINED, trial_idx=k, condition="C",
                              commanded=[float(v) for v in seq[-1]], apply_ok=True)
         ref = ActionSchedule(SEED, 0.04, 0.06, 2.0, SCHED_LEN)
@@ -216,8 +242,7 @@ def main() -> int:
         commanded = [0.04, 0.0, 0.0]              # offset 한계로 clip 된 상황
         mism = check_commanded_action(act, commanded)
         check(len(mism) == 1 and mism[0].axis == "dx", "명령 델타 불일치를 잡는다")
-        n._prev_action = np.array(act)
-        n._attempt_open = True
+        open_attempt(n, np.array(act), 1)
         n.record_attempt(OUTCOME_RETAINED, trial_idx=1, condition="C",
                          commanded=commanded, apply_ok=True)
         d = n._censor_ledger.to_dict()
@@ -239,8 +264,7 @@ def main() -> int:
 
         def do_trial(idx: int, retained: bool) -> None:
             act = n._action_schedule.draw(n._action_draw_index)
-            n._prev_action = act
-            n._attempt_open = True
+            open_attempt(n, act, idx)
             if retained:
                 n.record_attempt(OUTCOME_RETAINED, trial_idx=idx, condition="C",
                                  commanded=[float(v) for v in act], apply_ok=True)
@@ -271,8 +295,7 @@ def main() -> int:
         fsm = FakeFSM(n, session_trials=120)
         for k in range(SCHED_LEN):               # 100 valid + 80 폐기 = 시도 180
             act = n._action_schedule.draw(n._action_draw_index)
-            n._prev_action = act
-            n._attempt_open = True
+            open_attempt(n, act, k)
             if k < 100:
                 n.record_attempt(OUTCOME_RETAINED, trial_idx=k, condition="C",
                                  commanded=[float(v) for v in act], apply_ok=True)
