@@ -24,6 +24,7 @@ poll 마다 올리면 그 목적이 무너진다:
   2. 서로 다른 검출 프레임 3개가 연속 초과하면 abort 한다 (진짜 초과는 그대로 잡는다)
   3. 중간에 한계 아래로 돌아오면 카운터가 초기화된다
   4. 소스 수준: 카운터 증가가 프레임 신선도 검사 안에 있다
+  5. d_lateral 과 detection_time 을 한 원자 스냅샷에서 읽는다
 
 소스에서 판정 블록을 잘라 오므로 메서드/변수 이름이 바뀌면 여기서 ValueError 가 난다.
 """
@@ -47,8 +48,8 @@ class FakeTracker:
     def __init__(self): self.d_lat = float("nan"); self.det_t = 0.0
     def push(self, d_lat, det_t):
         self.d_lat = d_lat; self.det_t = det_t
-    def get_current_d_lateral(self): return self.d_lat
-    def get_last_detection_time(self): return self.det_t
+    def get_current_motion_snapshot(self):
+        return {"d_lateral": self.d_lat, "detection_time": self.det_t}
 
 
 class FakeNode:
@@ -86,13 +87,15 @@ class Guard:
 
 
 # 소스에서 판정 블록 추출 → Guard.poll 로 만든다
-_BEGIN = "        d_lat_now = self.node.marker_tracker.get_current_d_lateral()"
+_BEGIN = '        d_lat_now = marker_snap["d_lateral"]'
 _END = "        # NaN(일시 미검출) 프레임은 카운터를 유지한다."
 if _BEGIN not in src or _END not in src:
     raise ValueError("판정 블록을 못 찾았다 — stationary_fsm.py 가 바뀌었다")
 block = src[src.index(_BEGIN):src.index(_END)]
 ns = {"math": __import__("math")}
-exec("class _P:\n    def poll(self):\n" + block + "\n        return None", ns)
+exec("class _P:\n    def poll(self):\n"
+     "        marker_snap = self.node.marker_tracker.get_current_motion_snapshot()\n"
+     + block + "\n        return None", ns)
 Guard.poll = ns["_P"].poll
 
 
@@ -155,6 +158,21 @@ def main():
             print("  5) 실패: 신선도 검사보다 카운터 증가가 먼저다"); ok = False
     else:
         print("  5) 실패: is_new_frame 가드가 사라졌다"); ok = False
+
+    # 6) 안전 판정값은 callback interleave 가 불가능한 단일 스냅샷에서 온다.
+    poll_src = src[src.index(
+        "        marker_snap = self.node.marker_tracker.get_current_motion_snapshot()"
+    ):src.index(_END)]
+    poll_code = "\n".join(
+        line for line in poll_src.splitlines()
+        if not line.lstrip().startswith("#"))
+    old_reads = ("get_current_d_lateral()", "get_last_detection_time()",
+                 "get_current_distance_to_marker()", "get_current_forward_dist()")
+    if ("get_current_motion_snapshot()" in poll_code
+            and not any(read in poll_code for read in old_reads)):
+        print("  6) 안전 판정이 단일 원자 스냅샷을 사용함 — OK")
+    else:
+        print("  6) 실패: 안전 판정에 분리 getter 호출이 남아 있음"); ok = False
 
     print("전부 통과" if ok else "실패 있음")
     return 0 if ok else 1

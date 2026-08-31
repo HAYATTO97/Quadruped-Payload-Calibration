@@ -134,7 +134,11 @@ class StationarySession:
         self._ref_refreshed = False
         self._ref_n_frames = -1
         # 이 trial 의 전진 구간 지표 dict (marker_tracker.get_forward_phase_metrics)
+        # 출처와 절단 여부를 함께 들고 다닌다 — 값만 남기면 정상 4m 측정과 조기종료
+        # 측정을 사후에 구별할 수 없다 (2026-08-31 결정). 소비는 **한 번**이다.
         self._fwd_metrics = None
+        self._fwd_metrics_source = ""
+        self._fwd_truncated = False
 
     # ═══════════════════════════════════════════
     # Public API — Node 가 호출
@@ -726,7 +730,8 @@ class StationarySession:
                         try:
                             led.record(pa.draw_index, pa.trial_idx, pa.condition,
                                        pa.requested, "crash_unresolved",
-                                       note="pending_without_final")
+                                       note="pending_without_final",
+                                       trial_uid=pa.trial_uid)
                             self.node.get_logger().warn(
                                 f"미확정 pending draw {pa.draw_index} 를 crash_unresolved 로 "
                                 "닫는다 (재사용 금지)")
@@ -1073,6 +1078,8 @@ class StationarySession:
         self._ref_refreshed = False
         self._ref_n_frames = -1
         self._fwd_metrics = None
+        self._fwd_metrics_source = ""
+        self._fwd_truncated = False
         self._lidar_trajectory = None
 
         # ── 이 trial 의 조건 결정 ──
@@ -1741,6 +1748,8 @@ class StationarySession:
         if self._lidar_trajectory is not None:
             self._lidar_trajectory.add(snapshot)
             self._fwd_metrics = self._lidar_trajectory.metrics()
+            self._fwd_metrics_source = "lidar"
+            self._fwd_truncated = False
         n_used = int((self._fwd_metrics or {}).get("n_used", 0))
         if n_used < int(self.node._p("ss_min_frames_forward")):
             self.node._log_event(
@@ -1834,8 +1843,13 @@ class StationarySession:
                 self._abort_forward_with_penalty("lidar_timeout", d_lat=NAN)
             return
 
+        # 아래 안전/거리 판정은 반드시 같은 검출 프레임을 본다. d_lateral 과
+        # detection_time 을 따로 읽으면 marker callback 이 두 호출 사이에 들어와
+        # 실제 연속 초과 프레임 하나를 건너뛸 수 있다.
+        marker_snap = self.node.marker_tracker.get_current_motion_snapshot()
+
         # 마커 연속 미검출 체크 (age 기준)
-        age = self.node.marker_tracker.get_detection_age()
+        age = marker_snap["age_sec"]
         max_age = float(self.node._p("ss_marker_forward_max_age"))
         if age > max_age:
             self._marker_lost_count += 1
@@ -1863,10 +1877,10 @@ class StationarySession:
         # trial 이 종료되고 보상 −132 를 받았다. 나머지 20건은 진짜 초과였다.
         # → 프레임 타임스탬프가 바뀔 때만 센다. 검출/poll Hz 가 어떻게 바뀌어도
         #   "서로 다른 관측 N개" 라는 의미가 유지된다.
-        d_lat_now = self.node.marker_tracker.get_current_d_lateral()
+        d_lat_now = marker_snap["d_lateral"]
         max_d = float(self.node._p("max_d_lateral_m"))
         if not math.isnan(d_lat_now):
-            det_t = self.node.marker_tracker.get_last_detection_time()
+            det_t = marker_snap["detection_time"]
             is_new_frame = det_t != self._dlat_last_det_t
             if abs(d_lat_now) > max_d:
                 if is_new_frame:
@@ -1895,19 +1909,19 @@ class StationarySession:
                 f"  [forward] d_lat={d_str}m yaw={y_str}deg (limit ±{max_d}m)")
 
         # 마커가 너무 가까우면 충돌 방지로 전진 중지
-        dist_m = self.node.marker_tracker.get_current_distance_to_marker()
+        dist_m = marker_snap["distance_m"]
         min_dist = float(self.node._p("ss_min_marker_dist_m"))
         if not math.isnan(dist_m) and dist_m < min_dist:
             self.node.get_logger().warn(
                 f"마커 {dist_m:.2f}m < 최소거리 {min_dist}m — 전진 중지")
             traveled_est = NAN
-            fwd_now = self.node.marker_tracker.get_current_forward_dist()
+            fwd_now = marker_snap["forward_dist"]
             if not math.isnan(fwd_now) and self._forward_start_fwd is not None:
                 traveled_est = fwd_now - self._forward_start_fwd
             self._forward_finish(traveled_est)
             return
 
-        fwd_now = self.node.marker_tracker.get_current_forward_dist()
+        fwd_now = marker_snap["forward_dist"]
         if math.isnan(fwd_now):
             # 마커 일시 미검출. 위 grace 체크가 처리한다.
             pass
@@ -1992,6 +2006,59 @@ class StationarySession:
             f"heading 오차={final.heading_error_deg:+.2f}deg. "
             "로봇을 출발선으로 복귀한 뒤 [f]/Enter ===\n")
 
+    def _consume_forward_metrics_once(self) -> None:
+        """전진 중 모은 marker 프레임을 **한 번만** 지표로 바꾼다 (abort 경로용).
+
+        예전에는 abort 에서 `stop_collecting()` 만 불러 버퍼를 방치했다. 그래서 live abort
+        행은 `_fwd_metrics=None` 으로 stats 지표 7개가 전부 NaN 이 됐고, R120 v4 의 P 5행
+        (uid 16/20/22/30/42)에서 B 응답이 결측됐다. 프레임 자체는 남아 있었으므로 원인은
+        데이터 부재가 아니라 **추출 호출 누락**이었다 (2026-08-31 확인).
+
+        다만 무조건 추출하면 두 경로가 깨진다:
+          - settle abort(`_forward_finish`)는 **이미** 추출하고 버퍼를 비운 뒤 abort 로
+            온다 → 재추출은 빈 dict 를 돌려주고 **유한한 값을 NaN 으로 파괴**한다.
+          - lidar 경로는 `_fwd_metrics` 를 `_lidar_trajectory.metrics()` 로 채운다 →
+            marker 지표로 덮으면 다른 센서 값이 같은 열에 섞인다.
+        그래서 **이미 값이 있으면 손대지 않고**, 나아가 **marker 모드일 때만** 소비한다.
+
+        보상은 이 지표에서 나오지 않는다 — abort 보상은 인자 `d_lat` 과
+        `mdp.compute_reward()` 로 계산된다. 즉 이 메서드는 동결된 보상 계약을 건드리지 않고
+        stats 지표 열만 채운다.
+        """
+        if self._fwd_metrics is not None:
+            return
+        # **센서 출처 확인이 먼저다.** lidar 모드에서는 `_lidar_trajectory.metrics()` 가
+        # 채워지기 **전에** abort 로 들어오는 경로가 있다 (`_finish_lidar_marker_matched`
+        # 의 `final.action != "success"`, `_poll_lidar_braking` settle 실패, guard/timeout).
+        # 그때 marker 지표로 채우면 lidar 모드 trial 의 stats 열에 marker 값이 들어간다 —
+        # `_fwd_metrics is None` 검사만으로는 이 구멍이 막히지 않는다
+        # (Codex `20260831_163652` F1). 값을 만들지 않고 수집만 정리한다.
+        if str(self.node._p("ss_forward_distance_source")) == "lidar_wall":
+            try:
+                self.node.marker_tracker.stop_collecting()
+            except Exception as e:
+                self.node.get_logger().debug(
+                    f"abort_forward: stop_collecting 실패: {e}")
+            return
+        try:
+            met = self.node.marker_tracker.get_forward_phase_metrics(
+                max_d_lateral_m=float(self.node._p("max_d_lateral_m")))
+        except Exception as e:
+            self.node.get_logger().debug(
+                f"abort_forward: forward metrics 추출 실패: {e}")
+            try:
+                self.node.marker_tracker.stop_collecting()
+            except Exception as e2:
+                self.node.get_logger().debug(
+                    f"abort_forward: stop_collecting 실패: {e2}")
+            return
+        if int((met or {}).get("n_used", 0)) > 0:
+            self._fwd_metrics = met
+            self._fwd_metrics_source = "marker_abort"
+            # 조기종료라 관측 구간이 잘렸고 settle 프레임도 없다.
+            self._fwd_truncated = True
+        # 프레임이 없으면 값을 만들지 않는다 (조용한 0 금지) — source 는 빈 문자열로 남는다.
+
     def _abort_forward_with_penalty(self, reason: str, d_lat: float, *,
                                     twist_already_stopped: bool = False,
                                     lidar_final=None) -> None:
@@ -2005,11 +2072,7 @@ class StationarySession:
         if not twist_already_stopped:
             self.node._stop_twist()
 
-        # 수집 중이던 marker 프레임 폐기
-        try:
-            self.node.marker_tracker.stop_collecting()
-        except Exception as e:
-            self.node.get_logger().debug(f"abort_forward: stop_collecting 실패: {e}")
+        self._consume_forward_metrics_once()
 
         # marker_lost 분류
         # 마커 소실 원인은 (a)진짜 횡드리프트 (b)근거리 검출한계 (c)일시 빛반사/블러
@@ -2177,11 +2240,34 @@ class StationarySession:
         time.sleep(float(self.node._p("ss_post_forward_settle_sec")))
 
         # 전진 중 모은 프레임 지표 추출 (평균/RMS 외에 치우침·드리프트·종점도 함께)
-        met = self.node.marker_tracker.get_forward_phase_metrics()
+        max_d = float(self.node._p("max_d_lateral_m"))
+        consec = int(self.node._p("ss_dlat_limit_consec_frames"))
+        met = self.node.marker_tracker.get_forward_phase_metrics(
+            max_d_lateral_m=max_d)
         self._fwd_metrics = met
+        self._fwd_metrics_source = "marker_normal"
+        self._fwd_truncated = False
         n_used = int(met["n_used"])
         d_lat_mean, d_lat_rms = met["mean_abs"], met["rms"]
         fwd_mean, dist_mean = met["fwd_mean"], met["dist_mean"]
+
+        # poll timer 를 끈 직후에도 marker callback 은 settle 동안 계속 프레임을
+        # 수집한다. 전체 검출 순서를 다시 확인해 정지 직전 race 로 놓친 연속 초과를
+        # success transition 으로 보존하지 않는다.
+        max_over_run = int(met.get("max_consecutive_over_limit", 0))
+        if max_over_run >= consec:
+            d_lat_peak = float(met["max_abs"])
+            self.node.get_logger().warn(
+                f"settle 포함 d_lateral > {max_d}m 연속 {max_over_run} 프레임 "
+                f"— success 대신 안전 실패로 기록")
+            self.node._log_event(
+                "SS_DLAT_SETTLE_ABORT",
+                f"trial={self._trial_idx} max_run={max_over_run} "
+                f"max_abs={d_lat_peak:.4f} limit={max_d:.4f}")
+            self._abort_forward_with_penalty(
+                "d_lateral_limit", d_lat=d_lat_peak,
+                twist_already_stopped=True)
+            return
 
         if n_used < int(self.node._p("ss_min_frames_forward")):
             self.node.get_logger().error(
@@ -2312,6 +2398,8 @@ class StationarySession:
         """stats CSV 의 확장 지표 컬럼. 측정 전 폐기 trial 은 전부 NaN 으로 남는다."""
         m = self._fwd_metrics or {}
         return {
+            "fwd_metrics_source": self._fwd_metrics_source,
+            "fwd_truncated": bool(self._fwd_truncated),
             "d_lat_rms": m.get("rms", NAN),
             "d_lat_max_abs": m.get("max_abs", NAN),
             "d_lat_bias": m.get("bias", NAN),

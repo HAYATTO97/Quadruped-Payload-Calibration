@@ -425,6 +425,36 @@ class MarkerReferenceLineTracker:
                 return NAN
             return self._compute_d_lateral_xz(pos)
 
+    def get_current_motion_snapshot(self) -> dict:
+        """전진 안전 판정에 필요한 최신 검출값을 한 lock 에서 읽는다.
+
+        개별 ``get_current_*`` 호출 사이에 marker callback 이 들어오면 d_lateral 과
+        detection_time 이 서로 다른 프레임에서 올 수 있다. 연속 프레임 한계 가드는
+        그 조합을 쓰면 실제 3개 초과 프레임을 2개로 셀 수 있으므로, 안전 판정자는
+        이 원자 스냅샷 하나만 사용해야 한다.
+
+        Returns dict: d_lateral, forward_dist, distance_m, detection_time, age_sec
+        """
+        with self._lock:
+            det_t = float(self._last_detection_time)
+            age = time.time() - det_t if det_t > 0.0 else 1e9
+            d_lat = NAN
+            fwd = NAN
+            dist = NAN
+            pos = self._last_pos_marker
+            if age <= self._detection_max_age_sec and not np.any(np.isnan(pos)):
+                dist = float(np.linalg.norm(pos))
+                if self._ref_set:
+                    d_lat = self._compute_d_lateral_xz(pos)
+                    fwd = self._compute_forward_xz(pos)
+            return {
+                "d_lateral": d_lat,
+                "forward_dist": fwd,
+                "distance_m": dist,
+                "detection_time": det_t,
+                "age_sec": age,
+            }
+
     def get_detection_age(self) -> float:
         """최근 검출로부터 경과 시간(초). 검출 이력이 없으면 매우 큰 값."""
         with self._lock:
@@ -469,7 +499,8 @@ class MarkerReferenceLineTracker:
                 "age_sec": age,
             }
 
-    def get_forward_phase_metrics(self) -> dict:
+    def get_forward_phase_metrics(
+            self, max_d_lateral_m: Optional[float] = None) -> dict:
         """전진 phase 를 끝내고 프레임 단위 지표를 한 번에 낸다 (수집 버퍼를 비운다).
 
         평균 |d_lateral| 하나로는 구분되지 않는 것들이 있어 함께 낸다:
@@ -481,6 +512,8 @@ class MarkerReferenceLineTracker:
             조기 종료로 구간이 짧아진 trial 이 좋아 보이는 편향을 피할 수 있다.
           - `d_lat_end` — 마지막 0.25m 평균. "3m 가면 얼마나 벗어나나" 에 직접 답한다.
           - `max_abs` — 진짜 최댓값. 안전 한계(max_d_lateral_m)와의 여유를 보려면 필요하다.
+          - `max_consecutive_over_limit` — 원래 검출 순서에서 안전 한계를 연속 초과한
+            최대 프레임 수. 정지 명령 뒤 settle 중 들어온 프레임까지 포함한다.
 
         실패(기준선 없음/검출 0) 시 n_used=0 이고 나머지는 NAN.
         """
@@ -519,7 +552,25 @@ class MarkerReferenceLineTracker:
             "drift_cm_per_m": NAN,
             "resid_sd": NAN,
             "d_lat_end": NAN,
+            "max_consecutive_over_limit": 0,
         }
+
+        # polling 이 끝난 뒤 settle 중 들어온 검출도 같은 수집 버퍼에 있다. 원래
+        # 프레임 순서에서 연속 초과를 다시 세어 TOCTOU/정지 직전 race 로 놓친 안전
+        # 실패가 정상 success transition 으로 보존되는 것을 막는다.
+        if (max_d_lateral_m is not None
+                and math.isfinite(float(max_d_lateral_m))
+                and float(max_d_lateral_m) >= 0.0):
+            limit = float(max_d_lateral_m)
+            run = 0
+            max_run = 0
+            for value in d:
+                if abs(float(value)) > limit:
+                    run += 1
+                    max_run = max(max_run, run)
+                else:
+                    run = 0
+            m["max_consecutive_over_limit"] = max_run
 
         # 드리프트 기울기 — 구간이 너무 짧으면 기울기가 노이즈에 지배되므로 내지 않는다
         if n >= 3 and m["span_m"] >= 0.5:
@@ -540,7 +591,7 @@ class MarkerReferenceLineTracker:
             "n_used": 0, "mean_abs": NAN, "rms": NAN, "max_abs": NAN,
             "bias": NAN, "sd": NAN, "fwd_mean": NAN, "dist_mean": NAN,
             "span_m": NAN, "drift_cm_per_m": NAN, "resid_sd": NAN,
-            "d_lat_end": NAN,
+            "d_lat_end": NAN, "max_consecutive_over_limit": 0,
         }
 
     def get_forward_phase_stats(self) -> Tuple[float, float, float, float, int]:

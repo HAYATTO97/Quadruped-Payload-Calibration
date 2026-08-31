@@ -98,6 +98,9 @@ from payload_rl.collection_integrity import (
     ActionSchedule, CensorLedger, OUTCOME_RETAINED, check_commanded_action,
     validate_seed,
 )
+from payload_rl.process_lifecycle import (
+    install_graceful_shutdown_handlers, restore_signal_handlers,
+)
 from payload_rl.session_contract import build_session_contract
 from payload_rl.lidar_wall_guard import snapshot_from_state
 from payload_rl.marker_tracker import MarkerReferenceLineTracker
@@ -563,6 +566,9 @@ class SACCalibratorNode(Node):
                     #   d_lat_rms = 같은 값, d_lat_max_abs = 진짜 최댓값
                     "d_lat_rms,d_lat_max_abs,d_lat_bias,d_lat_resid_sd,"
                     "drift_cm_per_m,d_lat_end,span_m,"
+                    # 지표 출처와 절단 여부. 출처가 없으면 정상 4m 측정과 조기종료
+                    # 측정을 사후에 구별할 수 없다 (2026-08-31).
+                    "fwd_metrics_source,fwd_truncated,"
                     # 라이다 병행 계측 (trial 종료 시점의 마지막 표본. 시계열은
                     # lidar_room CSV 를 t_ros 로 조인) — 노드 미기동이면 NaN
                     "lidar_t,lidar_valid,lidar_x,lidar_y,lidar_yaw,"
@@ -1985,14 +1991,36 @@ class SACCalibratorNode(Node):
                 "R120 계약인데 검열 원장이 없다 — 보존/폐기를 기록할 수 없다")
             self.get_logger().error(f"[정합성 실패] {self._collection_fatal}")
             return
-        if self._censor_ledger is None or self._prev_action is None:
+        if self._censor_ledger is None:
             self._attempt_open = False
+            return
+        draw_index = int(self._action_draw_index)
+        pending = self._censor_ledger.pending.get(draw_index)
+        if self._action_schedule is not None and pending is None:
+            self._collection_fatal = (
+                f"원장 기록 실패({outcome}): draw {draw_index} pending 이 없다 — "
+                "적용 전 기록 계약이 깨졌다")
+            self.get_logger().error(f"[정합성 실패] {self._collection_fatal}")
+            self._log_event("SS_LEDGER_FAIL", f"{outcome}:missing_pending:{draw_index}")
+            return
+        # stationary 행동은 StationarySession._prev_action 에 있고 node._prev_action 은
+        # walking 경로 필드다. 적용 전에 durable 하게 저장한 pending requested 를 원본으로
+        # 써야 두 객체의 필드 분리 때문에 final 이 조용히 누락되지 않는다.
+        if pending is not None:
+            requested = [float(v) for v in pending.requested]
+        elif self._prev_action is not None:       # 표 없는 레거시 경로 호환
+            requested = [float(v) for v in self._prev_action]
+        else:
+            self._collection_fatal = (
+                f"원장 기록 실패({outcome}): requested 행동을 복원할 수 없다")
+            self.get_logger().error(f"[정합성 실패] {self._collection_fatal}")
+            self._log_event("SS_LEDGER_FAIL", f"{outcome}:missing_requested")
             return
         try:
             self._censor_ledger.record(
-                draw_index=int(self._action_draw_index), trial_idx=int(trial_idx),
+                draw_index=draw_index, trial_idx=int(trial_idx),
                 condition=condition,
-                requested=[float(v) for v in self._prev_action],
+                requested=requested,
                 outcome=outcome,
                 commanded=None if commanded is None else [float(v) for v in commanded],
                 apply_ok=apply_ok, note=note, trial_uid=int(self._trial_uid))
@@ -2783,6 +2811,7 @@ class SACCalibratorNode(Node):
                      d_lat_bias=float("nan"), d_lat_resid_sd=float("nan"),
                      drift_cm_per_m=float("nan"), d_lat_end=float("nan"),
                      span_m=float("nan"),
+                     fwd_metrics_source="", fwd_truncated=False,
                      lidar_stop_command_x=float("nan"),
                      lidar_final_x=float("nan"),
                      lidar_final_dlat=float("nan"),
@@ -2802,6 +2831,11 @@ class SACCalibratorNode(Node):
         - `d_lat_bias`(부호 있는 평균) / `d_lat_resid_sd`(추세 제거 잔차 sd): 치우침과 흔들림 분리.
         - `drift_cm_per_m`: d_lateral 대 진행거리 회귀 기울기. 측정 구간 길이에 둔감하다.
         - `d_lat_end`: 마지막 0.25m 평균 (종점 편차). `span_m`: 지표를 낸 구간 길이.
+        - `fwd_metrics_source`: 지표가 어느 경로에서 나왔는가 —
+          `marker_normal`(정상 4m + settle) / `marker_abort`(조기종료, 절단) /
+          `lidar`(라이다 궤적) / 빈 문자열(측정 전 폐기). **출처 없이 값만 적으면
+          정상행과 절단행이 사후 구별 불가**다 (2026-08-31 결정).
+        - `fwd_truncated`: 조기종료로 관측 구간이 잘렸는가 (0/1).
         """
         melon_fields = ["", "", "", "", "", ""]
         if self._stationary is not None:
@@ -2827,7 +2861,9 @@ class SACCalibratorNode(Node):
                     f"{int(bool(ref_refreshed))},{ref_n_frames},"
                     f"{d_lat_rms:.4f},{d_lat_max_abs:.4f},{d_lat_bias:.4f},"
                     f"{d_lat_resid_sd:.4f},{drift_cm_per_m:.4f},"
-                    f"{d_lat_end:.4f},{span_m:.4f},{self._lidar_row()},"
+                    f"{d_lat_end:.4f},{span_m:.4f},"
+                    f"{fwd_metrics_source},{int(bool(fwd_truncated))},"
+                    f"{self._lidar_row()},"
                     f"{self._true_mass_kg:.4f},{','.join(melon_fields)},"
                     f"{lidar_stop_command_x:.4f},{lidar_final_x:.4f},"
                     f"{lidar_final_dlat:.4f},{lidar_heading_error_deg:.4f},"
@@ -2915,16 +2951,23 @@ class SACCalibratorNode(Node):
         if self._bag_proc:
             try:
                 os.killpg(os.getpgid(self._bag_proc.pid), signal.SIGINT)
-                self._bag_proc.wait(timeout=15.0)
-            except Exception:
+                # rosbag2 가 metadata 를 flush 한 뒤 stdin keyboard thread/futex 에 남는
+                # 실측 사례가 있었다. 5초 안에 process 가 끝나지 않으면 TERM 으로 올린다.
+                self._bag_proc.wait(timeout=5.0)
+            except (Exception, KeyboardInterrupt):
+                # 종료 중 Ctrl+C를 한 번 더 눌러도 cleanup 자체를 빠져나가면 안 된다.
                 try:
                     os.killpg(os.getpgid(self._bag_proc.pid), signal.SIGTERM)
                     self._bag_proc.wait(timeout=5.0)
-                except Exception:
-                    try: os.killpg(os.getpgid(self._bag_proc.pid), signal.SIGKILL)
-                    except Exception: pass
-                    try: self._bag_proc.wait(timeout=2.0)
-                    except Exception: pass
+                except (Exception, KeyboardInterrupt):
+                    try:
+                        os.killpg(os.getpgid(self._bag_proc.pid), signal.SIGKILL)
+                    except Exception:
+                        pass
+                    try:
+                        self._bag_proc.wait(timeout=2.0)
+                    except (Exception, KeyboardInterrupt):
+                        pass
             self._bag_proc = None
         if getattr(self, "_bag_log_stream", None):
             self._bag_log_stream.close(); self._bag_log_stream = None
@@ -3551,31 +3594,49 @@ def main(args=None):
     faulthandler.register(signal.SIGUSR1, all_threads=True, chain=False)
 
     rclpy.init(args=args)
-    node = SACCalibratorNode()
-
-    # MultiThreadedExecutor — IMU/marker/set_param 이 timer 콜백과 병렬 실행 가능
-    # (ReentrantCallbackGroup 에 붙은 콜백만 실제로 병렬. default group 은 serial)
-    executor = MultiThreadedExecutor(num_threads=3)
-    executor.add_node(node)
-
     stop = threading.Event()
-    key_t = threading.Thread(target=_key_listener, args=(node, stop), daemon=True)
-    key_t.start()
+    # 터미널 창을 닫으면 SIGHUP, service/외부 종료는 보통 SIGTERM 이다. 기본 handler 는
+    # Python 을 즉시 끝내 `finally -> node.shutdown() -> _stop_rosbag()` 을 건너뛴다.
+    # rosbag 은 별도 session(os.setsid)이라 부모만 죽으면 orphan 으로 남으므로, 두 신호를
+    # main-loop 종료 요청으로 바꾼다. rosbag 시작보다 먼저 설치해 startup 창도 막는다.
+    previous_handlers, shutdown_signal = install_graceful_shutdown_handlers(stop)
+    node = None
+    executor = None
 
     try:
+        node = SACCalibratorNode()
+
+        # MultiThreadedExecutor — IMU/marker/set_param 이 timer 콜백과 병렬 실행 가능
+        # (ReentrantCallbackGroup 에 붙은 콜백만 실제로 병렬. default group 은 serial)
+        executor = MultiThreadedExecutor(num_threads=3)
+        executor.add_node(node)
+
+        key_t = threading.Thread(target=_key_listener, args=(node, stop), daemon=True)
+        key_t.start()
+
         while rclpy.ok() and not stop.is_set():
             executor.spin_once(timeout_sec=0.1)
     except KeyboardInterrupt:
         print("\n  Ctrl+C — saving checkpoint...")
-        node.shutdown()
+        if node is not None:
+            node.shutdown()
     finally:
-        node.shutdown()
-        executor.shutdown()
-        node.destroy_node()
-        if rclpy.ok():
-            rclpy.shutdown()
-        sys.stdout.write("\033[?25h")
-        print("\nSAC Calibrator ended.")
+        try:
+            if shutdown_signal["signal"] is not None:
+                print(f"\n  signal {shutdown_signal['signal']} — saving and stopping rosbag...")
+            if node is not None:
+                node.shutdown()
+        finally:
+            if executor is not None:
+                executor.shutdown()
+            if node is not None:
+                node.destroy_node()
+            if rclpy.ok():
+                rclpy.shutdown()
+            # cleanup 중 같은 신호가 다시 와도 즉시 사망하지 않게 가장 마지막에 복원한다.
+            restore_signal_handlers(previous_handlers)
+            sys.stdout.write("\033[?25h")
+            print("\nSAC Calibrator ended.")
 
 
 if __name__ == "__main__":
