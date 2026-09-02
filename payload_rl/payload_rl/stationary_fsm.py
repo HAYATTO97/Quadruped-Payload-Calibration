@@ -51,6 +51,8 @@ NAN = float("nan")
 # A1 만 정책을 호출하고, A1 에서만 policy clip 이 허용된 기록 사건이다(R120 은 계약 위반).
 from payload_rl import exploratory_c as EXPC          # noqa: E402
 
+# 동결 프로토콜(탐색 C v3 / A0 v1 …)은 `EXPC.protocol_for_schedule()` 이 스케줄과 **정확히**
+# 일치하는 하나를 고른다. 아래 별칭은 v3 호환용(테스트 import)이며 런타임 판단은 protocol 객체다.
 EXPLORATORY_C_ARMS = EXPC.ARMS
 EXPLORATORY_C_FIXED_DELTA = EXPC.FIXED_DELTA
 EXPLORATORY_C_CLIP_ALLOWED = EXPC.POLICY_ARMS
@@ -317,9 +319,20 @@ class StationarySession:
             pin = ""
         loaded = str(getattr(self.node, "_eval_loaded_ckpt_sha256", "") or "")
         ckpt_err = ""
-        if len(pin) != 64 or any(c not in "0123456789abcdef" for c in pin):
+        proto = self._protocol()
+        # protocol_id pin: 비어 있으면 v3(legacy 런처)만 허용, 그 외는 정확히 일치해야 한다
+        try:
+            proto_pin = str(self.node._p("ss_expc_protocol") or "").strip()
+        except Exception:
+            proto_pin = ""
+        if proto_pin and proto_pin != proto.protocol_id:
+            ckpt_err = (f"ss_expc_protocol pin {proto_pin!r} 이 스케줄의 프로토콜 "
+                        f"{proto.protocol_id!r} 와 다르다")
+        elif not proto_pin and proto.protocol_id != EXPC.C_V3.protocol_id:
+            ckpt_err = f"프로토콜 {proto.protocol_id} 는 ss_expc_protocol pin 이 필수다"
+        elif len(pin) != 64 or any(c not in "0123456789abcdef" for c in pin):
             ckpt_err = "eval_ckpt_sha256 pin 이 64-hex 가 아니다"
-        elif pin != EXPC.CKPT_SHA256:
+        elif pin != proto.ckpt_sha256:
             ckpt_err = "eval_ckpt_sha256 pin 이 동결 checkpoint 와 다르다"
         elif loaded != pin:
             ckpt_err = ("노드가 pin 된 checkpoint 를 로드하지 않았다 "
@@ -327,7 +340,9 @@ class StationarySession:
                         "eval_ckpt_path 가 필요하다")
         if ckpt_err:
             self.node.get_logger().error(f"[STATIONARY] {ckpt_err} — 세션을 시작하지 않는다")
-            self.node._log_event("SS_SESSION_REFUSED", "ckpt:not_loaded")
+            self.node._log_event("SS_SESSION_REFUSED",
+                                 "protocol:pin" if "ss_expc_protocol" in ckpt_err or
+                                 "protocol" in ckpt_err.split(" ")[0] else "ckpt:not_loaded")
             self.node._collection_fatal = f"checkpoint 정체: {ckpt_err}"
             return False
         st, err = self._replay_event_file()
@@ -382,8 +397,9 @@ class StationarySession:
         self._segment_seq = 0
         ok = self._append_event("session_header", {
             "resumes_segment_id": prev_segment,
-            "prereg_sha256": EXPC.PREREG_SHA256,
-            "sequence_sha256": EXPC.SEQUENCE_SHA256,
+            "protocol_id": proto.protocol_id,
+            "prereg_sha256": proto.prereg_sha256,
+            "sequence_sha256": proto.sequence_sha256,
             "contract_manifest_sha256": self._event_manifest_pin(),
             "eval_ckpt_sha256": loaded})
         if not ok:
@@ -424,13 +440,17 @@ class StationarySession:
     # 기본 런타임은 검열된 cell 을 성공할 때까지 계속 재시행한다. 탐색 C 는 계약이 다르다:
     # **같은 cell 을 한 번만 재시도하고, 두 번 연속 검열되면 그 블록의 남은 cell 을
     # 실행하지 않고 다음 블록으로 넘어간다**(세션은 멈추지 않는다).
+    def _protocol(self):
+        """현재 스케줄과 정확히 일치하는 동결 프로토콜(없으면 None = legacy)."""
+        return EXPC.protocol_for_schedule(self._schedule())
+
     def _block_policy_active(self) -> bool:
-        """스케줄이 **동결된 30-cell 시퀀스와 정확히 같을 때만** 켠다.
+        """스케줄이 **동결 프로토콜 시퀀스와 정확히 같을 때만** 켠다.
 
         `set(...) <= set(ARMS)` 로 보면 `['A1']*30` 같은 축약 스케줄에서도 켜진다
         (Codex `20260901_124401` F2). 길이·순서·hash 를 모두 대조한다.
         """
-        return EXPC.is_frozen_schedule(self._schedule())
+        return self._protocol() is not None
 
     def _note_censor_for_block_policy(self, reason: str) -> None:
         if not self._block_policy_active():
@@ -505,7 +525,8 @@ class StationarySession:
 
     def _adopted_outcomes(self) -> tuple:
         """이 세션에서 조건 결과로 채택하는 outcome. **정본은 `EXPC.ADOPTED_OUTCOMES`** 다."""
-        return (EXPC.ADOPTED_OUTCOMES if self._block_policy_active()
+        proto = self._protocol()
+        return (proto.adopted_outcomes if proto is not None
                 else self.LEGACY_ADOPTED_OUTCOMES)
     # `_abort_stats_ok` 는 abort 경로의 stats 기록 성공 여부 (trial 마다 리셋)
 
@@ -551,7 +572,7 @@ class StationarySession:
         records, err = self._read_expc_events()
         if err:
             return None, f"event journal 손상: {err}"
-        st, err = EXPC.replay_events(records,
+        st, err = EXPC.replay_events(records, protocol=self._protocol(),
                                      manifest_sha256=self._event_manifest_pin())
         if err:
             return None, err
@@ -1176,6 +1197,15 @@ class StationarySession:
         가지 않는다 (one-shot bandit 모드 한정. contextual 은 누적 유지가 설계 의도).
         기록(buffer/step_logger/stats)은 이 호출 전에 끝나 있어야 한다.
         """
+        sched = self._schedule()
+        if (self._block_policy_active() and sched and not self._is_warmup
+                and int(self._sched_pos) >= len(sched)):
+            # 마지막 cell 이 소비됐다 — 조작자가 [f] 를 한 번 더 눌러야 종결되던 UX 를
+            # 없앤다(09-02 세션 관찰). 기록은 이미 끝났고 로봇은 움직이지 않는다.
+            self.node.get_logger().info(
+                f"[STATIONARY] 스케줄 {len(sched)}칸 모두 소비 — 세션 자동 종료")
+            self._finish_session()
+            return
         if bool(self.node._p("ss_reset_offset_each_trial")):
             ox0 = float(self.node._p("init_offset_x"))
             oy0 = float(self.node._p("init_offset_y"))
@@ -1618,8 +1648,9 @@ class StationarySession:
         Y<k> 는 sweep 수준 k 의 offset_y 를 쓰고 x·mass 는 조건 A 와 같게 둔다 —
         오늘의 A 조건과 x·질량이 동일해야 y 축 단독 비교가 성립한다.
         """
-        if cond in EXPLORATORY_C_ARMS:
-            # 세 팔 **모두** baseline 에서 출발한다. 처치는 decide 단계의 delta 로만 준다 —
+        proto = self._protocol()
+        if proto is not None and cond in proto.arms:
+            # 모든 팔이 baseline 에서 출발한다 (A0 포함). 처치는 decide 단계의 delta 로만 준다 —
             # 여기서 팔별 target 을 주면 A2/A3 만 처치된 상태에서 standstill 을 관측하게 돼
             # 관측 상태·처치 시점이 달라진다(v3 §2, Codex D2).
             return (float(self.node._p("init_offset_x")),
@@ -1680,10 +1711,11 @@ class StationarySession:
         """
         if self._sweep_index(cond) is not None:
             return False
-        if cond in EXPLORATORY_C_ARMS:
-            # 탐색 C: A1 만 정책을 호출한다. A2/A3 는 동결된 고정 delta 다 —
-            # 여기서 빠뜨리면 고정 팔에서 정책이 호출돼 설계가 무너진다(v3 §8-2).
-            return cond == "A1"
+        proto = self._protocol()
+        if proto is not None and cond in proto.arms:
+            # 동결 프로토콜: policy_arms 만 정책을 호출한다(v3 A1). 나머지는 고정 delta
+            # (A0 는 zero delta) — 여기서 빠뜨리면 고정 팔에서 정책이 호출돼 설계가 무너진다.
+            return cond in proto.policy_arms
         return cond not in ("A", "B", "P", "O")
 
     def _action_provenance_note(self) -> str:
@@ -1731,7 +1763,8 @@ class StationarySession:
         탐색 C 의 A2/A3 만 0 이 아닌 고정 delta 를 쓴다 — 나머지 고정 조건(A/B/P/O/Y*)은
         `_condition_offsets` 로 이미 절대 target 을 받았으므로 delta 는 0 이다.
         """
-        fixed = EXPLORATORY_C_FIXED_DELTA.get(cond)
+        proto = self._protocol()
+        fixed = proto.fixed_delta.get(cond) if proto is not None else None
         if fixed is None:
             return np.zeros(ACTION_DIM, dtype=np.float32)
         return np.asarray(fixed, dtype=np.float32)
@@ -1744,7 +1777,8 @@ class StationarySession:
         동작이다. 여기서 허용하지 않으면 A1 의 15% 가 검열돼 estimand 가
         `pi(s) | box 안` 으로 바뀐다(v3 §4, Codex D3/F2).
         """
-        return cond in EXPLORATORY_C_CLIP_ALLOWED
+        proto = self._protocol()
+        return proto is not None and cond in proto.policy_arms
 
     def _schedule_block_size(self) -> int:
         labels = set(self._schedule())
@@ -1752,8 +1786,9 @@ class StationarySession:
         sweep = {l for l in labels if self._sweep_index(l) is not None}
         if sweep and sweep == labels:
             return len(sweep)
-        if EXPC.is_frozen_schedule(self._schedule()):
-            return EXPC.BLOCK_SIZE              # 탐색 C: 한 블록 = 3팔 한 바퀴
+        proto = self._protocol()
+        if proto is not None:
+            return proto.block_size             # 동결 프로토콜: 한 블록 = 팔 한 바퀴
         return 4 if labels and labels.issubset({"A", "P", "O", "C"}) and \
             bool(labels.intersection({"P", "O"})) else 3
 
@@ -2153,8 +2188,12 @@ class StationarySession:
             for a, e in zip(action, self._expected_applied))
         # 미기록 경로 알람 — 이전 trial 이 기록 없이 끝났다면 여기서 잡는다.
         if getattr(self.node, "_attempt_open", False):
-            self.node.get_logger().error(
-                "이전 trial 이 원장 기록 없이 종료됐다 — 미사상 경로다. other 로 남긴다")
+            if getattr(self.node, "_censor_ledger", None) is None:
+                self.node.get_logger().warn(
+                    "이전 trial 의 시도 플래그가 열린 채 남았다 (원장 없는 세션 — 기록 영향 없음)")
+            else:
+                self.node.get_logger().error(
+                    "이전 trial 이 원장 기록 없이 종료됐다 — 미사상 경로다. other 로 남긴다")
             self.node.record_attempt("other", trial_idx=self._trial_idx - 1,
                                      condition=self._condition,
                                      note="unmapped_exit_path")
@@ -3253,6 +3292,10 @@ class StationarySession:
                                      commanded=getattr(self, "_last_commanded", None),
                                      apply_ok=getattr(self, "_last_apply_ok", None),
                                      note=self._action_provenance_note())
+        else:
+            # eval 은 buffer 에 넣지 않지만 시도는 끝났다 — 열린 채 두면 다음 decide 의
+            # 원장 backstop 이 "미기록 종료" 로 오인한다(09-02 세션 거짓 경보).
+            self._close_attempt_if_open("other", note="eval_mode_no_push")
 
         # Step-level raw log
         try:

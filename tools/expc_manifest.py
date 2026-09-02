@@ -25,13 +25,15 @@ sys.path.insert(0, os.path.join(ROOT, "payload_rl"))
 from payload_rl import exploratory_c as EXPC  # noqa: E402
 
 SCHEMA = "expc_contract_manifest_v1"
+DEFAULT_PROTOCOL_ID = "expc_c_v3"     # protocol_id 가 없는 manifest 는 v3(09-02 동결본) 다
 # 실행 의미를 정하는 모듈 — R120 런처의 목록 + exploratory_c
 RUNTIME_MODULES = ("sac_calibrator.py", "stationary_fsm.py", "exploratory_c.py",
                    "collection_integrity.py", "process_lifecycle.py",
                    "session_contract.py", "marker_tracker.py", "mdp.py")
 # 런처가 pin 하는 파라미터 — manifest 에도 같은 값이 들어간다 (둘 중 하나만 바뀌면 sha 가 갈린다)
-LEARNING_OFF = {"eval_mode": True, "resume": True, "updates_per_step": 0,
-                "warmup_steps": 0, "ss_warmup_trials": 0, "ss_n_trials": EXPC.N_CELLS}
+def learning_off(protocol) -> dict:
+    return {"eval_mode": True, "resume": True, "updates_per_step": 0,
+            "warmup_steps": 0, "ss_warmup_trials": 0, "ss_n_trials": protocol.n_cells}
 ACTION_CONTRACT = {"ss_delta_x_range": 0.04, "ss_delta_y_range": 0.06,
                    "ss_delta_mass_range": 2.0, "commanded_atol": EXPC.COMMANDED_ATOL}
 MEASUREMENT = {"ss_forward_distance_source": "marker", "lateral_source": "marker",
@@ -39,6 +41,10 @@ MEASUREMENT = {"ss_forward_distance_source": "marker", "lateral_source": "marker
                "ss_ref_refresh_sec": 4.0, "ss_ref_refresh_min_frames": 5,
                "ss_ref_discard_on_low": True, "ss_reset_offset_each_trial": True,
                "ss_cell_censor_limit": EXPC.CELL_CENSOR_LIMIT}
+
+
+def protocol_of(manifest: dict):
+    return EXPC.get_protocol(str(manifest.get("protocol_id") or DEFAULT_PROTOCOL_ID))
 BASELINE = [0.0, 0.0, 8.0]
 
 
@@ -64,24 +70,28 @@ def _hex64(s: str) -> bool:
 
 
 def build_manifest(*, project: str, runtime_pkg: str, cfg_path: str,
-                   launcher_path: str | None = None) -> tuple[dict, list[str]]:
+                   launcher_path: str | None = None,
+                   protocol_id: str = DEFAULT_PROTOCOL_ID) -> tuple[dict, list[str]]:
     """(manifest, errors). errors 가 비어 있지 않으면 manifest 를 쓰지 말 것."""
     errors: list[str] = []
-    prereg_path = os.path.join(project, EXPC.PREREG_RELPATH)
-    err = EXPC.verify_prereg(project)
+    try:
+        pr = EXPC.get_protocol(protocol_id)
+    except KeyError as e:
+        return {}, [str(e)]
+    err = pr.verify_prereg(project)
     if err:
         errors.append(err)
-    err = EXPC.verify_sequence(EXPC.SEQUENCE)
+    err = pr.verify_sequence(pr.sequence)
     if err:
         errors.append(f"동결 시퀀스: {err}")
-    ckpt_abs = os.path.join(project, EXPC.CKPT_RELPATH)
+    ckpt_abs = os.path.join(project, pr.ckpt_relpath)
     if not os.path.isfile(ckpt_abs):
         errors.append(f"checkpoint 파일이 없다: {ckpt_abs}")
         ckpt_sha = ""
     else:
         ckpt_sha = sha256_file(ckpt_abs)
-        if ckpt_sha != EXPC.CKPT_SHA256:
-            errors.append(f"checkpoint sha 가 동결값과 다르다: {ckpt_sha} ≠ {EXPC.CKPT_SHA256}")
+        if ckpt_sha != pr.ckpt_sha256:
+            errors.append(f"checkpoint sha 가 동결값과 다르다: {ckpt_sha} ≠ {pr.ckpt_sha256}")
     code: dict[str, str] = {}
     for name in RUNTIME_MODULES:
         src = os.path.join(project, "payload_rl", "payload_rl", name)
@@ -117,25 +127,27 @@ def build_manifest(*, project: str, runtime_pkg: str, cfg_path: str,
             errors.append(f"런처 파일이 없다: {launcher_path}")
     manifest = {
         "schema": SCHEMA,
-        "prereg": {"relpath": EXPC.PREREG_RELPATH, "sha256": EXPC.PREREG_SHA256},
-        "schedule": {"sequence": list(EXPC.SEQUENCE),
-                     "sequence_sha256": EXPC.SEQUENCE_SHA256, "seed": EXPC.SEED,
-                     "block_size": EXPC.BLOCK_SIZE, "n_cells": EXPC.N_CELLS,
-                     "censor_limit": EXPC.CELL_CENSOR_LIMIT},
-        "arms": {"baseline": BASELINE,
-                 "fixed_delta": {k: list(v) for k, v in EXPC.FIXED_DELTA.items()},
-                 "policy_arms": list(EXPC.POLICY_ARMS)},
+        "prereg": {"relpath": pr.prereg_relpath, "sha256": pr.prereg_sha256},
+        "schedule": {"sequence": list(pr.sequence),
+                     "sequence_sha256": pr.sequence_sha256, "seed": pr.seed,
+                     "block_size": pr.block_size, "n_cells": pr.n_cells,
+                     "censor_limit": pr.censor_limit},
+        "arms": {"baseline": BASELINE, "arms": list(pr.arms),
+                 "fixed_delta": {k: list(v) for k, v in pr.fixed_delta.items()},
+                 "policy_arms": list(pr.policy_arms)},
         "action_contract": ACTION_CONTRACT,
-        "checkpoint": {"relpath": EXPC.CKPT_RELPATH, "abspath": os.path.abspath(ckpt_abs),
+        "checkpoint": {"relpath": pr.ckpt_relpath, "abspath": os.path.abspath(ckpt_abs),
                        "sha256": ckpt_sha,
-                       "training_manifest_sha256": EXPC.CKPT_TRAINING_MANIFEST_SHA256},
+                       "training_manifest_sha256": pr.ckpt_training_manifest_sha256},
         "measurement": MEASUREMENT,
         "measurement_authority": "marker",
-        "learning_off": LEARNING_OFF,
+        "learning_off": learning_off(pr),
         "code": code,
         "installed_config": {"path": cfg_path, "realpath": cfg_real, "sha256": cfg_sha},
         "tools": tools,
     }
+    if pr.protocol_id != DEFAULT_PROTOCOL_ID:
+        manifest["protocol_id"] = pr.protocol_id
     return manifest, errors
 
 
@@ -144,26 +156,32 @@ def verify_manifest(manifest: dict, *, project: str, rehash: bool = True) -> lis
     errors: list[str] = []
     if manifest.get("schema") != SCHEMA:
         errors.append(f"schema 가 다르다: {manifest.get('schema')!r}")
+    try:
+        pr = protocol_of(manifest)
+    except KeyError as e:
+        return [str(e)]
     sch = manifest.get("schedule", {})
-    if list(sch.get("sequence", [])) != list(EXPC.SEQUENCE):
-        errors.append("manifest 의 시퀀스가 동결 SEQUENCE 와 다르다")
-    if sch.get("sequence_sha256") != EXPC.SEQUENCE_SHA256:
+    if list(sch.get("sequence", [])) != list(pr.sequence):
+        errors.append(f"manifest 의 시퀀스가 {pr.protocol_id} 동결 SEQUENCE 와 다르다")
+    if sch.get("sequence_sha256") != pr.sequence_sha256:
         errors.append("manifest 의 sequence_sha256 이 동결값과 다르다")
-    if manifest.get("prereg", {}).get("sha256") != EXPC.PREREG_SHA256:
+    if manifest.get("prereg", {}).get("sha256") != pr.prereg_sha256:
         errors.append("manifest 의 prereg sha 가 동결값과 다르다")
+    if "arms" in manifest.get("arms", {}) and list(manifest["arms"]["arms"]) != list(pr.arms):
+        errors.append("manifest 의 팔 목록이 프로토콜과 다르다")
     fd = manifest.get("arms", {}).get("fixed_delta", {})
-    for arm, want in EXPC.FIXED_DELTA.items():
+    for arm, want in pr.fixed_delta.items():
         got = fd.get(arm)
         if got is None or any(abs(float(a) - float(b)) > 0 for a, b in zip(got, want)) \
                 or len(got) != 3:
             errors.append(f"manifest 의 {arm} 고정 delta 가 동결값과 다르다: {got}")
     ck = manifest.get("checkpoint", {})
-    if ck.get("sha256") != EXPC.CKPT_SHA256:
+    if ck.get("sha256") != pr.ckpt_sha256:
         errors.append("manifest 의 checkpoint sha 가 동결값과 다르다")
-    if ck.get("training_manifest_sha256") != EXPC.CKPT_TRAINING_MANIFEST_SHA256:
+    if ck.get("training_manifest_sha256") != pr.ckpt_training_manifest_sha256:
         errors.append("manifest 의 training manifest sha 가 동결값과 다르다")
     lo = manifest.get("learning_off", {})
-    for k, v in LEARNING_OFF.items():
+    for k, v in learning_off(pr).items():
         if lo.get(k) != v:
             errors.append(f"learning_off.{k} = {lo.get(k)!r} (기대 {v!r})")
     if manifest.get("measurement_authority") != "marker":
@@ -171,13 +189,13 @@ def verify_manifest(manifest: dict, *, project: str, rehash: bool = True) -> lis
     if not _hex64(manifest.get("installed_config", {}).get("sha256", "")):
         errors.append("installed_config sha 가 64-hex 가 아니다")
     if rehash:
-        err = EXPC.verify_prereg(project)
+        err = pr.verify_prereg(project)
         if err:
             errors.append(err)
-        ckpt_abs = os.path.join(project, EXPC.CKPT_RELPATH)
+        ckpt_abs = os.path.join(project, pr.ckpt_relpath)
         if not os.path.isfile(ckpt_abs):
             errors.append(f"checkpoint 파일이 없다: {ckpt_abs}")
-        elif sha256_file(ckpt_abs) != EXPC.CKPT_SHA256:
+        elif sha256_file(ckpt_abs) != pr.ckpt_sha256:
             errors.append("checkpoint 파일 sha 가 동결값과 다르다 (파일이 바뀌었다)")
         for name, sha in manifest.get("code", {}).items():
             src = os.path.join(project, "payload_rl", "payload_rl", name)
@@ -202,6 +220,8 @@ def main() -> int:
     b.add_argument("--runtime-pkg", required=True)
     b.add_argument("--cfg", required=True)
     b.add_argument("--launcher")
+    b.add_argument("--protocol", default=DEFAULT_PROTOCOL_ID,
+                   help="protocol_id (expc_c_v3 | expc_a0_v1). 런처가 pin 한다")
     b.add_argument("--out", help="쓰면 파일로 남긴다(정규 bytes). 없으면 sha 만 출력")
     v = sub.add_parser("verify")
     v.add_argument("--manifest", required=True)
@@ -214,7 +234,8 @@ def main() -> int:
 
     if args.cmd == "build":
         manifest, errors = build_manifest(project=args.project, runtime_pkg=args.runtime_pkg,
-                                          cfg_path=args.cfg, launcher_path=args.launcher)
+                                          cfg_path=args.cfg, launcher_path=args.launcher,
+                                          protocol_id=args.protocol)
         if errors:
             for e in errors:
                 print(f"ERROR: {e}", file=sys.stderr)

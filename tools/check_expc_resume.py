@@ -61,8 +61,13 @@ def main() -> int:
         reasons.append(f"manifest 를 읽을 수 없다: {e}")
     if msha and msha != args.manifest_sha256:
         reasons.append(f"manifest sha {msha} ≠ pin {args.manifest_sha256}")
+    protocol = EXPC.C_V3
     if manifest:
         reasons += [f"manifest: {e}" for e in mm.verify_manifest(manifest, project=args.project)]
+        try:
+            protocol = mm.protocol_of(manifest)
+        except KeyError as e:
+            reasons.append(str(e))
 
     # 2) 최초 preflight — 계약·런타임·config 불변
     try:
@@ -85,15 +90,16 @@ def main() -> int:
             reasons.append(f"installed config 가 없다: {args.cfg}")
 
     # 3) checkpoint — 파일 sha 재검
-    ckpt = os.path.join(args.project, EXPC.CKPT_RELPATH)
-    if not os.path.isfile(ckpt) or mm.sha256_file(ckpt) != EXPC.CKPT_SHA256:
+    ckpt = os.path.join(args.project, protocol.ckpt_relpath)
+    if not os.path.isfile(ckpt) or mm.sha256_file(ckpt) != protocol.ckpt_sha256:
         reasons.append("동결 checkpoint 파일이 없거나 sha 가 다르다")
 
     # 4) events — 재생 (비종결 허용, ended/open/손상 거부)
     ev_path = os.path.join(args.results, "expc_events.jsonl")
     ev = None
     try:
-        ev = az.load_events(ev_path, args.manifest_sha256, require_ended=False)
+        ev = az.load_events(ev_path, args.manifest_sha256, require_ended=False,
+                            protocol=protocol)
     except SystemExit as e:  # analyzer 의 die() — 사유를 보고로 옮긴다
         reasons.append(f"event journal: {str(e).replace('ERROR: ', '')}")
     n_final = (len(ev["adopted"]) + len(ev["censored"])) if ev else 0
@@ -132,6 +138,7 @@ def main() -> int:
     rows = []
     if stats_files:
         try:
+            az.set_protocol(protocol)
             rows = az.load_rows(stats_files, allow_empty=True)
         except SystemExit as e:
             reasons.append(f"stats: {str(e).replace('ERROR: ', '')}")
@@ -146,7 +153,8 @@ def main() -> int:
                 reasons.append(f"stats↔event 결속: {str(e).replace('ERROR: ', '')}")
 
     report = {
-        "tool": "check_expc_resume/1.0.0",
+        "tool": "check_expc_resume/1.1.0",
+        "protocol_id": protocol.protocol_id,
         "verdict": "ok" if not reasons else "refuse",
         "reasons": reasons,
         "events": None if ev is None else {

@@ -137,9 +137,115 @@ def is_frozen_schedule(sequence: Sequence[str]) -> bool:
     return verify_sequence(sequence) == ""
 
 
-def cells() -> list[tuple[int, str]]:
+def cells(protocol=None) -> list[tuple[int, str]]:
     """동결 스케줄의 `(block, arm)` 목록. block 은 1-based."""
-    return [(i // BLOCK_SIZE + 1, arm) for i, arm in enumerate(SEQUENCE)]
+    pr = protocol or C_V3
+    return [(i // pr.block_size + 1, arm) for i, arm in enumerate(pr.sequence)]
+
+
+# ── 프로토콜 계약 객체 (A0 v2 §6-1: 별도 불변 계약 + protocol_id 단일 선택) ─────
+# v3 는 위 모듈 상수가 정본이며 `C_V3` 가 그것을 그대로 묶는다. 다른 프로토콜(A0 등)은
+# 별도 모듈이 `Protocol` 인스턴스를 정의한다. 런처·header·manifest·재생기·analyzer 는
+# **하나의 protocol_id** 를 선택하고 모호성을 거부한다.
+from dataclasses import dataclass, field  # noqa: E402
+
+
+@dataclass(frozen=True)
+class Protocol:
+    protocol_id: str
+    arms: tuple
+    fixed_delta: dict
+    policy_arms: tuple
+    seed: int
+    n_blocks: int
+    sequence: tuple
+    sequence_sha256: str
+    prereg_relpath: str
+    prereg_sha256: str
+    ckpt_relpath: str = CKPT_RELPATH
+    ckpt_sha256: str = CKPT_SHA256
+    ckpt_training_manifest_sha256: str = CKPT_TRAINING_MANIFEST_SHA256
+    censor_limit: int = CELL_CENSOR_LIMIT
+    adopted_outcomes: tuple = ADOPTED_OUTCOMES
+
+    @property
+    def block_size(self) -> int:
+        return len(self.arms)
+
+    @property
+    def n_cells(self) -> int:
+        return self.n_blocks * self.block_size
+
+    def verify_sequence(self, sequence: Sequence[str]) -> str:
+        seq = tuple(str(s).strip() for s in sequence)
+        if len(seq) != self.n_cells:
+            return f"cell 수가 {len(seq)} 다 (동결 {self.n_cells})"
+        if seq != tuple(self.sequence):
+            first = next((i for i, (a, b) in enumerate(zip(seq, self.sequence)) if a != b), None)
+            return (f"동결 시퀀스와 다르다 (첫 불일치 index {first}: "
+                    f"{seq[first] if first is not None else '?'} != "
+                    f"{self.sequence[first] if first is not None else '?'})")
+        got = sequence_sha256(seq)
+        if got != self.sequence_sha256:
+            return f"시퀀스 sha256 불일치: {got} != {self.sequence_sha256}"
+        return ""
+
+    def verify_prereg(self, root: str | None = None) -> str:
+        base = root or project_root()
+        path = os.path.join(base, self.prereg_relpath)
+        if not os.path.isfile(path):
+            return f"사전등록 문서가 없다: {path}"
+        h = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                h.update(chunk)
+        got = h.hexdigest()
+        if got != self.prereg_sha256:
+            return (f"사전등록 sha256 이 동결값과 다르다: {path}\n"
+                    f"       기대 {self.prereg_sha256}\n       실제 {got}")
+        return ""
+
+
+C_V3 = Protocol(protocol_id="expc_c_v3", arms=ARMS, fixed_delta=dict(FIXED_DELTA),
+                policy_arms=POLICY_ARMS, seed=SEED, n_blocks=N_BLOCKS, sequence=SEQUENCE,
+                sequence_sha256=SEQUENCE_SHA256, prereg_relpath=PREREG_RELPATH,
+                prereg_sha256=PREREG_SHA256)
+_REGISTRY: dict = {C_V3.protocol_id: C_V3}
+
+
+def _load_protocols() -> dict:
+    """다른 프로토콜 모듈을 지연 import 해 등록한다 (순환 import 회피)."""
+    if "expc_a0_v1" not in _REGISTRY:
+        try:
+            from payload_rl import exploratory_a0  # noqa: F401  (import 시 자기 등록)
+        except ImportError:
+            pass
+    return _REGISTRY
+
+
+def register_protocol(protocol: "Protocol") -> None:
+    if protocol.protocol_id in _REGISTRY and _REGISTRY[protocol.protocol_id] is not protocol:
+        raise ValueError(f"protocol_id 중복: {protocol.protocol_id}")
+    _REGISTRY[protocol.protocol_id] = protocol
+
+
+def protocol_ids() -> tuple:
+    return tuple(sorted(_load_protocols()))
+
+
+def get_protocol(protocol_id: str) -> "Protocol":
+    reg = _load_protocols()
+    if protocol_id not in reg:
+        raise KeyError(f"알 수 없는 protocol_id: {protocol_id!r} (등록: {sorted(reg)})")
+    return reg[protocol_id]
+
+
+def protocol_for_schedule(sequence: Sequence[str]):
+    """스케줄과 **정확히** 일치하는 프로토콜 하나. 없으면 None, 둘 이상이면 ValueError."""
+    hits = [p for p in _load_protocols().values() if p.verify_sequence(sequence) == ""]
+    if len(hits) > 1:
+        raise ValueError("스케줄이 둘 이상의 프로토콜과 일치한다 — 계약 정의 오류")
+    return hits[0] if hits else None
 
 
 def verify_prereg(root: str | None = None) -> str:
@@ -219,10 +325,10 @@ def block_end(pos: int, n_cells: int = N_CELLS, block_size: int = BLOCK_SIZE) ->
     return min((pos // block_size) * block_size + block_size, n_cells)
 
 
-def replay_events(records, *, manifest_sha256: str,
-                  n_cells: int = N_CELLS,
-                  censor_limit: int = CELL_CENSOR_LIMIT,
-                  block_size: int = BLOCK_SIZE):
+def replay_events(records, *, manifest_sha256: str, protocol=None,
+                  n_cells: int | None = None,
+                  censor_limit: int | None = None,
+                  block_size: int | None = None):
     """이벤트 흐름을 pos 0 부터 재생·검증한다. → `(state, error)`.
 
     error 가 비어 있지 않으면 state 는 **신뢰하지 말 것** (fail-closed).
@@ -238,6 +344,10 @@ def replay_events(records, *, manifest_sha256: str,
         manifest_sha256 = _hex64(manifest_sha256, "manifest_sha256")
     except ValueError as e:
         return {}, f"호출자 오류: {e}"
+    pr = protocol or C_V3
+    n_cells = pr.n_cells if n_cells is None else n_cells
+    censor_limit = pr.censor_limit if censor_limit is None else censor_limit
+    block_size = pr.block_size if block_size is None else block_size
     st = {"pos": 0, "streak": 0, "last_uid": 0, "event_seq": 0, "ended": False,
           "incomplete": False, "run_id": None, "segment_id": None, "segment_seq": 0,
           "open_trial": None, "open_pending": None, "awaiting_end": False}
@@ -294,18 +404,25 @@ def replay_events(records, *, manifest_sha256: str,
                                       f"(직전 {st['segment_id']!r})")
             if sseq != 1:
                 return st, _ev_err(i, f"header 의 segment_seq 는 1 이어야 한다: {sseq}")
+            # protocol_id: v3(legacy) header 는 없을 수 있다 — 그 외 프로토콜은 필수·일치
+            hid = rec.get("protocol_id")
+            if hid is None:
+                if pr.protocol_id != C_V3.protocol_id:
+                    return st, _ev_err(i, f"header 에 protocol_id 가 없다 (기대 {pr.protocol_id})")
+            elif str(hid) != pr.protocol_id:
+                return st, _ev_err(i, f"header protocol_id {hid!r} ≠ {pr.protocol_id!r}")
             try:
-                if _hex64(rec.get("prereg_sha256"), "prereg_sha256") != PREREG_SHA256:
+                if _hex64(rec.get("prereg_sha256"), "prereg_sha256") != pr.prereg_sha256:
                     return st, _ev_err(i, "prereg_sha256 이 동결값과 다르다")
                 if (_hex64(rec.get("sequence_sha256"), "sequence_sha256")
-                        != SEQUENCE_SHA256):
+                        != pr.sequence_sha256):
                     return st, _ev_err(i, "sequence_sha256 이 동결값과 다르다")
                 if (_hex64(rec.get("contract_manifest_sha256"),
                            "contract_manifest_sha256") != manifest_sha256):
                     return st, _ev_err(i, "contract_manifest_sha256 이 호출자 pin 과 "
                                           "다르다")
                 if (_hex64(rec.get("eval_ckpt_sha256"), "eval_ckpt_sha256")
-                        != CKPT_SHA256):
+                        != pr.ckpt_sha256):
                     # 노드가 실제로 로드한 checkpoint 의 sha — 동결값과 다르면 이 실행의
                     # A1 은 사전등록된 정책이 아니다.
                     return st, _ev_err(i, "eval_ckpt_sha256 이 동결 checkpoint 와 다르다")
@@ -365,9 +482,9 @@ def replay_events(records, *, manifest_sha256: str,
             return st, _ev_err(i, f"block {blk} ≠ {pos // block_size + 1}")
         arm = str(rec.get("arm", ""))
         cond = str(rec.get("condition", ""))
-        if arm != SEQUENCE[pos] or cond != arm:
+        if arm != pr.sequence[pos] or cond != arm:
             return st, _ev_err(i, f"arm/condition 이 동결표와 다르다: arm={arm!r} "
-                                  f"cond={cond!r} 기대 {SEQUENCE[pos]!r}")
+                                  f"cond={cond!r} 기대 {pr.sequence[pos]!r}")
 
         if kind == "trial_open":
             if st["open_trial"] is not None:
@@ -477,7 +594,7 @@ def replay_events(records, *, manifest_sha256: str,
                                   "를 주장한다")
 
         if adopted:
-            if reason not in ADOPTED_OUTCOMES:
+            if reason not in pr.adopted_outcomes:
                 return st, _ev_err(i, f"채택 outcome 이 아니다: {reason!r}")
             if transition != "advance_one" or next_pos != pos + 1:
                 return st, _ev_err(i, f"채택은 advance_one(pos+1) 이어야 한다: "

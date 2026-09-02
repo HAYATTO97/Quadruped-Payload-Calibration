@@ -158,9 +158,11 @@ def write_session(td, *, stats_name="s.csv", **kw):
     return stats, events
 
 
-def run(stats_paths, out, *extra, events=None, manifest=MANIFEST):
+def run(stats_paths, out, *extra, events=None, manifest=MANIFEST, protocol="expc_c_v3"):
     cmd = [PY_BIN, TOOL, "--out", out,
            "--events", events, "--manifest-sha256", manifest]
+    if protocol:
+        cmd += ["--protocol", protocol]
     for p in stats_paths:
         cmd += ["--stats", p]
     return subprocess.run(cmd + list(extra), capture_output=True, text=True)
@@ -739,4 +741,14 @@ def test_stats_written_false_censor_is_rejected_upstream_by_replay():
         r = run([stats], out, events=events)
         assert r.returncode != 0
         assert "stats_written=False 인데 회계 전이" in (r.stdout + r.stderr)
+        assert not os.path.exists(out)
+
+
+def test_protocol_must_be_explicit_without_manifest():
+    """모호성 거부 — --manifest 도 --protocol 도 없으면 추정하지 않는다."""
+    with tempfile.TemporaryDirectory() as td:
+        stats, events = write_session(td)
+        out = os.path.join(td, "a.json")
+        r = run([stats], out, events=events, protocol=None)
+        assert r.returncode != 0 and "프로토콜을 추정하지 않는다" in (r.stdout + r.stderr)
         assert not os.path.exists(out)

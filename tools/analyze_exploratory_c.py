@@ -46,8 +46,19 @@ sys.path.insert(0, os.path.join(ROOT, "payload_rl"))
 
 from payload_rl import exploratory_c as EXPC          # noqa: E402
 
+# 프로토콜 선택 — 하나만, 명시적으로 (A0 v2 §6-1). `set_protocol()` 이 아래 전역을 바꾼다.
+PROTOCOL = EXPC.C_V3
 ARMS = EXPC.ARMS
 BLOCK_SIZE = EXPC.BLOCK_SIZE
+
+
+def set_protocol(protocol) -> None:
+    global PROTOCOL, ARMS, BLOCK_SIZE, PREREG, PREREG_SHA256
+    PROTOCOL = protocol
+    ARMS = tuple(protocol.arms)
+    BLOCK_SIZE = protocol.block_size
+    PREREG = protocol.prereg_relpath
+    PREREG_SHA256 = protocol.prereg_sha256
 # 사전등록 §6 — 주 대조를 보고할 최소 완전 블록 수
 MIN_COMPLETE_BLOCKS = 6
 CONTRASTS = {
@@ -82,7 +93,7 @@ CENSORED_EXACT = (
 CENSORED_DYNAMIC_PREFIXES = ("user_discard_", "user_abort_", "fall_")
 PREREG = EXPC.PREREG_RELPATH
 PREREG_SHA256 = EXPC.PREREG_SHA256
-TOOL_VERSION = "analyze_exploratory_c/2.3.0"
+TOOL_VERSION = "analyze_exploratory_c/3.0.0"
 # `fwd_truncated` 도 필수다 — 없으면 절단행을 정상행으로 섞는다(Codex F3).
 # F5: identity 3열도 필수 — 없으면 09-02 이전 세션 CSV 이거나 legacy 세션이다.
 REQUIRED_COLS = ("condition", "block_idx", "d_lat_bias", "reason", "trial_uid",
@@ -141,7 +152,8 @@ def fnum(value) -> float:
         return math.nan
 
 
-def load_events(path: str, manifest_sha256: str, *, require_ended: bool = True) -> dict:
+def load_events(path: str, manifest_sha256: str, *, require_ended: bool = True,
+                protocol=None) -> dict:
     """이벤트 journal 을 재생해 **회계 정본**을 만든다. 어긋나면 죽는다.
 
     `require_ended=False` 는 재개 가드(`check_expc_resume.py`) 전용 — 비종결 스트림을
@@ -166,7 +178,8 @@ def load_events(path: str, manifest_sha256: str, *, require_ended: bool = True) 
             records.append(json.loads(line))
         except ValueError as e:
             die(f"event journal line {lineno} JSON 손상: {e}")
-    st, err = EXPC.replay_events(records, manifest_sha256=manifest_sha256)
+    st, err = EXPC.replay_events(records, manifest_sha256=manifest_sha256,
+                                 protocol=protocol or PROTOCOL)
     if err:
         die(f"event journal 재생 실패: {err}")
     if require_ended and not st["ended"]:
@@ -323,7 +336,7 @@ def validate_rows(rows: list[dict]) -> None:
     정상 분석으로 채택했다.
     """
     # 사전등록 실제 bytes 검증 (F4)
-    err = EXPC.verify_prereg(ROOT)
+    err = PROTOCOL.verify_prereg(ROOT)
     if err:
         die(err)
 
@@ -343,9 +356,9 @@ def validate_rows(rows: list[dict]) -> None:
 
     # block 은 동결 범위 안이어야 한다
     bad_block = sorted({r["block"] for r in rows
-                        if not (1 <= r["block"] <= EXPC.N_BLOCKS)})
+                        if not (1 <= r["block"] <= PROTOCOL.n_blocks)})
     if bad_block:
-        die(f"동결 범위(1..{EXPC.N_BLOCKS}) 밖 block 이 있다: {bad_block}")
+        die(f"동결 범위(1..{PROTOCOL.n_blocks}) 밖 block 이 있다: {bad_block}")
 
     # trial_uid 유일성
     uids = [r["trial_uid"] for r in rows]
@@ -363,14 +376,14 @@ def validate_rows(rows: list[dict]) -> None:
             "세션이 겹쳤거나 재시도분이 분석행으로 분류됐다")
     # 재시도 한도 — 한 cell 의 검열 시도가 계약을 넘으면 회계가 어긋난 것이다
     cens = [(r["block"], r["arm"]) for r in rows if r["kind"] == "censored"]
-    over = sorted({c for c in cens if cens.count(c) >= EXPC.CELL_CENSOR_LIMIT
+    over = sorted({c for c in cens if cens.count(c) >= PROTOCOL.censor_limit
                    and c in analyzed_cells})
     if over:
-        die(f"cell 당 검열 시도가 계약({EXPC.CELL_CENSOR_LIMIT})을 넘었는데 분석행도 있다: "
+        die(f"cell 당 검열 시도가 계약({PROTOCOL.censor_limit})을 넘었는데 분석행도 있다: "
             f"{over[:5]} — 블록이 중단됐어야 한다")
 
     # 관측된 cell 은 동결 스케줄의 부분집합이어야 한다
-    frozen = set(EXPC.cells())
+    frozen = set(EXPC.cells(PROTOCOL))
     outside = sorted({(r["block"], r["arm"]) for r in rows} - frozen)
     if outside:
         die(f"동결 스케줄에 없는 cell 이 있다: {outside[:5]}")
@@ -515,6 +528,99 @@ def analyze(rows: list[dict], label: str) -> dict:
     return result
 
 
+# ── A0 v1 (사전등록 v2 §4): 블록 쌍차 paired-t primary + 민감도 ────────────────────
+A0_MIN_PAIRS = 6
+A0_CONTRASTS = {
+    "primary": {"arm": "A3", "label": "|bias_A0| − |bias_A3| — 고정 B 가 무보정을 개선하는가",
+                "expected_cm": 5.821, "decision": True},
+    "explore_A1": {"arm": "A1", "label": "|bias_A0| − |bias_A1| — 탐색(판정 없음)",
+                   "expected_cm": 1.337, "decision": False},
+    "explore_A2": {"arm": "A2", "label": "|bias_A0| − |bias_A2| — 탐색(판정 없음)",
+                   "expected_cm": 0.425, "decision": False},
+}
+
+
+def block_pairs(rows: list[dict], arm: str, *, signed: bool = False) -> dict[int, float]:
+    """블록별 쌍차 D_b (cm). 기본은 |bias|, `signed` 는 방향 확인용 부호 bias."""
+    by: dict[tuple, float] = {}
+    for r in rows:
+        if r["arm"] in ("A0", arm) and math.isfinite(r["bias"]):
+            by[(r["block"], r["arm"])] = r["bias"] * 100.0
+    out = {}
+    for b in sorted({k[0] for k in by}):
+        if (b, "A0") in by and (b, arm) in by:
+            a0, ak = by[(b, "A0")], by[(b, arm)]
+            out[b] = (a0 - ak) if signed else (abs(a0) - abs(ak))
+    return out
+
+
+def paired_t(diffs: dict[int, float], *, decision: bool) -> dict:
+    from scipy import stats                                   # noqa: PLC0415
+    n = len(diffs)
+    out = {"n_pairs": n, "pairs_blocks": sorted(diffs)}
+    if n < A0_MIN_PAIRS:
+        out.update({"available": False,
+                    "reason": f"완전 쌍 {n} < {A0_MIN_PAIRS} — 사전등록 §4 에 따라 보고하지 않는다"})
+        return out
+    d = np.asarray([diffs[b] for b in sorted(diffs)], dtype=float)
+    mean = float(d.mean()); sd = float(d.std(ddof=1)); se = sd / math.sqrt(n); dof = n - 1
+    if not (se > 0 and math.isfinite(se)):
+        out.update({"available": False, "reason": "쌍차 표준오차가 유효하지 않다"})
+        return out
+    tstat = mean / se
+    tcrit = float(stats.t.ppf(0.975, dof))
+    out.update({"available": True, "estimate_cm": mean, "sd_cm": sd, "se_cm": se,
+                "ci95_cm": [mean - tcrit * se, mean + tcrit * se], "t": tstat, "dof": dof})
+    if decision:
+        out["p_two_sided"] = float(2 * stats.t.sf(abs(tstat), dof))
+        out["alpha"] = 0.05
+        out["decision"] = "reject_null" if out["p_two_sided"] < 0.05 else "fail_to_reject"
+        out["ci_excludes_zero"] = bool(out["ci95_cm"][0] > 0 or out["ci95_cm"][1] < 0)
+    else:
+        out["underpowered"] = True
+        out["note"] = "사전등록이 판정하지 않기로 한 탐색 대조 — 점추정·CI 만 읽을 것"
+    return out
+
+
+def sign_flip_exact_p(diffs: dict[int, float]) -> dict:
+    """블록 내 A0/A3 라벨 교환 정확 순열검정 (2^n 부호 조합, 양측)."""
+    d = np.asarray([diffs[b] for b in sorted(diffs)], dtype=float)
+    n = len(d)
+    if n == 0 or n > 20:
+        return {"available": False, "reason": f"n={n} (0 또는 20 초과)"}
+    obs = abs(d.mean())
+    count = 0
+    for mask in range(1 << n):
+        signs = np.array([1.0 if (mask >> i) & 1 else -1.0 for i in range(n)])
+        if abs((d * signs).mean()) >= obs - 1e-12:
+            count += 1
+    return {"available": True, "n_pairs": n, "p_two_sided_exact": count / (1 << n),
+            "n_permutations": 1 << n}
+
+
+def analyze_a0(rows: list[dict], label: str) -> dict:
+    """A0 v1 한 판: primary(A3)·탐색(A1/A2) paired-t + |bias| 4팔 모형 대조 + sign-flip."""
+    abs_rows = [dict(r, bias=abs(r["bias"])) for r in rows]
+    fitted = fit(abs_rows)
+    result = {"label": label, "n_rows": len(rows), "contrasts": {},
+              "four_arm_abs_model": {k: v for k, v in fitted.items() if not k.startswith("_")}}
+    for name, spec in A0_CONTRASTS.items():
+        diffs = block_pairs(rows, spec["arm"])
+        est = paired_t(diffs, decision=spec["decision"])
+        est.update({"label": spec["label"], "expected_cm": spec["expected_cm"],
+                    "estimand": f"E[|bias_A0| - |bias_{spec['arm']}|] (cm)"})
+        result["contrasts"][name] = est
+    # 민감도(주 대조 전용): 4팔 |bias| 모형의 A0−A3, sign-flip 정확 순열, 부호 bias 방향
+    m = estimate_contrast(fitted, {"A0": 1.0, "A3": -1.0})
+    result["sens_four_arm_abs_A0_minus_A3"] = m
+    result["sens_sign_flip_primary"] = sign_flip_exact_p(block_pairs(rows, "A3"))
+    signed = paired_t(block_pairs(rows, "A3", signed=True), decision=False)
+    signed.pop("underpowered", None)
+    signed["note"] = "부호 있는 bias 의 A0−A3 쌍차 — **방향 확인용**, 개선으로 해석하지 않는다"
+    result["sens_signed_direction_only"] = signed
+    return result
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -526,12 +632,17 @@ def main() -> int:
     ap.add_argument("--manifest",
                     help="계약 manifest 파일 — 주면 sha 를 재계산해 --manifest-sha256·"
                          "event header 와 삼중 일치를 요구하고 동결 상수·ckpt 를 재검한다")
+    ap.add_argument("--protocol", choices=list(EXPC.protocol_ids()),
+                    help="protocol_id. --manifest 가 있으면 manifest 의 protocol_id 와 같아야 하고, "
+                         "없으면 필수다 (모호성 거부)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
     for path in args.stats + [args.events] + ([args.manifest] if args.manifest else []):
         if not os.path.isfile(path):
             die(f"입력 파일이 없다: {path}")
+    if not args.manifest and not args.protocol:
+        die("--manifest 또는 --protocol 이 필요하다 — 프로토콜을 추정하지 않는다")
     if args.manifest:
         # 런처·노드가 쓴 pin 과 같은 코드 경로로 재계산한다 (두 구현 금지)
         import importlib.util
@@ -546,6 +657,12 @@ def main() -> int:
         errs = mm.verify_manifest(manifest_obj, project=ROOT)
         if errs:
             die("manifest 검증 실패: " + " | ".join(errs))
+        mproto = mm.protocol_of(manifest_obj)
+        if args.protocol and args.protocol != mproto.protocol_id:
+            die(f"--protocol {args.protocol} 이 manifest 의 protocol_id {mproto.protocol_id} 와 다르다")
+        set_protocol(mproto)
+    else:
+        set_protocol(EXPC.get_protocol(args.protocol))
     rows = load_rows(args.stats)
     ev = load_events(args.events, args.manifest_sha256)
     bind_events(rows, ev)
@@ -555,18 +672,27 @@ def main() -> int:
     finite = [r for r in analyzed if math.isfinite(r["bias"])]
     dropped = len(analyzed) - len(finite)
     cb = complete_blocks(finite)
-    variants = {
-        # 주 분석: 절단행 포함, 전체 블록
-        "primary_all_rows": analyze(finite, "주 분석 — truncated 포함, 전체 블록"),
-        # 민감도 1: 절단행 제외
-        "sens_exclude_truncated": analyze(
-            [r for r in finite if not r["truncated"]],
-            "민감도 — truncated 제외"),
-        # 민감도 2: 완전 블록만
-        "sens_complete_blocks_only": analyze(
-            [r for r in finite if r["block"] in cb],
-            "민감도 — 완전 블록만"),
-    }
+    if PROTOCOL.protocol_id == "expc_a0_v1":
+        variants = {
+            "primary_all_rows": analyze_a0(finite, "주 분석 — paired-block |bias|, truncated 포함"),
+            "sens_exclude_truncated": analyze_a0(
+                [r for r in finite if not r["truncated"]], "민감도 — truncated 제외"),
+            "sens_complete_blocks_only": analyze_a0(
+                [r for r in finite if r["block"] in cb], "민감도 — 완전 블록(4팔)만"),
+        }
+    else:
+        variants = {
+            # 주 분석: 절단행 포함, 전체 블록
+            "primary_all_rows": analyze(finite, "주 분석 — truncated 포함, 전체 블록"),
+            # 민감도 1: 절단행 제외
+            "sens_exclude_truncated": analyze(
+                [r for r in finite if not r["truncated"]],
+                "민감도 — truncated 제외"),
+            # 민감도 2: 완전 블록만
+            "sens_complete_blocks_only": analyze(
+                [r for r in finite if r["block"] in cb],
+                "민감도 — 완전 블록만"),
+        }
 
     report = {
         "tool": TOOL_VERSION,
@@ -589,7 +715,10 @@ def main() -> int:
             1 for r in censored if (r["block"], r["arm"]) == (b, a))
             for (b, a) in sorted({(r["block"], r["arm"]) for r in censored})},
         "truncated_rows": sum(1 for r in finite if r["truncated"]),
-        "model": "bias ~ arm + block (완전블록 고정효과)",
+        "protocol_id": PROTOCOL.protocol_id,
+        "model": ("paired-block t on D_b=|bias_A0|-|bias_Ak| (+ |bias| ~ arm + block 민감도)"
+                  if PROTOCOL.protocol_id == "expc_a0_v1"
+                  else "bias ~ arm + block (완전블록 고정효과)"),
         "variants": variants,
         "constraints": [
             "대조는 사전 지정된 둘뿐이다. 사후 대조는 탐색적 관찰로만 보고한다",
@@ -610,19 +739,25 @@ def main() -> int:
 
     print(f"행 {len(rows)} (유한 bias {len(finite)}, 절단 {report['truncated_rows']})")
     for key, v in variants.items():
-        fitv = v["fit"]
         print(f"\n[{key}] {v['label']}")
-        if not fitv.get("available"):
-            print(f"  적합 불가 — {fitv.get('reason')}")
-            continue
-        print(f"  n={fitv['n']}  dof={fitv['dof']}  resid_sd={fitv['resid_sd_cm']:.3f} cm  "
-              f"완전블록={v['blocks']['n_complete_blocks']}")
+        if "fit" in v:
+            fitv = v["fit"]
+            if not fitv.get("available"):
+                print(f"  적합 불가 — {fitv.get('reason')}")
+                continue
+            print(f"  n={fitv['n']}  dof={fitv['dof']}  resid_sd={fitv['resid_sd_cm']:.3f} cm  "
+                  f"완전블록={v['blocks']['n_complete_blocks']}")
+        else:
+            sf = v.get("sens_sign_flip_primary", {})
+            print(f"  rows={v['n_rows']}  sign-flip p(정확)="
+                  f"{sf.get('p_two_sided_exact', float('nan')):.4f}")
         for name, c in v["contrasts"].items():
             if not c.get("available"):
                 print(f"  {name:10s} 보고 안 함 — {c['reason']}")
                 continue
             flag = " (검출력 없음)" if c.get("underpowered") else ""
-            print(f"  {name:10s} {c['estimate_cm']:+7.3f} cm  "
+            flag += f"  n_pairs={c['n_pairs']}" if "n_pairs" in c else ""
+            print(f"  {name:12s} {c['estimate_cm']:+7.3f} cm  "
                   f"95% CI [{c['ci95_cm'][0]:+.3f}, {c['ci95_cm'][1]:+.3f}]  "
                   f"t={c['t']:+.2f}  (예상 {c['expected_cm']:+.2f}){flag}")
     print(f"→ {out}")

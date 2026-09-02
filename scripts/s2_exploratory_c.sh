@@ -26,11 +26,14 @@ set -euo pipefail
 PROJECT="$(cd "$(dirname "$0")/.." && pwd)"
 WS="${PAYLOAD_RL_WS:-$HOME/chamdog_ws}"          # 테스트/대체 워크스페이스용 override (preflight 에 기록)
 PY_BIN="${PAYLOAD_RL_PY:-$HOME/torch_env/bin/python3}"
+# 프로토콜은 **하나만** 선택한다 (A0 v2 §6-1). 이 파일 직접 실행 = 탐색 C v3.
+# A0 는 `scripts/s2_exploratory_a0.sh` 래퍼가 EXPC_PROTOCOL=expc_a0_v1 로 이 파일을 부른다.
+PROTOCOL="${EXPC_PROTOCOL:-expc_c_v3}"
+case "$PROTOCOL" in expc_c_v3|expc_a0_v1) ;; *) echo "[FAIL] 알 수 없는 프로토콜: $PROTOCOL" >&2; exit 1 ;; esac
 
 # ── 동결값 (v3 §9) — 스크립트 상수. 아래에서 EXPC 모듈 상수와 **대조**한다 ────────
 CKPT_REL="results/payload_rl/model_select/sitea_4.0m_r120_20260828_v4/checkpoints/seed11_20260828_174215.pt"
 CKPT_SHA="3766bb7cd6f5196036f8b59f063031d1343a7f8fd1d6d11904c8fbfe5f30d823"
-N_TRIALS=30
 X_HALF=0.04; Y_HALF=0.06; MASS_HALF=2.0
 UPDATES_PER_STEP=0; WARMUP_STEPS=0; WARMUP_TRIALS=0
 CENSOR_LIMIT=2
@@ -40,7 +43,7 @@ PROTECTED_KEYS="mode lateral_source enable_marker ss_forward_distance_source ss_
 ss_min_frames_forward eval_mode resume eval_ckpt_path eval_ckpt_sha256 updates_per_step \
 warmup_steps ss_warmup_trials ss_n_trials ss_eval_schedule ss_eval_condition ss_eval_offsets_a \
 ss_eval_offsets_b init_offset_x init_offset_y payload_mass ss_reset_offset_each_trial \
-ss_delta_x_range ss_delta_y_range ss_delta_mass_range ss_delta_xy_range ss_cell_censor_limit \
+ss_delta_x_range ss_delta_y_range ss_delta_mass_range ss_delta_xy_range ss_cell_censor_limit ss_expc_protocol \
 ss_checkpoint_every_trials ss_contract_manifest_sha256 results_dir auto_continue enable_rosbag \
 ss_ref_refresh_sec ss_ref_refresh_min_frames ss_ref_discard_on_low ss_buffer_success_only \
 learning_starts batch_size hidden_dim"
@@ -109,7 +112,7 @@ CKPT_ABS="$PROJECT/$CKPT_REL"
 [ -x "$PY_BIN" ] || fail "python 이 없다: $PY_BIN (PAYLOAD_RL_PY 로 지정 가능)"
 
 echo "════════════════════════════════════════════════════════"
-echo " 탐색적 C 물리시험 (marker-only · 3팔 · 30 cell · 학습 없음)"
+echo " 동결 프로토콜 물리시험 $PROTOCOL (marker-only · 학습 없음)"
 echo "   checkpoint   = $CKPT_REL"
 echo "   ckpt sha256  = $CKPT_SHA"
 echo "   Δx/Δy/Δmass  = ±$X_HALF / ±$Y_HALF / ±$MASS_HALF"
@@ -120,24 +123,29 @@ else echo "   launcher 모드 = fresh  / 신규 결과 경로 = $RESULTS"; fi
 echo "   워크스페이스  = $WS"
 echo "════════════════════════════════════════════════════════"
 
-# ── 동결 상수 대조 (EXPC 모듈 ↔ 이 스크립트) + 스케줄 문자열 생성 ───────────────
-SCHEDULE_STR="$("$PY_BIN" - "$PROJECT" "$CKPT_SHA" "$N_TRIALS" "$CENSOR_LIMIT" <<'PYEOF'
-import sys; project, ckpt_sha, n, lim = sys.argv[1:5]
+# ── 동결 상수 대조 (프로토콜 모듈 ↔ 이 스크립트) + 스케줄 문자열·N_TRIALS 생성 ─────
+PROTO_OUT="$("$PY_BIN" - "$PROJECT" "$PROTOCOL" "$CKPT_SHA" "$CENSOR_LIMIT" <<'PYEOF'
+import sys; project, pid, ckpt_sha, lim = sys.argv[1:5]
 sys.path.insert(0, project + "/payload_rl")
 from payload_rl import exploratory_c as E
+pr = E.get_protocol(pid)
 errs = []
-if E.CKPT_SHA256 != ckpt_sha: errs.append("CKPT_SHA 불일치")
-if E.N_CELLS != int(n): errs.append("N_CELLS 불일치")
-if E.CELL_CENSOR_LIMIT != int(lim): errs.append("CENSOR_LIMIT 불일치")
-e = E.verify_sequence(E.SEQUENCE); e and errs.append(e)
-e = E.verify_prereg(project); e and errs.append(e)
-if tuple(E.FIXED_DELTA["A2"]) != (0.022964, -0.054261, -0.400786): errs.append("A2 delta 불일치")
-if tuple(E.FIXED_DELTA["A3"]) != (0.0, -0.028326, 0.0): errs.append("A3 delta 불일치")
+if pr.ckpt_sha256 != ckpt_sha: errs.append("CKPT_SHA 불일치")
+if pr.censor_limit != int(lim): errs.append("CENSOR_LIMIT 불일치")
+e = pr.verify_sequence(pr.sequence); e and errs.append(e)
+e = pr.verify_prereg(project); e and errs.append(e)
+if tuple(pr.fixed_delta["A2"]) != (0.022964, -0.054261, -0.400786): errs.append("A2 delta 불일치")
+if tuple(pr.fixed_delta["A3"]) != (0.0, -0.028326, 0.0): errs.append("A3 delta 불일치")
+if "A0" in pr.arms and tuple(pr.fixed_delta["A0"]) != (0.0, 0.0, 0.0): errs.append("A0 delta 불일치")
+if "A1" not in pr.policy_arms or len(pr.policy_arms) != 1: errs.append("policy_arms 는 A1 하나여야 한다")
+if E.protocol_for_schedule(pr.sequence).protocol_id != pid: errs.append("스케줄→프로토콜 역매핑 불일치")
 if errs: sys.exit("; ".join(errs))
-print(",".join(E.SEQUENCE))
+print(",".join(pr.sequence)); print(pr.n_cells); print(pr.sequence_sha256); print(pr.prereg_relpath)
 PYEOF
-)" || fail "동결 상수 대조 실패: $SCHEDULE_STR"
-echo "[ok] 동결 상수 대조 (ckpt sha·N_CELLS·censor limit·시퀀스 hash·사전등록 bytes·A2/A3 delta)"
+)" || fail "동결 상수 대조 실패: $PROTO_OUT"
+SCHEDULE_STR="$(echo "$PROTO_OUT" | sed -n 1p)"; N_TRIALS="$(echo "$PROTO_OUT" | sed -n 2p)"
+SEQ_SHA="$(echo "$PROTO_OUT" | sed -n 3p)"; PREREG_REL="$(echo "$PROTO_OUT" | sed -n 4p)"
+echo "[ok] 동결 상수 대조 [$PROTOCOL] (ckpt sha·censor limit·시퀀스 hash $SEQ_SHA·사전등록 bytes·팔 delta) — $N_TRIALS cell"
 
 # ── checkpoint 파일 정체 ───────────────────────────────────────────────────────
 [ -f "$CKPT_ABS" ] || fail "checkpoint 파일이 없다: $CKPT_ABS"
@@ -206,7 +214,7 @@ echo "[ok] installed config 보상 6·계측 8 계약 일치"
 
 # ── 계약 manifest (정규 sha) — --check 는 계산만, 실 fresh 만 파일 기록 ────────
 MANIFEST_SHA="$("$PY_BIN" "$PROJECT/tools/expc_manifest.py" build --project "$PROJECT" \
-    --runtime-pkg "$RUNTIME_PKG" --cfg "$CFG" --launcher "$0")" \
+    --runtime-pkg "$RUNTIME_PKG" --cfg "$CFG" --launcher "$0" --protocol "$PROTOCOL")" \
   || fail "계약 manifest 생성 실패 (위 ERROR 참조)"
 [[ "$MANIFEST_SHA" =~ ^[0-9a-f]{64}$ ]] || fail "manifest sha 형식 오류: '$MANIFEST_SHA'"
 echo "[ok] 계약 manifest sha = $MANIFEST_SHA"
@@ -253,6 +261,7 @@ PARAMS=(
   -p ss_reset_offset_each_trial:=true
   -p ss_delta_x_range:=$X_HALF -p ss_delta_y_range:=$Y_HALF -p ss_delta_mass_range:=$MASS_HALF
   -p ss_cell_censor_limit:=$CENSOR_LIMIT -p ss_checkpoint_every_trials:=0
+  -p ss_expc_protocol:="$PROTOCOL"
   -p ss_contract_manifest_sha256:="$MANIFEST_SHA"
   -p results_dir:="$RESULTS"
   -p auto_continue:=false -p rich_display:=false -p enable_rosbag:=true
@@ -263,6 +272,7 @@ CFG_REAL="$(readlink -f "$CFG")"
 prov_json() {
   printf '{\n  "session": "%s",\n  "utc": "%s",\n' "$SESSION" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf '  "launch_mode": "%s",\n' "$([ "$RESUME" -eq 1 ] && echo resume || echo fresh)"
+  printf '  "protocol_id": "%s",\n  "prereg": "%s",\n  "sequence_sha256": "%s",\n' "$PROTOCOL" "$PREREG_REL" "$SEQ_SHA"
   printf '  "ros_params_resume": true,\n  "measurement_authority": "marker",\n'
   printf '  "launcher_sha256": "%s",\n  "workspace": "%s",\n' "$(sha "$0")" "$WS"
   printf '  "contract_manifest": {"path": "%s", "sha256": "%s"},\n' "$MANIFEST_FILE" "$MANIFEST_SHA"
@@ -303,7 +313,7 @@ if [ "$RESUME" -eq 1 ]; then
 else
   PREFLIGHT="$INITIAL_PREFLIGHT"
   "$PY_BIN" "$PROJECT/tools/expc_manifest.py" build --project "$PROJECT" --runtime-pkg "$RUNTIME_PKG" \
-      --cfg "$CFG" --launcher "$0" --out "$MANIFEST_FILE" >/dev/null || fail "manifest 기록 실패"
+      --cfg "$CFG" --launcher "$0" --protocol "$PROTOCOL" --out "$MANIFEST_FILE" >/dev/null || fail "manifest 기록 실패"
   [ "$("$PY_BIN" "$PROJECT/tools/expc_manifest.py" sha --manifest "$MANIFEST_FILE")" = "$MANIFEST_SHA" ] \
     || fail "기록한 manifest 의 sha 가 계산값과 다르다"
 fi
