@@ -383,6 +383,50 @@ A 와 B 의 예상 |bias| 격차 0.048 m 는 **6.4 σ** 이므로 검정력은 �
 
 ---
 
+## 10. 후속 실험 참고 — 고정무게 C의 SAC 대안 (2026-09-02 결정)
+
+**적용 경계:** 이 절은 다음 실험을 설계할 때 검토할 후보이며, 이미 동결한 탐색 C
+`A1/A2/A3` 사전등록·seed11 checkpoint·30-cell 실행계약을 소급 변경하지 않는다. 현재 탐색
+시험은 기존 offline-SAC 정책이 실제 물리계에서 무엇을 내는지 진단하는 시험으로 그대로 보존한다.
+
+고정무게 정지 실험은 모든 transition이 terminal이고 `gamma=0`인 1-step 문제다. 따라서
+순차 credit assignment가 필요한 SAC를 필수 알고리즘으로 보지 않는다. P=72처럼 표본이 작은
+조건에서 vanilla offline-SAC는 actor·critic·entropy 추정과 관측 밖 행동의 Q 과대평가 때문에
+seed 민감도와 support 실패를 키울 수 있다. 실제로 R120 C 후보 세 개는 S local-support를 모두
+통과하지 못했으므로, 이를 단순히 seed를 더 돌려 해결하지 않는다.
+
+후속 고정무게 적응정책의 **주 후보**는 저복잡도 **offline contextual-bandit policy learning**이다.
+
+1. P에서 사전 고정한 소수 상태변수와 행동으로 즉시보상 모형 `r_hat(s,a)`를 적합한다.
+2. 정책은 `a(s) = 상수 + 소수 상태변수의 선형 보정`처럼 용량을 제한한다.
+3. 우선 `dy` 한 축으로 시작하고, `dx`·declared `dmass`는 독립 근거가 있을 때만 추가한다.
+4. 실제 P/S 행동 support 안에서만 `argmax_a r_hat(s,a)`를 허용한다. 관측 밖 최적화는
+   fail-closed 한다.
+5. P는 학습, S는 cross-fitted DM/가능하면 smoothed DR 평가와 support 검사, H는 최종 1회
+   전이 gate로 유지한다. DM·IPS·DR은 학습 알고리즘과 물리 증거가 아니라 OPE다.
+6. 상태 계수가 재현되지 않거나 고정정책 대비 이득이 없으면 적응정책을 승격하지 않고 B를 쓴다.
+
+deep offline-RL을 반드시 비교군으로 둘 경우 1순위 후보는 **IQL**이다. IQL은 학습 중 데이터에
+없는 행동의 Q를 직접 질의하지 않고 advantage-weighted behavior cloning으로 정책을 추출해,
+vanilla SAC보다 offline support 경계를 보수적으로 다룬다
+([Kostrikov et al., 2021](https://arxiv.org/abs/2110.06169)). 2순위는 SAC 구조에 보수적 Q
+regularizer를 추가하는 **CQL**이다
+([Kumar et al., 2020](https://arxiv.org/abs/2006.04779)). TD3+BC는 수집 행동이 전문가가 아니라
+균등 무작위였으므로 BC 항이 무작위 행동을 복제할 수 있어 우선순위를 낮춘다.
+
+DR policy learning은 reward model과 알려진 수집정책을 결합하는 보조 후보지만
+([Dudik et al., 2011](https://arxiv.org/abs/1103.4601)), 연속공간의 결정적 정책에서는 IPS 비가
+퇴화한다. 사용하려면 행동 후보를 사전 이산화하거나 target policy를 평활화하고, 그 선택도 H를
+보기 전에 고정한다.
+
+**현재 결론:** 고정무게에서는 고정 B가 주 기준이고, 상태의존 C가 필요하다는 증거가 먼저다.
+상태의존성이 독립 자료에서 확인되기 전에는 deep RL 복잡성을 추가하지 않는다. 실제 하중이
+순차적으로 변하고 행동이 다음 상태에 영향을 주는 참외 적재 단계에서 SAC류 순차 RL의 필요성을
+다시 평가한다. `dmass`는 실제 적재물 변경이 아니라 제어기에 주는 declared-mass 파라미터라는
+구분을 유지한다.
+
+---
+
 ## 변경 이력
 
 | 날짜 | 내용 |
@@ -394,3 +438,4 @@ A 와 B 의 예상 |bias| 격차 0.048 m 는 **6.4 σ** 이므로 검정력은 �
 | 2026-08-24 | fresh O100의 endpoint/RMS 보상 분해, 1-step bandit 구조, warmup 32/120 목적 차이와 빠른 anchor 식별 권고를 9절 및 별도 통합 검토 문서에 추가 |
 | 2026-08-24 | 사용자 결정으로 fresh O100의 현행 RMS 보상 유지, h128 baseline, x+-0.04/y+-0.06, endpoint/drift 진단 전용을 9절에 고정. warmup 목적 선택은 별도 미결 |
 | 2026-08-24 | 사용자 결정으로 warmup=32(1~32 random, 33~100 policy)를 고정하고 action-range 전파 영향에 대한 Claude 감사→Codex 독립검증 gate를 추가 |
+| 2026-09-02 | 후속 고정무게 C는 SAC를 필수로 보지 않고 support-constrained offline contextual bandit을 주 후보로, IQL/CQL을 보조 비교군으로 검토하도록 10절 추가. 현재 동결 탐색 C 계약에는 소급 적용하지 않음 |
