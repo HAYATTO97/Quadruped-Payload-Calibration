@@ -16,7 +16,7 @@ class Log:
 class Node:
     def __init__(self, artifact):
         self.params = {
-            "ss_eval_schedule": "A,P,O,C", "ss_eval_condition": "",
+            "ss_eval_schedule": "A,P,O,C", "ss_eval_condition": "", "ss_expc_protocol": "",
             "ss_eval_offsets_a": [0., 0., 8.], "ss_eval_offsets_b": [0., -.02, 8.],
             "ss_melon_model_path": str(artifact), "ss_melon_baseline_kg": 9.0,
             "init_offset_x": 0., "init_offset_y": 0., "payload_mass": 8.,

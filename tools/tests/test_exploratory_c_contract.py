@@ -70,6 +70,7 @@ class _Node:
             "ss_eval_offsets_b": [0.0, -0.028326, 8.0],
             "ss_cell_censor_limit": 2,
             "ss_contract_manifest_sha256": "ab" * 32,
+            "ss_expc_protocol": "expc_c_v3",
             "ss_forward_distance_source": "marker",
             "max_d_lateral_m": 0.5,
             "ss_post_action_settle_sec": 0.0,
@@ -1099,6 +1100,8 @@ def _real_session(tmp_path, schedule=None):
                 "ss_checkpoint_every_trials": 0,
                 "ss_cell_censor_limit": 2,
                 "ss_contract_manifest_sha256": "ab" * 32,
+                # 런처처럼: 동결 v3 스케줄이면 pin, legacy 스케줄이면 빈 값
+                "ss_expc_protocol": ("expc_c_v3" if schedule is None else ""),
                 "eval_ckpt_sha256": EXPC.CKPT_SHA256,
                 "ss_forward_distance_source": "marker",
                 "init_offset_x": 0.0,
@@ -1117,6 +1120,7 @@ def _real_session(tmp_path, schedule=None):
             self.logger = _Logger()
             self.timers = []
             self.buffer = []
+            self._attempt_open = False
             # 실물처럼 "로드한 checkpoint 의 sha" 를 든다 — 시작 게이트가 pin 과 대조한다
             self._eval_loaded_ckpt_sha256 = EXPC.CKPT_SHA256
 
@@ -1166,7 +1170,8 @@ def _real_session(tmp_path, schedule=None):
             self.stats_rows.append(dict(reason=reason, **kw))
 
         def record_attempt(self, outcome, **kw):
-            pass
+            # 실물: 원장이 없는 세션에서는 플래그만 내린다 (sac_calibrator.record_attempt)
+            self._attempt_open = False
 
         def ensure_collection_provenance(self):
             return ""

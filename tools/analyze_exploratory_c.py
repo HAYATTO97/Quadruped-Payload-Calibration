@@ -720,11 +720,18 @@ def main() -> int:
                   if PROTOCOL.protocol_id == "expc_a0_v1"
                   else "bias ~ arm + block (완전블록 고정효과)"),
         "variants": variants,
-        "constraints": [
-            "대조는 사전 지정된 둘뿐이다. 사후 대조는 탐색적 관찰로만 보고한다",
-            "부 대조는 검출력이 없다 — 점추정·CI 만 읽는다",
-            "주 대조가 유의해도 주장 범위는 이 세션·이 장소·이 팔 하나까지다",
-        ],
+        "constraints": (
+            [
+                "확증 대조는 A0 vs A3 하나다 — E[|bias_A0|-|bias_A3|] 의 블록 쌍차 paired-t",
+                "A0 vs A1 / A0 vs A2 는 탐색 대조다 — 점추정·CI 만 읽고 판정하지 않는다 (판정 필드 없음)",
+                "|bias| 는 folded outcome 이라 계획 검정력은 시나리오 값이다 — sign-flip 정확 순열을 함께 본다",
+                "부호 있는 bias 분석은 방향 확인용이며 개선으로 해석하지 않는다",
+                "주장 범위는 이 세션·이 장소·이 팔 조합까지다",
+            ] if PROTOCOL.protocol_id == "expc_a0_v1" else [
+                "대조는 사전 지정된 둘뿐이다. 사후 대조는 탐색적 관찰로만 보고한다",
+                "부 대조는 검출력이 없다 — 점추정·CI 만 읽는다",
+                "주 대조가 유의해도 주장 범위는 이 세션·이 장소·이 팔 하나까지다",
+            ]),
     }
 
     out = os.path.abspath(args.out)

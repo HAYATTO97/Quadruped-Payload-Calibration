@@ -26,7 +26,7 @@ CFG_SRC = os.path.join(PROJ, "payload_rl", "config", "sac_stationary_config.yaml
 sys.path.insert(0, os.path.join(PROJ, "payload_rl"))
 from payload_rl import exploratory_c as EXPC  # noqa: E402
 
-MODULES = ("sac_calibrator.py", "stationary_fsm.py", "exploratory_c.py",
+MODULES = ("sac_calibrator.py", "stationary_fsm.py", "exploratory_c.py", "exploratory_a0.py",
            "collection_integrity.py", "process_lifecycle.py", "session_contract.py",
            "marker_tracker.py", "mdp.py")
 CKPT = os.path.join(PROJ, EXPC.CKPT_RELPATH)

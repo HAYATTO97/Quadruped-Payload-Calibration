@@ -68,6 +68,7 @@ class FakeNode:
         self.params = {
             "results_dir": tmpdir,
             "ss_eval_schedule": SCHED,
+            "ss_expc_protocol": "",
             "ss_eval_condition": "",
             "ss_eval_offsets_a": OFFS_A,
             "ss_eval_offsets_b": OFFS_B,

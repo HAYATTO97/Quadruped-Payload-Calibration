@@ -755,6 +755,9 @@ class SACCalibratorNode(Node):
         # 탐색 C 단일 이벤트 권위의 계약 manifest pin (64-hex). 동결 스케줄에서 필수 —
         # 비었거나 hex64 가 아니면 event 재생이 세션 시작을 거부한다.
         D("ss_contract_manifest_sha256", "")
+        # 동결 프로토콜 pin (expc_c_v3 | expc_a0_v1). 런처가 pin 한다. 스케줄이 동결 프로토콜에
+        # 매핑되는데 pin 이 비었거나 다르면 FSM 이 세션 시작을 거부한다 (Codex `20260902_230148` F1/F2).
+        D("ss_expc_protocol", "")
         D("ss_checkpoint_every_trials", 5)       # N trials 마다 checkpoint
         D("ss_min_marker_dist_m", 1.5)           # 마커 근접 시 전진 중지 (= 정지 지점). 2.0→1.5 로 낮춤 (4m 출발 1.5m 도착)
         D("ss_placement_target_dist_m", 4.0)     # 배치 목표 거리 (모니터 안내 표시용 — 동작에는 영향 없음)

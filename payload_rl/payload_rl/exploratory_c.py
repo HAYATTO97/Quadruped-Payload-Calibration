@@ -26,6 +26,8 @@ FIXED_DELTA = {
 }
 # 정책을 호출하는 팔 = clip 을 허용된 기록 사건으로 다루는 팔
 POLICY_ARMS = ("A1",)
+from types import MappingProxyType as _MPT  # noqa: E402
+FIXED_DELTA = _MPT(dict(FIXED_DELTA))       # 모듈 상수도 읽기 전용 (등록 후 변경 차단)
 
 # ── 무작위화 (사전등록 §5) ───────────────────────────────────────────────────
 SEED = 20260901
@@ -147,7 +149,8 @@ def cells(protocol=None) -> list[tuple[int, str]]:
 # v3 는 위 모듈 상수가 정본이며 `C_V3` 가 그것을 그대로 묶는다. 다른 프로토콜(A0 등)은
 # 별도 모듈이 `Protocol` 인스턴스를 정의한다. 런처·header·manifest·재생기·analyzer 는
 # **하나의 protocol_id** 를 선택하고 모호성을 거부한다.
-from dataclasses import dataclass, field  # noqa: E402
+from dataclasses import dataclass  # noqa: E402
+from types import MappingProxyType  # noqa: E402
 
 
 @dataclass(frozen=True)
@@ -167,6 +170,25 @@ class Protocol:
     ckpt_training_manifest_sha256: str = CKPT_TRAINING_MANIFEST_SHA256
     censor_limit: int = CELL_CENSOR_LIMIT
     adopted_outcomes: tuple = ADOPTED_OUTCOMES
+
+    def __post_init__(self):
+        # frozen dataclass 라도 안의 dict/list 는 바뀔 수 있다 — 등록 뒤 계약이 hash 정체를
+        # 유지한 채 변하는 구멍(Codex `20260902_230148` F3). 값은 tuple, 매핑은 읽기 전용 proxy 로.
+        object.__setattr__(self, "arms", tuple(str(a) for a in self.arms))
+        object.__setattr__(self, "policy_arms", tuple(str(a) for a in self.policy_arms))
+        object.__setattr__(self, "sequence", tuple(str(a) for a in self.sequence))
+        object.__setattr__(self, "adopted_outcomes", tuple(self.adopted_outcomes))
+        object.__setattr__(self, "fixed_delta", MappingProxyType(
+            {str(k): tuple(float(x) for x in v) for k, v in dict(self.fixed_delta).items()}))
+        if not self.protocol_id or not isinstance(self.protocol_id, str):
+            raise ValueError("protocol_id 가 비었다")
+        if set(self.fixed_delta) - set(self.arms):
+            raise ValueError(f"fixed_delta 에 팔 목록 밖 키: {set(self.fixed_delta) - set(self.arms)}")
+        if set(self.policy_arms) - set(self.arms):
+            raise ValueError("policy_arms 가 팔 목록 밖이다")
+        for arm in self.arms:
+            if arm not in self.policy_arms and arm not in self.fixed_delta:
+                raise ValueError(f"팔 {arm} 은 정책도 고정 delta 도 없다")
 
     @property
     def block_size(self) -> int:
@@ -213,13 +235,16 @@ C_V3 = Protocol(protocol_id="expc_c_v3", arms=ARMS, fixed_delta=dict(FIXED_DELTA
 _REGISTRY: dict = {C_V3.protocol_id: C_V3}
 
 
+# 필수 프로토콜 모듈 — import 실패는 **삼키지 않는다**. 설치본에 모듈이 없으면 여기서 죽어야
+# A0 스케줄이 legacy 정책 팔로 조용히 바뀌는 fail-open 을 막는다(Codex `20260902_230148` F2).
+REQUIRED_PROTOCOL_MODULES = ("payload_rl.exploratory_a0",)
+
+
 def _load_protocols() -> dict:
     """다른 프로토콜 모듈을 지연 import 해 등록한다 (순환 import 회피)."""
-    if "expc_a0_v1" not in _REGISTRY:
-        try:
-            from payload_rl import exploratory_a0  # noqa: F401  (import 시 자기 등록)
-        except ImportError:
-            pass
+    import importlib
+    for mod in REQUIRED_PROTOCOL_MODULES:
+        importlib.import_module(mod)          # 실패 = ImportError 전파 (fail-closed)
     return _REGISTRY
 
 

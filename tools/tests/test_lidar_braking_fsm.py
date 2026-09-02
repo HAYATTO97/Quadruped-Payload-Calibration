@@ -67,6 +67,7 @@ class FakeNode:
             "ss_post_forward_settle_sec": 0.5,
             "ss_min_frames_forward": 14,
             "ss_eval_schedule": "",
+            "ss_expc_protocol": "",
             "ss_eval_condition": "A",
             "ss_warmup_trials": 0,
             "ss_eval_offsets_a": [0.0, 0.0, 8.0],

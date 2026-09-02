@@ -28,6 +28,7 @@ SCHEMA = "expc_contract_manifest_v1"
 DEFAULT_PROTOCOL_ID = "expc_c_v3"     # protocol_id 가 없는 manifest 는 v3(09-02 동결본) 다
 # 실행 의미를 정하는 모듈 — R120 런처의 목록 + exploratory_c
 RUNTIME_MODULES = ("sac_calibrator.py", "stationary_fsm.py", "exploratory_c.py",
+                   "exploratory_a0.py",          # A0 계약 모듈 — 설치본 부재/stale 은 fail-closed (Codex F2)
                    "collection_integrity.py", "process_lifecycle.py",
                    "session_contract.py", "marker_tracker.py", "mdp.py")
 # 런처가 pin 하는 파라미터 — manifest 에도 같은 값이 들어간다 (둘 중 하나만 바뀌면 sha 가 갈린다)
@@ -70,7 +71,7 @@ def _hex64(s: str) -> bool:
 
 
 def build_manifest(*, project: str, runtime_pkg: str, cfg_path: str,
-                   launcher_path: str | None = None,
+                   launcher_path=None,
                    protocol_id: str = DEFAULT_PROTOCOL_ID) -> tuple[dict, list[str]]:
     """(manifest, errors). errors 가 비어 있지 않으면 manifest 를 쓰지 말 것."""
     errors: list[str] = []
@@ -120,11 +121,14 @@ def build_manifest(*, project: str, runtime_pkg: str, cfg_path: str,
             tools[name] = sha256_file(p)
         else:
             errors.append(f"도구가 없다: {p}")
-    if launcher_path:
-        if os.path.isfile(launcher_path):
-            tools[os.path.basename(launcher_path)] = sha256_file(launcher_path)
+    launchers = ([launcher_path] if isinstance(launcher_path, str) else list(launcher_path or []))
+    for lp in launchers:
+        # 래퍼(s2_exploratory_a0.sh)와 공통 런처 둘 다 pin 한다 (Codex F6) — `$0` 은 exec 뒤
+        # 공통 런처만 가리키므로 래퍼는 EXPC_LAUNCHER_WRAPPER 로 따로 넘어온다.
+        if os.path.isfile(lp):
+            tools[os.path.basename(lp)] = sha256_file(lp)
         else:
-            errors.append(f"런처 파일이 없다: {launcher_path}")
+            errors.append(f"런처 파일이 없다: {lp}")
     manifest = {
         "schema": SCHEMA,
         "prereg": {"relpath": pr.prereg_relpath, "sha256": pr.prereg_sha256},
@@ -219,7 +223,8 @@ def main() -> int:
     b.add_argument("--project", default=ROOT)
     b.add_argument("--runtime-pkg", required=True)
     b.add_argument("--cfg", required=True)
-    b.add_argument("--launcher")
+    b.add_argument("--launcher", action="append", default=[],
+                   help="pin 할 런처 파일 (반복 가능: 공통 런처 + 래퍼)")
     b.add_argument("--protocol", default=DEFAULT_PROTOCOL_ID,
                    help="protocol_id (expc_c_v3 | expc_a0_v1). 런처가 pin 한다")
     b.add_argument("--out", help="쓰면 파일로 남긴다(정규 bytes). 없으면 sha 만 출력")

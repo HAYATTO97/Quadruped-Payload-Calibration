@@ -194,6 +194,15 @@ class StationarySession:
             self.node.get_logger().warn(
                 f"start_session 무시 (state={self._state})")
             return
+        # ── 동결 프로토콜 pin 게이트 (Codex `20260902_230148` F2) ────────────────────
+        # 스케줄→프로토콜 매핑 결과와 **독립적으로** pin 을 먼저 본다. 모듈 부재·미등록 id·
+        # 매핑 불일치·빈 pin(동결 스케줄) 은 전부 거부 — trial·이벤트·데이터 변경 0.
+        pin_err = self._protocol_pin_error()
+        if pin_err:
+            self.node.get_logger().error(f"[STATIONARY] {pin_err} — 세션을 시작하지 않는다")
+            self.node._log_event("SS_SESSION_REFUSED", "protocol:pin")
+            self.node._collection_fatal = f"프로토콜 pin: {pin_err}"
+            return
         if self._block_policy_active() and getattr(self, "_session_terminal", False):
             # 동결 C 의 종결(fall·활성 abort·완주)은 **실행 게이트**다. done=true 파일과
             # 별개로 같은 프로세스의 메모리 경로가 재개를 허용하면 "같은 cell 조용한
@@ -325,11 +334,9 @@ class StationarySession:
             proto_pin = str(self.node._p("ss_expc_protocol") or "").strip()
         except Exception:
             proto_pin = ""
-        if proto_pin and proto_pin != proto.protocol_id:
+        if proto_pin != proto.protocol_id:
             ckpt_err = (f"ss_expc_protocol pin {proto_pin!r} 이 스케줄의 프로토콜 "
-                        f"{proto.protocol_id!r} 와 다르다")
-        elif not proto_pin and proto.protocol_id != EXPC.C_V3.protocol_id:
-            ckpt_err = f"프로토콜 {proto.protocol_id} 는 ss_expc_protocol pin 이 필수다"
+                        f"{proto.protocol_id!r} 와 다르다 (모든 동결 세션은 pin 필수)")
         elif len(pin) != 64 or any(c not in "0123456789abcdef" for c in pin):
             ckpt_err = "eval_ckpt_sha256 pin 이 64-hex 가 아니다"
         elif pin != proto.ckpt_sha256:
@@ -441,8 +448,39 @@ class StationarySession:
     # **같은 cell 을 한 번만 재시도하고, 두 번 연속 검열되면 그 블록의 남은 cell 을
     # 실행하지 않고 다음 블록으로 넘어간다**(세션은 멈추지 않는다).
     def _protocol(self):
-        """현재 스케줄과 정확히 일치하는 동결 프로토콜(없으면 None = legacy)."""
+        """현재 스케줄과 정확히 일치하는 동결 프로토콜(없으면 None = legacy).
+
+        필수 프로토콜 모듈 import 실패(ImportError)는 여기서 **전파**된다 — 설치본에 모듈이
+        없으면 A0 스케줄이 legacy 정책 팔로 조용히 바뀌는 대신 세션이 죽어야 한다.
+        """
         return EXPC.protocol_for_schedule(self._schedule())
+
+    def _protocol_pin_error(self) -> str:
+        """`ss_expc_protocol` pin 검증. 빈 문자열이면 통과."""
+        try:
+            pin = str(self.node._p("ss_expc_protocol") or "").strip()
+        except Exception as e:  # 미선언·읽기 실패 = pin 을 읽을 수 없다 → 빈 것으로 두지 않는다
+            return f"ss_expc_protocol 을 읽을 수 없다({type(e).__name__}) — 파라미터 선언/런처 pin 확인"
+        try:
+            mapped = self._protocol()
+        except ImportError as e:
+            return f"필수 프로토콜 모듈을 import 할 수 없다: {e} — 설치본 stale/불완전"
+        except ValueError as e:
+            return str(e)
+        if pin:
+            try:
+                pinned = EXPC.get_protocol(pin)
+            except (KeyError, ImportError) as e:
+                return f"알 수 없는 프로토콜 pin {pin!r}: {e}"
+            if mapped is None:
+                return (f"pin {pin!r} 인데 ss_eval_schedule 이 그 동결 시퀀스와 다르다 "
+                        "(길이/순서/hash)")
+            if mapped.protocol_id != pinned.protocol_id:
+                return f"pin {pin!r} ≠ 스케줄의 프로토콜 {mapped.protocol_id!r}"
+            return ""
+        if mapped is not None:
+            return f"동결 프로토콜 {mapped.protocol_id} 스케줄인데 ss_expc_protocol pin 이 비었다"
+        return ""
 
     def _block_policy_active(self) -> bool:
         """스케줄이 **동결 프로토콜 시퀀스와 정확히 같을 때만** 켠다.

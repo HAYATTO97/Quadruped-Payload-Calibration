@@ -4,4 +4,5 @@
 #   bash scripts/s2_exploratory_a0.sh --check <세션명>
 #   bash scripts/s2_exploratory_a0.sh <세션명>
 set -euo pipefail
-EXPC_PROTOCOL=expc_a0_v1 exec bash "$(cd "$(dirname "$0")" && pwd)/s2_exploratory_c.sh" "$@"
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
+EXPC_PROTOCOL=expc_a0_v1 EXPC_LAUNCHER_WRAPPER="$SELF" exec bash "$(dirname "$SELF")/s2_exploratory_c.sh" "$@"

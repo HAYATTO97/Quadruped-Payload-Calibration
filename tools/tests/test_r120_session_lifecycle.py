@@ -143,7 +143,7 @@ def params(tmp, *, seed=SEED, warmup=120, trials=120):
         "ss_censor_ledger_path": os.path.join(tmp, "censor_ledger.jsonl"),
         "results_dir": tmp,
         "ss_delta_x_range": 0.04, "ss_delta_y_range": 0.06, "ss_delta_mass_range": 2.0,
-        "ss_ref_refresh_sec": 4.0, "ss_eval_schedule": "", "ss_warmup_trials": 0,
+        "ss_ref_refresh_sec": 4.0, "ss_eval_schedule": "", "ss_expc_protocol": "", "ss_warmup_trials": 0,
         "ss_melon_schedule_path": "",
     }
 

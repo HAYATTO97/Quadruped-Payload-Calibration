@@ -50,6 +50,7 @@ class FakeNode:
 def fsm(**overrides):
     params = {
         "ss_eval_schedule": "",
+        "ss_expc_protocol": "",
         "ss_eval_sweep_y": [],
         "ss_eval_offsets_a": [0.0, 0.0, 8.0],
         "ss_eval_offsets_b": [0.0, -0.04, 8.0],

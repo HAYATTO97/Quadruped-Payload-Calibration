@@ -129,7 +129,7 @@ def test_fsm_selects_a0_protocol_and_block_size_4(tmp_path):
 
 @needs_ckpt
 def test_fsm_start_requires_protocol_pin_and_writes_header_id(tmp_path):
-    for pin, needle in (("", "pin 이 필수"), ("expc_c_v3", "다르다")):
+    for pin, needle in (("", "pin 이 비었다"), ("expc_c_v3", "≠ 스케줄의 프로토콜")):
         d = tmp_path / (pin or "empty"); os.makedirs(d, exist_ok=True)
         s, node = _a0_session(d, pin=pin)
         s.start_session(60)
@@ -330,3 +330,186 @@ def test_analyzer_rejects_a0_stream_under_v3_protocol_and_vice_versa():
         out = os.path.join(td, "a.json")
         r = AN.run([stats], out, events=events, protocol="expc_a0_v1")
         assert r.returncode != 0 and not os.path.exists(out)
+
+
+# ── Codex `20260902_230148` 런타임 구멍 회귀 (F1~F6) ─────────────────────────
+import re  # noqa: E402
+import shutil  # noqa: E402
+
+
+def test_ss_expc_protocol_is_a_declared_ros_parameter():
+    """F1 — 런처가 넘기는 파라미터는 노드가 **선언**해야 읽힌다 (미선언 = 예외 = 시작 거부)."""
+    src = open(os.path.join(PROJ, "payload_rl", "payload_rl", "sac_calibrator.py")).read()
+    declared = set(re.findall(r'\bD\("([a-z_0-9]+)"', src))
+    for key in ("ss_expc_protocol", "ss_contract_manifest_sha256", "eval_ckpt_sha256"):
+        assert key in declared, f"{key} 가 _declare_params 에 없다"
+    # 런처가 실제로 넘기는 PARAMS 키 전부가 선언돼 있어야 한다
+    launcher = open(os.path.join(PROJ, "scripts", "s2_exploratory_c.sh")).read()
+    block = launcher.split("PARAMS=(")[1].split(")\n", 1)[0]
+    keys = set(re.findall(r"-p ([a-z_0-9]+):=", block))
+    missing = sorted(keys - declared)
+    assert not missing, f"런처 PARAMS 중 미선언 파라미터: {missing}"
+
+
+@needs_ckpt
+def test_unreadable_or_unknown_pin_refuses_before_any_trial(tmp_path):
+    """F2 — pin 을 읽을 수 없거나(미선언) 미등록 id 면 매핑과 무관하게 거부, 변경 0."""
+    cases = {
+        "미선언": None,                          # 파라미터 자체가 없다 → 예외
+        "미등록": "expc_zz_v9",
+        "빈 pin(동결 스케줄)": "",
+        "v3 pin 인데 A0 스케줄": "expc_c_v3",
+    }
+    for label, pin in cases.items():
+        d = tmp_path / re.sub(r"\W", "_", label); os.makedirs(d, exist_ok=True)
+        s, node = _a0_session(d, pin="x")
+        if pin is None:
+            del node.params["ss_expc_protocol"]
+        else:
+            node.params["ss_expc_protocol"] = pin
+        s.start_session(60)
+        assert any(e == ("SS_SESSION_REFUSED", "protocol:pin") for e in node.events), label
+        assert not any(e[0] == "SS_TRIAL_START" for e in node.events), label
+        assert C._read_events(d) == [], f"{label}: 거부인데 이벤트를 썼다"
+        assert not os.path.exists(os.path.join(str(d), "stationary_session_state.json")), label
+
+
+@needs_ckpt
+def test_pinned_protocol_with_non_matching_schedule_is_refused(tmp_path):
+    """pin 은 A0 인데 스케줄이 legacy(A,B,C) — 매핑 None 이어도 pin 이 먼저 거부한다."""
+    s, node = C._real_session(tmp_path, schedule="A,B,C")
+    node.params["ss_expc_protocol"] = "expc_a0_v1"
+    s.start_session(3)
+    assert any(e == ("SS_SESSION_REFUSED", "protocol:pin") for e in node.events)
+    assert not any(e[0] == "SS_TRIAL_START" for e in node.events)
+
+
+@needs_ckpt
+def test_missing_protocol_module_fails_closed_not_open(tmp_path, monkeypatch):
+    """F2 — 필수 프로토콜 모듈 import 실패 시 A0 스케줄이 legacy 정책 팔로 조용히 바뀌면 안 된다."""
+    monkeypatch.setattr(EXPC, "REQUIRED_PROTOCOL_MODULES", ("payload_rl.__no_such_protocol__",))
+    s, node = _a0_session(tmp_path)
+    s.start_session(60)
+    assert any(e == ("SS_SESSION_REFUSED", "protocol:pin") for e in node.events)
+    assert "import" in getattr(node, "_collection_fatal", "").lower() or \
+        "모듈" in getattr(node, "_collection_fatal", "")
+    assert not any(e[0] == "SS_TRIAL_START" for e in node.events)
+    # 조건 함수도 fail-open 하지 않는다 — 예외가 전파된다
+    with pytest.raises(ImportError):
+        s._condition_uses_policy("A0")
+
+
+def test_protocol_objects_are_immutable():
+    """F3 — 등록된 계약은 hash 정체를 유지한 채 바뀔 수 없다."""
+    pr = EXPC.get_protocol("expc_a0_v1")
+    with pytest.raises(TypeError):
+        pr.fixed_delta["A0"] = (0.01, 0.0, 0.0)
+    with pytest.raises(Exception):
+        pr.arms = ("A0",)                      # frozen dataclass
+    assert isinstance(pr.sequence, tuple) and isinstance(pr.fixed_delta["A2"], tuple)
+    with pytest.raises(TypeError):
+        EXPC.FIXED_DELTA["A2"] = (0, 0, 0)
+    with pytest.raises(TypeError):
+        EXPC.C_V3.fixed_delta["A3"] = (0, 0, 0)
+    # 계약 정합성 검사도 생성 시점에 걸린다
+    with pytest.raises(ValueError):
+        EXPC.Protocol(protocol_id="x", arms=("A0", "A9"), fixed_delta={"A0": (0, 0, 0)},
+                      policy_arms=(), seed=1, n_blocks=1, sequence=("A0", "A9"),
+                      sequence_sha256="0" * 64, prereg_relpath="p", prereg_sha256="0" * 64)
+
+
+@needs_ckpt
+def test_installed_a0_module_missing_or_stale_is_refused(tmp_path):
+    """F2 — 설치본에 exploratory_a0.py 가 없거나 stale 이면 manifest build·런처 둘 다 거부."""
+    ws = L.FakeWS(str(tmp_path / "ws"))
+    wrapper = os.path.join(PROJ, "scripts", "s2_exploratory_a0.sh")
+    a0_rt = os.path.join(ws.build_pkg, "exploratory_a0.py")
+    # (a) 부재
+    os.remove(a0_rt)
+    r = subprocess.run([sys.executable, L.MANIFEST_TOOL, "build", "--project", PROJ,
+                        "--runtime-pkg", ws.build_pkg, "--cfg", ws.cfg, "--launcher", L.LAUNCHER,
+                        "--protocol", "expc_a0_v1"], capture_output=True, text=True)
+    assert r.returncode != 0 and "exploratory_a0.py" in r.stderr
+    r = subprocess.run(["bash", wrapper, "--check", "a0_missing"], capture_output=True, text=True,
+                       env=ws.env())
+    assert r.returncode != 0 and "exploratory_a0.py" in (r.stdout + r.stderr)
+    # (b) stale (1 바이트 변조)
+    shutil.copy2(os.path.join(L.SRC_PKG, "exploratory_a0.py"), a0_rt)
+    with open(a0_rt, "a") as fh:
+        fh.write("\n# stale\n")
+    r = subprocess.run(["bash", wrapper, "--check", "a0_stale"], capture_output=True, text=True,
+                       env=ws.env())
+    assert r.returncode != 0 and "byte 불일치: exploratory_a0.py" in (r.stdout + r.stderr)
+    assert not os.path.exists(ws.ros_marker)
+
+
+@needs_ckpt
+def test_a0_manifest_pins_wrapper_and_common_launcher(tmp_path):
+    """F6 — 래퍼와 공통 런처 bytes 둘 다 manifest tools 에 들어간다."""
+    ws = L.FakeWS(str(tmp_path / "ws"))
+    wrapper = os.path.join(PROJ, "scripts", "s2_exploratory_a0.sh")
+    r = subprocess.run(["bash", wrapper, "--provenance-only", "a0_prov"], capture_output=True,
+                       text=True, env=ws.env())
+    assert r.returncode == 0, r.stderr
+    j = L.prov_json(r.stdout)
+    assert j["protocol_id"] == "expc_a0_v1"
+    assert j["wrapper"]["path"].endswith("s2_exploratory_a0.sh") and len(j["wrapper"]["sha256"]) == 64
+    # manifest 를 같은 인자로 만들어 tools 에 두 파일이 있는지 본다
+    r = subprocess.run([sys.executable, L.MANIFEST_TOOL, "build", "--project", PROJ,
+                        "--runtime-pkg", ws.build_pkg, "--cfg", ws.cfg, "--launcher", L.LAUNCHER,
+                        "--launcher", wrapper, "--protocol", "expc_a0_v1",
+                        "--out", str(tmp_path / "m.json")], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    tools = json.load(open(tmp_path / "m.json"))["tools"]
+    assert "s2_exploratory_a0.sh" in tools and "s2_exploratory_c.sh" in tools
+    assert "exploratory_a0.py" in json.load(open(tmp_path / "m.json"))["code"]
+
+
+def test_a0_report_constraints_are_protocol_specific():
+    """F4 — A0 보고서의 해석 계약 문구가 v3 두-대조 설계를 말하면 안 된다."""
+    with tempfile.TemporaryDirectory() as td:
+        stats, events = _a0_synthetic(td)
+        out = os.path.join(td, "a.json")
+        r = AN.run([stats], out, events=events, protocol="expc_a0_v1")
+        assert r.returncode == 0, r.stderr
+        cons = " ".join(json.load(open(out))["constraints"])
+        assert "A0 vs A3 하나" in cons and "부 대조" not in cons and "둘뿐" not in cons
+    with tempfile.TemporaryDirectory() as td:
+        stats, events = AN.write_session(td)
+        out = os.path.join(td, "a.json")
+        r = AN.run([stats], out, events=events, protocol="expc_c_v3")
+        assert r.returncode == 0, r.stderr
+        cons = " ".join(json.load(open(out))["constraints"])
+        assert "둘뿐" in cons
+
+
+@needs_ckpt
+def test_real_do_measure_eval_branch_closes_the_attempt(tmp_path):
+    """F5 — 실제 `_do_measure()` eval 분기가 attempt 를 닫는다 (helper 직접 호출 아님)."""
+    s, node = C._real_session(tmp_path)
+    from payload_rl.mdp import make_stationary_mdp
+    node.mdp = make_stationary_mdp(delta_xy_range=0.08, delta_x_range=0.04, delta_y_range=0.06,
+                                   delta_mass_range=2.0, alpha=14.0, beta=0.5,
+                                   soft_d_lateral_m=0.25, boundary_coeff=100.0)
+    s.start_session(30)
+    s._cancel_timers()
+    # decide 를 지난 상태를 흉내낸다 (pending 은 파일에 쓰지 않으므로 이 세션을 재생하지 않는다)
+    node._attempt_open = True
+    s._prev_action = np.zeros(3, dtype=np.float32)
+    s._prev_obs = np.zeros(35, dtype=np.float32)
+    s._prev_raw_obs = np.zeros(32, dtype=np.float32)
+    s._last_commanded = (0.0, 0.0, 0.0)
+    s._last_apply_ok = True
+    s._event_pending_open = True
+    s._fwd_metrics = {"rms": 0.01, "max_abs": 0.02, "bias": 0.0, "resid_sd": 0.005,
+                      "drift_cm_per_m": 0.0, "d_lat_end": 0.0, "span_m": 4.0, "n_used": 20}
+    s._fwd_metrics_source = "marker_normal"
+    s._state = "SS_MEASURE"
+
+    s._do_measure(0.0, 0.01, 4.0, 20, 0.3, 4.0)
+
+    assert node._attempt_open is False, "eval 성공 뒤 attempt 가 열린 채 남았다"
+    assert "원장 기록 없이 종료" not in node.logger.text()
+    assert s._sched_pos == 1, "성공 commit 이 cell 을 소비하지 않았다"
+    finals = [r for r in C._read_events(tmp_path) if r["kind"] == "trial_final"]
+    assert finals and finals[-1]["reason_or_outcome"] == "success"

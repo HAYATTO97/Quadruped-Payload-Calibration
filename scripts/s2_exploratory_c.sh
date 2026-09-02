@@ -54,8 +54,10 @@ reward_boundary=100.0 max_d_lateral_m=0.5 d_lateral_terminal_reward=-10.0"
 MEASURE_CONTRACT="ss_reset_offset_each_trial=true randomize_init_offset=false \
 ss_min_frames_forward=14 ss_ref_refresh_sec=4.0 ss_ref_refresh_min_frames=5 \
 ss_ref_discard_on_low=true ss_post_forward_settle_sec=0.5 marker_min_frames_per_step=5"
-RUNTIME_CONTRACT_MODULES="sac_calibrator.py stationary_fsm.py exploratory_c.py \
+RUNTIME_CONTRACT_MODULES="sac_calibrator.py stationary_fsm.py exploratory_c.py exploratory_a0.py \
 collection_integrity.py process_lifecycle.py session_contract.py marker_tracker.py mdp.py"
+# A0 래퍼가 자기 경로를 넘긴다 — manifest 에 래퍼 bytes 도 pin (Codex F6)
+WRAPPER_ARGS=(); [ -n "${EXPC_LAUNCHER_WRAPPER:-}" ] && WRAPPER_ARGS=(--launcher "$EXPC_LAUNCHER_WRAPPER")
 
 fail() { echo "[FAIL] $*" >&2; exit 1; }
 
@@ -214,7 +216,7 @@ echo "[ok] installed config 보상 6·계측 8 계약 일치"
 
 # ── 계약 manifest (정규 sha) — --check 는 계산만, 실 fresh 만 파일 기록 ────────
 MANIFEST_SHA="$("$PY_BIN" "$PROJECT/tools/expc_manifest.py" build --project "$PROJECT" \
-    --runtime-pkg "$RUNTIME_PKG" --cfg "$CFG" --launcher "$0" --protocol "$PROTOCOL")" \
+    --runtime-pkg "$RUNTIME_PKG" --cfg "$CFG" --launcher "$0" ${WRAPPER_ARGS[@]+"${WRAPPER_ARGS[@]}"} --protocol "$PROTOCOL")" \
   || fail "계약 manifest 생성 실패 (위 ERROR 참조)"
 [[ "$MANIFEST_SHA" =~ ^[0-9a-f]{64}$ ]] || fail "manifest sha 형식 오류: '$MANIFEST_SHA'"
 echo "[ok] 계약 manifest sha = $MANIFEST_SHA"
@@ -274,7 +276,8 @@ prov_json() {
   printf '  "launch_mode": "%s",\n' "$([ "$RESUME" -eq 1 ] && echo resume || echo fresh)"
   printf '  "protocol_id": "%s",\n  "prereg": "%s",\n  "sequence_sha256": "%s",\n' "$PROTOCOL" "$PREREG_REL" "$SEQ_SHA"
   printf '  "ros_params_resume": true,\n  "measurement_authority": "marker",\n'
-  printf '  "launcher_sha256": "%s",\n  "workspace": "%s",\n' "$(sha "$0")" "$WS"
+  printf '  "launcher_sha256": "%s",\n  "wrapper": {"path": "%s", "sha256": "%s"},\n  "workspace": "%s",\n' \
+         "$(sha "$0")" "${EXPC_LAUNCHER_WRAPPER:-}" "$([ -n "${EXPC_LAUNCHER_WRAPPER:-}" ] && sha "$EXPC_LAUNCHER_WRAPPER" || echo "")" "$WS"
   printf '  "contract_manifest": {"path": "%s", "sha256": "%s"},\n' "$MANIFEST_FILE" "$MANIFEST_SHA"
   printf '  "checkpoint": {"path": "%s", "sha256": "%s"},\n' "$CKPT_ABS" "$CKPT_SHA"
   printf '  "installed_config": {"path": "%s", "realpath": "%s", "sha256": "%s"},\n' "$CFG" "$CFG_REAL" "$(sha "$CFG_REAL")"
@@ -313,7 +316,7 @@ if [ "$RESUME" -eq 1 ]; then
 else
   PREFLIGHT="$INITIAL_PREFLIGHT"
   "$PY_BIN" "$PROJECT/tools/expc_manifest.py" build --project "$PROJECT" --runtime-pkg "$RUNTIME_PKG" \
-      --cfg "$CFG" --launcher "$0" --protocol "$PROTOCOL" --out "$MANIFEST_FILE" >/dev/null || fail "manifest 기록 실패"
+      --cfg "$CFG" --launcher "$0" ${WRAPPER_ARGS[@]+"${WRAPPER_ARGS[@]}"} --protocol "$PROTOCOL" --out "$MANIFEST_FILE" >/dev/null || fail "manifest 기록 실패"
   [ "$("$PY_BIN" "$PROJECT/tools/expc_manifest.py" sha --manifest "$MANIFEST_FILE")" = "$MANIFEST_SHA" ] \
     || fail "기록한 manifest 의 sha 가 계산값과 다르다"
 fi
