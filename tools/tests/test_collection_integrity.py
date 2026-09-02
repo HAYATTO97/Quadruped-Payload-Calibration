@@ -47,9 +47,14 @@ def check(cond: bool, name: str, note: str = "") -> None:
 
 
 def raises(fn, *a, **k) -> bool:
+    """**검증 예외만** 성공으로 본다.
+
+    `except Exception` 로 두면 호출 시그니처 오타의 `TypeError` 나 오타로 인한
+    `AttributeError` 도 "거부됐다" 로 읽혀 회귀를 가린다.
+    """
     try:
         fn(*a, **k)
-    except Exception:
+    except (ValueError, IndexError):
         return True
     return False
 

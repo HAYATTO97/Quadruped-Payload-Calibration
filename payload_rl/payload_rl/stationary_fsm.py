@@ -29,6 +29,7 @@ import hashlib
 import math
 import os
 import time
+import uuid
 from typing import Optional
 
 import numpy as np
@@ -44,6 +45,17 @@ from payload_rl.lidar_wall_guard import (
 )
 
 NAN = float("nan")
+
+# ── 탐색적 C 물리시험 조건 — 동결 계약은 `payload_rl.exploratory_c` 한 곳에 있다 ──
+# 세 팔은 **같은 baseline(0,0,8)** 에서 standstill 을 관측하고, decide 에서 delta 만 달리한다.
+# A1 만 정책을 호출하고, A1 에서만 policy clip 이 허용된 기록 사건이다(R120 은 계약 위반).
+from payload_rl import exploratory_c as EXPC          # noqa: E402
+
+EXPLORATORY_C_ARMS = EXPC.ARMS
+EXPLORATORY_C_FIXED_DELTA = EXPC.FIXED_DELTA
+EXPLORATORY_C_CLIP_ALLOWED = EXPC.POLICY_ARMS
+# clip 판정 허용오차. 적용 계약 대조(`check_commanded_action`)와 같은 자릿수를 쓴다.
+APPLY_CLIP_EPS = 1e-9
 
 
 # ──────────────────────────────────────────────
@@ -89,6 +101,15 @@ class StationarySession:
         self._trial_idx = 0                # 현재 trial (1..N)
         self._session_trials = 0           # 세션 총 trial 수
         self._session_start_time = 0.0
+        self._session_terminal = False     # 동결 C 종결 게이트 (fall·활성 abort·완주)
+        # 단일 이벤트 권위 (동결 C 전용) — run 은 실험 단위로 안정, segment 는 프로세스별
+        self._run_id = ""
+        self._segment_id = ""
+        self._event_seq = 0
+        self._segment_seq = 0
+        self._event_trial_open = False
+        self._event_pending_open = False
+        self._event_append_uncertain = False
 
         # Trial-local state
         self._trial_start_time = 0.0
@@ -127,6 +148,9 @@ class StationarySession:
         self._block_idx = -1               # 스케줄 블록 번호 (1-based). 조건 모드에서만 유효
         self._is_warmup = False
         self._sched_pos = 0                # 스케줄 소비 위치. 측정 성공한 trial 만 소비한다
+        self._censor_streak = 0            # 같은 cell 연속 검열 수 (탐색 C 블록 중단용)
+        self._censor_streak_pos = -1
+        self._block_aborts = []            # 중단된 블록 기록 (durable JSONL 과 같은 내용)
 
         # ── 기준선 재고정 결과 (trial 마다 갱신) ──
         # 이 trial 의 d_lateral 이 walk 진입 후 재고정한 기준선 기준인지, standstill 시점
@@ -139,6 +163,14 @@ class StationarySession:
         self._fwd_metrics = None
         self._fwd_metrics_source = ""
         self._fwd_truncated = False
+        # 이 trial 의 예상 적용 delta 와 clip 여부 (decide 에서 채운다)
+        self._expected_applied = None
+        self._clip_mask = (False, False, False)
+        self._raw_action = None
+        self._cell_consumed = False
+        self._abort_stats_ok = False
+        self._event_pending_open = False
+        self._cell_outcomes = []
 
     # ═══════════════════════════════════════════
     # Public API — Node 가 호출
@@ -159,6 +191,17 @@ class StationarySession:
         if self._state not in (SS_IDLE, SS_DONE):
             self.node.get_logger().warn(
                 f"start_session 무시 (state={self._state})")
+            return
+        if self._block_policy_active() and getattr(self, "_session_terminal", False):
+            # 동결 C 의 종결(fall·활성 abort·완주)은 **실행 게이트**다. done=true 파일과
+            # 별개로 같은 프로세스의 메모리 경로가 재개를 허용하면 "같은 cell 조용한
+            # 재시도 금지" 결정이 깨진다(Codex `20260901_153658` F4-1). 새 실행은
+            # fresh results_dir + fresh 프로세스로만 한다.
+            self.node.get_logger().error(
+                "[STATIONARY] 이 세션은 종결됐다(incomplete 포함) — 재시작을 거부한다. "
+                "새 실행은 새 results_dir 에서 새 프로세스로 시작할 것")
+            self.node._log_event("SS_SESSION_REFUSED", "terminal:frozen_c")
+            self._state = SS_DONE
             return
         # 표집 provenance 를 먼저 세운다 — 전량 무작위 세션에서 `ss_action_seed` 가 미지정이면
         # 시작하지 않는다. 기본값을 주면 "seed 없음" 세션이 조용히 통과해 provenance 가 거짓이 된다.
@@ -227,6 +270,11 @@ class StationarySession:
         else:
             # 재개 시 총 trial 수는 처음 값을 유지한다 (파라미터가 바뀌었어도)
             self._session_trials = max(self._session_trials, 1)
+        # terminal 플래그는 세션 범위다 — legacy 는 완주 후 [f] 로 새 세션을 시작할 수
+        # 있는데, 이전 세션의 플래그가 남으면 다음 fall 복구가 IDLE 대신 DONE 으로
+        # 떨어진다(Codex `20260901_155426`). 동결 C 는 위 게이트가 여기 오기 전에
+        # 거부하므로 이 리셋에 닿지 않는다.
+        self._session_terminal = False
         self._session_start_time = time.time()
 
         if sched:
@@ -248,7 +296,100 @@ class StationarySession:
             self.node.get_logger().info(
                 f"[STATIONARY] 세션 시작 — 총 {self._session_trials} trials")
             self.node._log_event("SS_SESSION_START", f"n_trials={self._session_trials}")
+        if self._block_policy_active() and not self._ensure_event_session():
+            return
         self._begin_next_trial()
+
+    def _ensure_event_session(self) -> bool:
+        """동결 C: 기존 이벤트 파일을 **재생·검증한 뒤** 새 segment header 를 append 한다.
+
+        pending/open trial 이 남았거나 이미 session_end 가 있으면 **journal 을 변경하지
+        않고 거부**한다 (Codex `153658` 3 — 불법 이력을 만든 뒤 reader 가 거부하는 구조
+        금지). 재생 결과가 위치·streak 의 정본이다.
+        """
+        # ── A1 정책 정체 게이트 (Codex `20260902_141059` F1) ─────────────────────
+        # 노드 `resume=false` 면 checkpoint 를 로드하지 않은 초기 가중치로 eval 이 돈다.
+        # 파라미터 pin 이 64-hex 이고, 동결값과 같고, **실제 로드한 sha** 와 같아야 한다.
+        pin = ""
+        try:
+            pin = str(self.node._p("eval_ckpt_sha256") or "").strip()
+        except Exception:
+            pin = ""
+        loaded = str(getattr(self.node, "_eval_loaded_ckpt_sha256", "") or "")
+        ckpt_err = ""
+        if len(pin) != 64 or any(c not in "0123456789abcdef" for c in pin):
+            ckpt_err = "eval_ckpt_sha256 pin 이 64-hex 가 아니다"
+        elif pin != EXPC.CKPT_SHA256:
+            ckpt_err = "eval_ckpt_sha256 pin 이 동결 checkpoint 와 다르다"
+        elif loaded != pin:
+            ckpt_err = ("노드가 pin 된 checkpoint 를 로드하지 않았다 "
+                        f"(loaded={loaded[:12] or '없음'}) — resume:=true 와 exact "
+                        "eval_ckpt_path 가 필요하다")
+        if ckpt_err:
+            self.node.get_logger().error(f"[STATIONARY] {ckpt_err} — 세션을 시작하지 않는다")
+            self.node._log_event("SS_SESSION_REFUSED", "ckpt:not_loaded")
+            self.node._collection_fatal = f"checkpoint 정체: {ckpt_err}"
+            return False
+        st, err = self._replay_event_file()
+        if err:
+            self.node.get_logger().error(f"event journal 재생 실패 — 세션을 시작하지 "
+                                         f"않는다: {err}")
+            self.node._log_event("SS_SESSION_REFUSED", f"events:{err[:60]}")
+            self.node._collection_fatal = f"event journal: {err}"
+            return False
+        if st["ended"]:
+            self.node.get_logger().error(
+                "[STATIONARY] event journal 에 session_end 가 있다 — 이 실행은 이미 "
+                "종결됐다. 새 실행은 새 results_dir 에서 새 프로세스로 시작할 것")
+            self.node._log_event("SS_SESSION_REFUSED", "events:ended")
+            self._session_terminal = True
+            self._state = SS_DONE
+            return False
+        cur = int(self._sched_pos)
+        if cur > st["pos"]:
+            self.node.get_logger().error(
+                f"세션 상태가 event journal 보다 앞선다 — state {cur} > 재생 "
+                f"{st['pos']}. 기록 유실이므로 시작하지 않는다 (fail-closed)")
+            self.node._log_event("SS_SESSION_REFUSED", "events:state_ahead")
+            self.node._collection_fatal = (
+                f"event 유실: state={cur} replay={st['pos']}")
+            return False
+        if cur < st["pos"]:
+            self.node.get_logger().warn(
+                f"event journal 이 세션 상태보다 앞선다 — 위치를 {cur} → {st['pos']} "
+                "로 되살린다")
+            self._sched_pos = st["pos"]
+        elif int(getattr(self, "_censor_streak", 0)) > int(st["streak"]) or \
+                int(st["streak"]) - int(getattr(self, "_censor_streak", 0)) >= 2:
+            # 같은 pos 에서 state streak 가 event 보다 앞서거나(state 가 정본을 앞지름)
+            # 둘 이상 뒤처지면(설명 불가) 거부 — 허용은 final→state 저장 사이 crash 의
+            # 정확히 1 차이뿐이다 (Codex `20260902_141059` F4).
+            self.node.get_logger().error(
+                f"세션 상태 streak {getattr(self, '_censor_streak', 0)} 가 event 재생 "
+                f"{st['streak']} 과 설명되지 않는다 — 시작하지 않는다")
+            self.node._log_event("SS_SESSION_REFUSED", "events:streak_mismatch")
+            self.node._collection_fatal = (
+                f"streak 불일치: state={getattr(self, '_censor_streak', 0)} "
+                f"replay={st['streak']}")
+            return False
+        # streak 도 재생이 정본이다
+        self._censor_streak = int(st["streak"])
+        self._censor_streak_pos = int(self._sched_pos) if st["streak"] > 0 else -1
+        self._run_id = st["run_id"] or uuid.uuid4().hex
+        self._event_seq = int(st["event_seq"])
+        prev_segment = st["segment_id"]
+        self._segment_id = uuid.uuid4().hex
+        self._segment_seq = 0
+        ok = self._append_event("session_header", {
+            "resumes_segment_id": prev_segment,
+            "prereg_sha256": EXPC.PREREG_SHA256,
+            "sequence_sha256": EXPC.SEQUENCE_SHA256,
+            "contract_manifest_sha256": self._event_manifest_pin(),
+            "eval_ckpt_sha256": loaded})
+        if not ok:
+            self.node._log_event("SS_SESSION_REFUSED", "events:header_append")
+            return False
+        return True
 
     # ── 검열 원장 배선 (사전등록 §7 T10·T11, 2026-08-25) ────────────────────────
     # 규칙: **행동을 뽑은 순간부터 시도가 존재한다.** `_do_decide` 가 `_prev_action` 을 정하고
@@ -276,7 +417,422 @@ class StationarySession:
                                  commanded=getattr(self, "_last_commanded", None),
                                  apply_ok=getattr(self, "_last_apply_ok", None),
                                  note=note)
+        self._close_censored_attempt(reason)
         self._to_wait_return()
+
+    # ── 탐색 C 재시도·블록 중단 회계 (사전등록 v3 §7) ──────────────────────────
+    # 기본 런타임은 검열된 cell 을 성공할 때까지 계속 재시행한다. 탐색 C 는 계약이 다르다:
+    # **같은 cell 을 한 번만 재시도하고, 두 번 연속 검열되면 그 블록의 남은 cell 을
+    # 실행하지 않고 다음 블록으로 넘어간다**(세션은 멈추지 않는다).
+    def _block_policy_active(self) -> bool:
+        """스케줄이 **동결된 30-cell 시퀀스와 정확히 같을 때만** 켠다.
+
+        `set(...) <= set(ARMS)` 로 보면 `['A1']*30` 같은 축약 스케줄에서도 켜진다
+        (Codex `20260901_124401` F2). 길이·순서·hash 를 모두 대조한다.
+        """
+        return EXPC.is_frozen_schedule(self._schedule())
+
+    def _note_censor_for_block_policy(self, reason: str) -> None:
+        if not self._block_policy_active():
+            return
+        pos = int(self._sched_pos)
+        if pos != int(getattr(self, "_censor_streak_pos", -1)):
+            self._censor_streak_pos = pos
+            self._censor_streak = 0
+        new_streak = int(getattr(self, "_censor_streak", 0)) + 1
+        limit = int(self.node._p("ss_cell_censor_limit"))
+        size = self._schedule_block_size()
+        sched_len = len(self._schedule())
+        next_block = min((pos // size) * size + size, sched_len)
+        # **event final 이 회계의 정본이다** — 위치·streak 를 바꾸기 전에 append 한다.
+        # 실패하면 회계를 바꾸지 않는다 (내구 trial 이 열린 채 남고, 재시작 재생이
+        # 명시적 처분을 요구한다).
+        if getattr(self, "_event_trial_open", False):
+            transition = "stay" if new_streak < limit else "abort_block"
+            next_pos = pos if new_streak < limit else next_block
+            if not self._append_trial_final(reason, transition, next_pos,
+                                            new_streak, adopted=False,
+                                            stats_written=True):
+                self.node.get_logger().error(
+                    "trial_final(검열) 기록 실패 — 회계를 진행시키지 않는다")
+                return
+        self._censor_streak = new_streak
+        if self._censor_streak < limit:
+            self.node.get_logger().warn(
+                f"  cell {pos} 검열 {self._censor_streak}/{limit} ({reason}) — "
+                "같은 cell 을 한 번 더 시도한다")
+            # **첫 검열도 즉시 내구화한다.** 여기서 죽으면 디스크에는 streak 0 인 상태만
+            # 남아 재기동 후 다시 두 번 시도할 수 있다 — "한 번만 재시도" 가 크래시로
+            # 늘어난다(Codex `20260901_130040` R1).
+            self._save_state_durable(f"cell {pos} 검열 {self._censor_streak}회 기록")
+            return
+        # 블록 중단: **현재 cell 이후** 남은 cell 을 건너뛰고 다음 블록으로 간다.
+        block_no = pos // size + 1
+        # 현재 cell 은 `limit` 회 **시도됐다**. 건너뛰는 것은 그 뒤의 cell 들이다 —
+        # 둘을 한 숫자로 뭉치면 미실행 cell 수를 과대계상한다(Codex F1).
+        unexecuted = max(0, next_block - pos - 1)
+        self.node.get_logger().error(
+            f"  cell {pos} 이 {limit}회 연속 검열됐다 — 블록 {block_no} 중단, "
+            f"미실행 {unexecuted} cell 을 건너뛰고 다음 블록으로 간다")
+        # durable 정본은 위의 trial_final(abort_block) 이다. 여기서는 메모리 요약과
+        # 운용 이벤트만 남긴다.
+        self._record_block_abort(block=block_no, pos=pos, attempts=limit,
+                                 unexecuted=unexecuted, reason=reason)
+        self._sched_pos = next_block
+        self._censor_streak = 0
+        self._censor_streak_pos = -1
+        # 위치와 streak 를 **즉시** 내구화한다. 여기서 죽어도 abort journal 이 정본이라
+        # 복원 시 위치를 되살릴 수 있다(아래 `load_session_state`).
+        self._save_state_durable(f"블록 {block_no} 중단")
+
+    def _state_snapshot(self) -> dict:
+        """내구화 여부를 판정할 때 대조하는 필드들."""
+        return {
+            "sched_pos": int(self._sched_pos),
+            "censor_streak": int(getattr(self, "_censor_streak", 0)),
+            "censor_streak_pos": int(getattr(self, "_censor_streak_pos", -1)),
+            "n_block_aborts": len(getattr(self, "_block_aborts", [])),
+        }
+
+    # ── 조건 결과 채택 / 검열 — 스케줄 회계의 단일 진입점 (Codex S2·S3) ────────
+    # 예전에는 `_sched_pos += 1` 이 성공 경로 두 곳에만 있었다. 그래서 `d_lateral_limit`
+    # 같은 **조건 실패**는 cell 을 소비하지 않은 채 분석행만 남겨, 같은 cell 을 다시 실행해
+    # 분석행이 둘이 되거나 성공할 때까지 재시행해 생존자 편향을 만들 수 있었다.
+    # 채택 outcome 의 **정본은 `EXPC.ADOPTED_OUTCOMES`** 다(marker 3종). 동결 스케줄이
+    # 아닌 세션(A/B/C·sweep 등)은 라이다 종점 성공도 채택한다. 동결 스케줄에서 lidar 를
+    # commit 하면 runtime 과 분석기 판정이 반대가 된다(Codex `20260901_134619`).
+    LEGACY_ADOPTED_OUTCOMES = EXPC.ADOPTED_OUTCOMES + ("lidar_stop_success",)
+
+    def _adopted_outcomes(self) -> tuple:
+        """이 세션에서 조건 결과로 채택하는 outcome. **정본은 `EXPC.ADOPTED_OUTCOMES`** 다."""
+        return (EXPC.ADOPTED_OUTCOMES if self._block_policy_active()
+                else self.LEGACY_ADOPTED_OUTCOMES)
+    # `_abort_stats_ok` 는 abort 경로의 stats 기록 성공 여부 (trial 마다 리셋)
+
+    # ── 단일 이벤트 권위 `expc_events.jsonl` (동결 C 전용) ──────────────────
+    # 순서 계약 (Codex `20260901_163706` 승인): 게이트 전부 → 기존 파일 재생 →
+    # session_header → (trial 마다) trial_open → action_pending → stats → trial_final
+    # → session_end → done 내구화. 각 append 실패는 fail-closed 다.
+
+    def _expc_event_path(self) -> str:
+        return os.path.join(os.path.dirname(self._session_state_path()),
+                            "expc_events.jsonl")
+
+    def _event_manifest_pin(self) -> str:
+        try:
+            return str(self.node._p("ss_contract_manifest_sha256")).strip()
+        except Exception:
+            return ""
+
+    def _read_expc_events(self):
+        """(records, error) — 파일이 없으면 ([], "")."""
+        path = self._expc_event_path()
+        if not os.path.exists(path):
+            return [], ""
+        try:
+            raw = open(path, encoding="utf-8").read()
+        except Exception as e:
+            return [], f"읽기 실패: {e}"
+        if raw and not raw.endswith("\n"):
+            return [], "마지막 줄이 개행으로 끝나지 않는다 (partial write)"
+        out = []
+        for lineno, line in enumerate(raw.splitlines(), 1):
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except Exception as e:
+                return [], f"line {lineno} JSON 손상: {e}"
+            out.append(rec)
+        return out, ""
+
+    def _replay_event_file(self):
+        """이벤트 파일을 pin 된 manifest 로 재생한다. → (state|None, error)."""
+        records, err = self._read_expc_events()
+        if err:
+            return None, f"event journal 손상: {err}"
+        st, err = EXPC.replay_events(records,
+                                     manifest_sha256=self._event_manifest_pin())
+        if err:
+            return None, err
+        return st, ""
+
+    def _append_event(self, kind: str, fields: dict) -> bool:
+        """append 실패 후에는 **레코드가 디스크에 닿았는지 불확실**하다 (write 후
+        fsync 전 실패 포함). 카운터를 되돌리는 것도, 다음 이벤트를 이어 쓰는 것도
+        안전하지 않다 — 이 프로세스에서는 더 이상 아무 이벤트도 쓰지 않고, 다음
+        기동의 재생(정확한 durable prefix 확인)이 처분을 정한다
+        (Codex `20260901_171908` 1)."""
+        if getattr(self, "_event_append_uncertain", False):
+            self.node.get_logger().error(
+                f"event({kind}) 를 쓰지 않는다 — 직전 append 가 불확실 상태다")
+            return False
+        self._event_seq = int(getattr(self, "_event_seq", 0)) + 1
+        self._segment_seq = int(getattr(self, "_segment_seq", 0)) + 1
+        record = {"schema": EXPC.EVENT_SCHEMA, "kind": kind,
+                  "run_id": getattr(self, "_run_id", ""),
+                  "segment_id": getattr(self, "_segment_id", ""),
+                  "event_seq": self._event_seq,
+                  "segment_seq": self._segment_seq, "ts": time.time()}
+        record.update(fields)
+        ok = self._append_journal(self._expc_event_path(), record,
+                                  what=f"event({kind})")
+        if not ok:
+            self._event_append_uncertain = True
+        return ok
+
+    def _event_identity(self) -> dict:
+        pos = int(self._sched_pos)
+        sched = self._schedule()
+        return {"sched_pos": pos,
+                "block": pos // self._schedule_block_size() + 1,
+                "arm": sched[pos] if pos < len(sched) else "",
+                "condition": str(self._condition),
+                "trial_idx": int(self._trial_idx),
+                "trial_uid": int(getattr(self.node, "_trial_uid", -1))}
+
+    def _event_phase(self) -> str:
+        if getattr(self, "_event_pending_open", False):
+            return EXPC.POST_ACTION_PHASE
+        return {SS_STANDSTILL: "standstill", SS_DECIDE: "decide"}.get(
+            self._state, "trial_start")
+
+    def _write_censor_stats_row(self, reason: str) -> bool:
+        """검열의 측정 증거 1행 — 회계 전이는 stats 없이는 오지 못한다 (재생 규칙)."""
+        try:
+            self.node._episode_step = 1
+            roll = float(self._prev_raw_obs[0]) if self._prev_raw_obs is not None else NAN
+            pitch = float(self._prev_raw_obs[1]) if self._prev_raw_obs is not None else NAN
+            self.node._write_stats(
+                reason=reason, ep_reward=0.0, d_mean=NAN, d_max=NAN,
+                trial_uid=self.node._trial_uid, condition=self._condition,
+                block_idx=self._block_idx, warmup=self._is_warmup,
+                roll_deg=roll, pitch_deg=pitch,
+                ref_refreshed=self._ref_refreshed,
+                ref_n_frames=self._ref_n_frames,
+                **self._stats_metric_kwargs())
+            return True
+        except Exception as e:
+            self.node.get_logger().error(f"stats write (censor {reason}) 실패: {e}")
+            return False
+
+    def _append_trial_final(self, reason: str, transition: str, next_pos: int,
+                            streak_after: int, *, adopted: bool,
+                            stats_written: bool) -> bool:
+        fields = self._event_identity()
+        pending = bool(getattr(self, "_event_pending_open", False))
+        commanded = getattr(self, "_last_commanded", None)
+        fields.update({
+            "reason_or_outcome": str(reason), "adopted": bool(adopted),
+            "transition": str(transition), "next_pos": int(next_pos),
+            "censor_streak_after": int(streak_after),
+            "stats_written": bool(stats_written),
+            "phase": self._event_phase(),
+            "commanded": ([float(v) for v in commanded]
+                          if (pending and commanded is not None) else None),
+            "apply_ok": (bool(self._last_apply_ok) if pending else None),
+        })
+        ok = self._append_event("trial_final", fields)
+        if ok:
+            self._event_trial_open = False
+            self._event_pending_open = False
+        return ok
+
+    def _integrity_end(self, reason: str, verdict: str, *,
+                       stats_written: bool = False) -> None:
+        """내구 기록 실패 — 정확 사유의 end_incomplete 로 세션을 끝낸다 (재생 규칙 1).
+
+        `other` 로 뭉개고 계속 가지 않는다. 검열이 아니라 종결이므로 v3 검열 의미는
+        바뀌지 않는다.
+        """
+        assert reason in EXPC.END_INCOMPLETE_INTEGRITY_EXACT, reason
+        self.node.get_logger().error(f"[STATIONARY] {reason} — 세션을 incomplete 로 "
+                                     f"끝낸다 ({verdict})")
+        self.node._collection_fatal = f"{reason}: {verdict}"
+        if getattr(self, "_event_trial_open", False):
+            self._append_trial_final(reason, "end_incomplete",
+                                     int(self._sched_pos),
+                                     int(getattr(self, "_censor_streak", 0)),
+                                     adopted=False, stats_written=stats_written)
+        self._finish_session(incomplete=True, verdict=verdict)
+
+    def _complete_schedule_cell(self, outcome: str, *,
+                               stats_written: bool = True) -> bool:
+        """조건 결과로 채택한 outcome 을 **commit** 한다 (정확히 한 번).
+
+        commit 순서 — 어느 한쪽이 실패하거나 중간에 죽어도 중복·건너뜀이 없어야 한다:
+
+          1. stats 기록이 실패했으면 **commit 하지 않는다.** 결과행이 없는데 cell 을
+             소비하면 그 조건이 통째로 사라진다. 검열로 돌려 재시도한다.
+          2. `expc_events.jsonl` 에 trial_final 을 append + fsync — **위치의 정본**이다.
+          3. 그 뒤에 `_sched_pos` 를 올리고 세션 상태를 저장한다. 여기서 죽어도
+             journal 이 남아 있으므로 복원이 위치를 되살린다.
+
+        `_cell_consumed` 는 메모리 플래그라 재시작 근거가 아니다 — journal 이 근거다.
+        """
+        frozen = self._block_policy_active()
+        allowed = self._adopted_outcomes()
+        if outcome not in allowed:
+            if frozen:
+                # 동결 스케줄에서 marker 밖 outcome 을 commit 하면 안 된다.
+                self.node.get_logger().error(
+                    f"동결 스케줄에서 채택할 수 없는 outcome 이다: {outcome!r}")
+                self.node._collection_fatal = f"채택 불가 outcome: {outcome}"
+                return False
+            raise ValueError(f"채택 outcome 이 아니다: {outcome!r}")
+        if not (self._condition and not self._is_warmup and self._schedule()):
+            return False
+        if not stats_written:
+            # 결과행 없이 cell 을 소비하면 그 조건이 통째로 사라진다. 동결 v3 §7 에는
+            # 이 상황의 검열 사유가 **없다** — 코드로만 새 사유를 만들면 "물리적으로
+            # 수행된 trial 을 재시행할지" 라는 프로토콜 결정을 몰래 바꾸는 것이다
+            # (Codex `20260901_134619` 6). 보수적으로 **세션을 끝낸다** — 동결에서는
+            # 정확 사유의 end_incomplete 이벤트로(재생 규칙 1), legacy 는 fatal 로.
+            self.node.get_logger().error(
+                f"stats 기록 실패 (outcome={outcome}) — 사전등록에 이 경우의 검열 사유가 "
+                "없으므로 세션을 끝낸다. 재시행하려면 사전등록을 먼저 개정할 것")
+            if frozen:
+                self._integrity_end("integrity_stats_write_failed",
+                                    f"integrity:stats({outcome})")
+            else:
+                self.node._collection_fatal = f"stats 기록 실패로 중단: outcome={outcome}"
+            return False
+        if getattr(self, "_cell_consumed", False):
+            self.node.get_logger().error(
+                f"이 trial 은 이미 스케줄 cell 을 소비했다 (outcome={outcome})")
+            return False
+
+        pos = int(self._sched_pos)
+        sched = self._schedule()
+        if frozen:
+            if not (0 <= pos < len(sched)):
+                self.node.get_logger().error(f"스케줄 위치가 범위 밖이다: {pos}")
+                self.node._collection_fatal = f"스케줄 위치 범위 밖: {pos}"
+                return False
+            if str(self._condition) != sched[pos]:
+                # 조건 라벨과 동결 시퀀스가 어긋난 채 commit 하면 팔이 뒤바뀐다.
+                self.node.get_logger().error(
+                    f"조건({self._condition})이 동결 스케줄의 {pos} 번째"
+                    f"({sched[pos]})와 다르다 — commit 하지 않는다")
+                self.node._collection_fatal = (
+                    f"조건↔스케줄 불일치: pos={pos} cond={self._condition} "
+                    f"frozen={sched[pos]}")
+                return False
+        if frozen:
+            # **event journal 이 위치의 정본이다** (단일 이벤트 권위). legacy 세션은
+            # 이벤트를 쓰지 않고 기존 의미대로 위치만 올린다.
+            if not self._append_trial_final(str(outcome), "advance_one", pos + 1, 0,
+                                            adopted=True, stats_written=True):
+                # final append 실패 = 내구 trial 이 열린 채 남는다. session-end 주장이나
+                # 재시도로 가리지 않는다 (Codex `163706`) — fatal 로 두고 진행하지 않는다.
+                self.node.get_logger().error(
+                    "trial_final 기록 실패 — 스케줄 위치를 진행시키지 않는다")
+                return False
+        self._cell_consumed = True
+        self._sched_pos = pos + 1
+        self._censor_streak = 0
+        self._censor_streak_pos = -1
+        self._save_state_durable(f"cell 소비({outcome})")
+        return True
+
+    def _append_journal(self, path: str, record: dict, *, what: str) -> bool:
+        """JSONL 한 줄을 append + fsync 한다. 실패는 치명으로 표시한다."""
+        try:
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+            fresh = not os.path.exists(path)
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+                fh.flush()
+                os.fsync(fh.fileno())
+            if fresh:
+                # 첫 생성이면 디렉터리 엔트리도 내구화한다 — 파일 fsync 만으로는
+                # 전원 차단 후 파일 자체가 사라질 수 있다(Codex `171908` 5).
+                dfd = os.open(os.path.dirname(path) or ".", os.O_DIRECTORY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            return True
+        except Exception as e:
+            self.node.get_logger().error(f"{what} 기록 실패: {e}")
+            self.node._collection_fatal = f"{what} 기록 실패: {e}"
+            return False
+
+    def _close_censored_attempt(self, reason: str, *,
+                                stats_written=None) -> None:
+        """검열 outcome 의 공통 마무리 — stats 증거·event final·재시도 회계를 한 곳에서.
+
+        `_censor_and_return()` 만 카운터를 태우면 `discard_current_trial()` 과
+        `marker_lost_skip` 이 우회한다(Codex S2). 감사에서 더 큰 구멍이 드러났다 —
+        검열 대부분이 stats 행을 만들지 않아 분석기가 재시도 한도를 볼 수 없었다.
+        재생 규칙이 이제 회계 전이에 stats_written=True 를 요구하므로, 호출자가 이미
+        썼으면 그 결과를 넘기고(`stats_written=`), 아니면 여기서 증거 1행을 쓴다.
+        """
+        if not self._block_policy_active():
+            return
+        if stats_written is None:
+            stats_written = self._write_censor_stats_row(reason)
+        if not stats_written:
+            self._integrity_end("integrity_stats_write_failed",
+                                f"integrity:stats({reason})")
+            return
+        self._note_censor_for_block_policy(reason)
+
+    def _save_state_durable(self, what: str, done: bool = False) -> bool:
+        """세션 상태를 저장하고 **의도한 값이 실제로 디스크에 있는지** 확인한다.
+
+        "아무 JSON 이나 파싱되면 성공" 은 fail-open 이다 — `save_session_state()` 가 예외를
+        삼키고 **예전 파일**이 남아 있으면 새 상태가 하나도 기록되지 않았는데도 성공으로
+        본다(Codex `20260901_131411` S1). 그래서 쓰기 전 스냅샷을 만들고, 다시 읽은 값과
+        필드별로 대조한다.
+        """
+        want = self._state_snapshot()
+        try:
+            self.save_session_state(done=done)
+            path = self._session_state_path()
+            with open(path, encoding="utf-8") as fh:
+                got = json.load(fh)
+        except Exception as e:
+            self.node.get_logger().error(f"세션 상태 내구화 실패({what}): {e}")
+            self.node._collection_fatal = f"세션 상태 내구화 실패({what}): {e}"
+            return False
+        mismatch = {}
+        for key, value in want.items():
+            disk = (len(got.get("block_aborts") or [])
+                    if key == "n_block_aborts" else got.get(key))
+            # **정수로서 정확히** 같아야 한다. `int(4.9) == 4` 로 통과시키면 손상된 값이
+            # 그대로 회계에 들어간다(Codex `20260901_133228`).
+            if not EXPC.same_int(disk, value):
+                mismatch[key] = (value, disk)
+        if done and got.get("done") is not True:
+            # done 은 bool 이라 same_int 대조에 넣을 수 없어 따로 본다. 이 표시가
+            # 유실되면 끝난 세션이 다음 기동에서 재개된다(Codex `20260901_150813` F4).
+            mismatch["done"] = (True, got.get("done"))
+        if mismatch:
+            self.node.get_logger().error(
+                f"세션 상태가 디스크에 반영되지 않았다({what}): {mismatch}")
+            self.node._collection_fatal = (
+                f"세션 상태 내구화 실패({what}): 디스크 불일치 {mismatch}")
+            return False
+        return True
+
+    def _record_block_abort(self, *, block: int, pos: int, attempts: int,
+                            unexecuted: int, reason: str) -> None:
+        """블록 중단의 메모리 요약 + 운용 이벤트. **durable 정본은 trial_final
+        (transition=abort_block) 이다** — 예전 `block_aborts.jsonl` 은 폐지했다
+        (단일 이벤트 권위, Codex `20260901_150813` 5)."""
+        record = {
+            "block": int(block), "sched_pos": int(pos),
+            "attempts_on_cell": int(attempts), "unexecuted_cells": int(unexecuted),
+            "reason": str(reason), "trial_idx": int(self._trial_idx),
+            "trial_uid": int(getattr(self.node, "_trial_uid", -1)),
+            "condition": str(self._condition), "ts": time.time(),
+        }
+        self._block_aborts = list(getattr(self, "_block_aborts", [])) + [record]
+        self.node._log_event(
+            "SS_BLOCK_ABORTED",
+            f"trial={self._trial_idx} block={block} pos={pos} "
+            f"attempts={attempts} unexecuted={unexecuted} reason={reason}")
 
     def discard_current_trial(self, reason: str = "user_discard") -> str:
         """진행 중인 trial 을 버리고 WAIT_RETURN 으로 간다. 스케줄은 소비하지 않는다.
@@ -314,7 +870,10 @@ class StationarySession:
                                  apply_ok=getattr(self, "_last_apply_ok", None),
                                  note="" if reason in ("user_discard", "melon_load_changed")
                                       else f"discard:{reason}")
-        # stats 에는 조건 라벨과 함께 1행 남겨 폐기를 셀 수 있게 한다.
+        # stats(측정 증거)를 **먼저** 쓰고 결과를 close 에 넘긴다 — 승인된 순서는
+        # stats → trial_final 이고, 실패 처리는 `_close_censored_attempt` 가
+        # integrity 종결로 일원화한다.
+        discard_stats_ok = True
         try:
             self.node._episode_step = 1
             roll = float(self._prev_raw_obs[0]) if self._prev_raw_obs is not None else NAN
@@ -329,7 +888,14 @@ class StationarySession:
                 ref_n_frames=self._ref_n_frames,
                 **self._stats_metric_kwargs())
         except Exception as e:
+            discard_stats_ok = False
             self.node.get_logger().error(f"stats write (discard) 실패: {e}")
+        # 검열 카운터를 **반드시** 통과시킨다 — 이 경로가 우회하면 같은 cell 을
+        # 무한히 다시 시도할 수 있다(Codex S2).
+        self._close_censored_attempt(reason, stats_written=discard_stats_ok)
+        if getattr(self, "_session_terminal", False):
+            # stats 증거 실패 등으로 close 가 세션을 integrity 종결시켰다.
+            return f"trial {self._trial_idx} 폐기 — 세션 종결(integrity)"
 
         self.node._log_event("SS_TRIAL_DISCARD",
             f"trial={self._trial_idx} uid={self.node._trial_uid} "
@@ -351,6 +917,11 @@ class StationarySession:
             return f"trial {self._trial_idx}/{self._session_trials} 시작"
         if self._state == SS_EMERGENCY:
             self.clear_emergency()
+            if self._state == SS_DONE:
+                # 종결된 동결 C 세션 — [f] 를 권하면 재개가 유효한 것처럼 읽힌다
+                # (Codex `20260901_155426`).
+                return ("EMERGENCY 해제 — 세션은 종결 상태로 남는다. "
+                        "새 실행은 새 results_dir 에서 새 프로세스로 시작할 것")
             return "EMERGENCY 해제 — IDLE 로 복귀. [f] 로 새 세션 시작."
         return f"무시됨 (state={self._state})"
 
@@ -372,6 +943,21 @@ class StationarySession:
             self.node.marker_tracker.stop_collecting()
         except Exception as e:
             self.node.get_logger().debug(f"abort: stop_collecting 실패: {e}")
+        if (self._block_policy_active() and
+                prev_state not in (SS_STANDSTILL, SS_DECIDE, SS_FORWARD, SS_MEASURE)):
+            # 동결 C 의 비활성 일시정지(WAIT_RETURN 등)는 trial 이 아니다 — 직전 trial 의
+            # uid/condition 으로 가짜 검열 stats 행을 만들면 안 된다
+            # (Codex `20260901_153658` F4-2). 운용 자원만 정리하고 IDLE 로 간다.
+            try:
+                self.node.marker_tracker.flush_frame_log(
+                    self.node._marker_frames_csv, append=True)
+            except Exception as e:
+                self.node.get_logger().debug(f"abort(pause): flush_frame_log 실패: {e}")
+            self.node._log_event("SS_ABORT", f"state={prev_state} pause=1")
+            self.node.get_logger().info(
+                "[STATIONARY] 일시정지 — trial 로 세지 않는다. [f] 로 재개")
+            self._state = SS_IDLE
+            return
 
         # marker frame flush (수집한 raw 데이터는 남긴다)
         try:
@@ -381,6 +967,7 @@ class StationarySession:
             self.node.get_logger().debug(f"abort: flush_frame_log 실패: {e}")
 
         # stats CSV row 기록 (user_abort 로 표시, reward/d_lat 은 NaN 대신 0)
+        abort_stats_ok = True
         try:
             self.node._episode_step = 1
             # 조건 라벨을 같이 남긴다 — 없으면 조건별 성공률 집계에서 이 행의 출처를 알 수 없다
@@ -393,16 +980,39 @@ class StationarySession:
                 ref_n_frames=self._ref_n_frames,
                 **self._stats_metric_kwargs())
         except Exception as e:
+            abort_stats_ok = False
             self.node.get_logger().error(f"stats write (abort) 실패: {e}")
 
         self.node._log_event("SS_ABORT",
             f"state={prev_state} trial={self._trial_idx}")
         self._close_attempt_if_open("user_discard", note="session_abort")
+        if (self._block_policy_active() and
+                prev_state in (SS_STANDSTILL, SS_DECIDE, SS_FORWARD, SS_MEASURE)):
+            # 활성 trial 중 조작자 중단 = 세션 incomplete 종결 (사용자 결정
+            # `20260901_152000`, v3 무개정). 검열로 세어 같은 cell 을 조용히
+            # 재시도하지 않는다. WAIT_RETURN/IDLE 의 [s] 는 trial 이 아니므로
+            # 기존 의미(일시정지 후 재개 가능)를 유지한다.
+            if getattr(self, "_event_trial_open", False):
+                self._append_trial_final(
+                    f"user_abort_{prev_state}", "end_incomplete",
+                    int(self._sched_pos), int(getattr(self, "_censor_streak", 0)),
+                    adopted=False, stats_written=bool(abort_stats_ok))
+            self._finish_session(incomplete=True, verdict=f"user_abort:{prev_state}")
+            return
         self._state = SS_IDLE
 
     def clear_emergency(self) -> None:
         """EMERGENCY → IDLE. 사용자가 로봇 복구 확인 후 호출."""
         if self._state != SS_EMERGENCY:
+            return
+        if self._block_policy_active() and getattr(self, "_session_terminal", False):
+            # 전도로 종결된 세션이다. EMERGENCY 는 물리 복구 안내였을 뿐 — 복구 확인이
+            # 재개 가능한 IDLE 로 떨어지면 종결이 무효가 된다(Codex `20260901_153658` F4-1).
+            self.node.get_logger().info(
+                "[STATIONARY] 복구 확인 — 세션은 종결 상태로 남는다 (재시작은 새 "
+                "results_dir + 새 프로세스)")
+            self.node._log_event("SS_RECOVERED", f"trial={self._trial_idx} terminal=1")
+            self._state = SS_DONE
             return
         self.node.get_logger().info("[STATIONARY] 복구 확인 — IDLE 로 복귀")
         self.node._log_event("SS_RECOVERED",
@@ -512,13 +1122,20 @@ class StationarySession:
         except Exception as e:
             self.node.get_logger().debug(f"fall: flush_frame_log 실패: {e}")
         # training_stats row
+        fall_stats_ok = True
         try:
             fall_reward = float(self.node._p("ss_fall_reward"))
             self.node._episode_step = 1
+            # F5: fall 행도 identity 를 가진다 — 없으면 분석기가 이 행을 어느 trial
+            # 에도 귀속하지 못한다(Codex `20260901_150813` F4 사실 항목).
             self.node._write_stats(
                 reason=f"fall_{reason}", ep_reward=fall_reward,
-                d_mean=0.0, d_max=0.0)
+                d_mean=0.0, d_max=0.0,
+                trial_uid=self.node._trial_uid, condition=self._condition,
+                block_idx=self._block_idx, warmup=self._is_warmup,
+                **self._stats_identity_kwargs())
         except Exception as e:
+            fall_stats_ok = False
             self.node.get_logger().error(f"stats write (fall) 실패: {e}")
 
         self.node._log_event("SS_FALL",
@@ -530,6 +1147,17 @@ class StationarySession:
         # fall transition 이 buffer 에 들어갔으면 위 push 경로가 이미 보존으로 기록했다.
         # 안 들어갔으면(eval_mode / success_only) 폐기로 닫는다.
         self._close_attempt_if_open("emergency_abort", note=f"fall:{reason}")
+        if self._block_policy_active():
+            # 전도는 안전 사건이다. 동결 C 에서 검열로 세어 같은 cell 을 조용히
+            # 재시도하게 두지 않는다 — 세션을 incomplete 로 **종결**하고(수치 응답을
+            # 만들지 않는다), 새 실행 여부는 사용자가 정한다(Codex `20260901_150813` F4,
+            # 양 에이전트 합의). EMERGENCY 는 복구 안내를 위해 유지한다.
+            if getattr(self, "_event_trial_open", False):
+                self._append_trial_final(
+                    f"fall_{reason}", "end_incomplete",
+                    int(self._sched_pos), int(getattr(self, "_censor_streak", 0)),
+                    adopted=False, stats_written=bool(fall_stats_ok))
+            self._finish_session(incomplete=True, verdict=f"fall:{reason}")
         self._state = SS_EMERGENCY
         self.node.get_logger().error(
             "\n  ============================================\n"
@@ -626,12 +1254,27 @@ class StationarySession:
                 # draw 0 으로 되돌아가고, 폐기가 draw 를 소비하므로 trial 번호로는 알 수 없다.
                 "action_draw_index": int(getattr(self.node, "_action_draw_index", 0)),
                 "action_schedule": self.node.action_schedule_provenance(),
+                # 탐색 C 재시도·블록 중단 회계. 이게 없으면 크래시 후 재시도 제한이
+                # 초기화되거나 이미 중단한 블록으로 되돌아간다(Codex F1).
+                "censor_streak": int(getattr(self, "_censor_streak", 0)),
+                "censor_streak_pos": int(getattr(self, "_censor_streak_pos", -1)),
+                "block_aborts": list(getattr(self, "_block_aborts", [])),
             }
             path = self._session_state_path()
             tmp = path + ".tmp"
             with open(tmp, "w") as f:
                 json.dump(data, f, indent=2)
+                f.flush()
+                os.fsync(f.fileno())      # 내용이 디스크에 닿은 뒤에 교체한다
             os.replace(tmp, path)   # 쓰는 중에 죽어도 반쪽 파일이 남지 않게
+            try:                     # 디렉터리 엔트리도 내구화한다 (전원 차단 대비)
+                dfd = os.open(os.path.dirname(path) or ".", os.O_DIRECTORY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            except OSError:
+                pass
         except Exception as e:
             self.node.get_logger().warn(f"세션 상태 저장 실패: {e}")
 
@@ -651,7 +1294,51 @@ class StationarySession:
         except Exception as e:
             self.node.get_logger().warn(f"세션 상태 읽기 실패: {e}")
             return
+
+        # **어떤 분기·원장 접근보다 먼저** 회계·식별 정수를 strict 로 파싱한다.
+        # 예전 판은 `int(...)` 로 먼저 쓰고 나중에 검증해서 ① 비정수 문자열이 예외로
+        # 탈출했고 ② 손상 판정 전에 원장 상태를 바꿀 수 있었다(Codex `20260901_141153`).
+        # 이후 코드는 여기서 만든 typed local 만 쓴다.
+        try:
+            iv = {key: EXPC.strict_int(data.get(key, default), key)
+                  for key, default in (("sched_pos", 0), ("trial_idx", 0),
+                                       ("session_trials", 0), ("trial_uid", 0),
+                                       ("action_draw_index", 0),
+                                       ("censor_streak", 0),
+                                       ("censor_streak_pos", -1))}
+        except ValueError as e:
+            self.node.get_logger().error(f"세션 상태의 회계·식별 정수가 손상됐다: {e}")
+            self.node._collection_fatal = f"세션 상태 손상: {e}"
+            return
+        for key, lo in (("sched_pos", 0), ("trial_idx", 0), ("session_trials", 0),
+                        ("trial_uid", 0), ("action_draw_index", 0),
+                        ("censor_streak", 0)):
+            if iv[key] < lo:
+                self.node.get_logger().error(
+                    f"세션 상태의 {key} 가 범위 밖이다: {iv[key]}")
+                self.node._collection_fatal = f"세션 상태 범위 밖: {key}={iv[key]}"
+                return
         if data.get("done"):
+            if self._block_policy_active():
+                # done 은 종결 **주장**일 뿐이다 — event journal 과 대조하지 않고
+                # 조용히 새 세션을 허용하면, append 실패로 header 만 남은 디렉토리에서
+                # 같은 cell 이 조용히 재시도된다(Codex `20260901_171908` 4).
+                # 어느 경우든 물리 cell 을 자동으로 다시 실행하지 않는다.
+                self._session_terminal = True
+                self._state = SS_DONE
+                evst, err = self._replay_event_file()
+                if err:
+                    self.node.get_logger().error(
+                        f"done 상태인데 event journal 이 손상/미해결이다 — 종결 고정: {err}")
+                    self.node._collection_fatal = f"done+journal 불일치: {err}"
+                elif not evst["ended"]:
+                    self.node.get_logger().error(
+                        "done 상태인데 event journal 에 session_end 가 없다 — 종결 증거 "
+                        "불일치. 이 디렉토리는 명시적 처분 없이 재사용하지 말 것")
+                    self.node._collection_fatal = "done+journal 불일치: session_end 없음"
+                else:
+                    self.node.get_logger().info(
+                        "종결된 동결 세션 — 새 실행은 새 results_dir 에서 시작할 것")
             return
         cur_sched = str(self.node._p("ss_eval_schedule")).strip()
         if str(data.get("schedule", "")) != cur_sched:
@@ -660,14 +1347,24 @@ class StationarySession:
                 f"(파일 {len(str(data.get('schedule','')).split(','))}칸 vs "
                 f"현재 {len(cur_sched.split(',')) if cur_sched else 0}칸)")
             return
+        n_sched_cells = len([c for c in cur_sched.split(",") if c.strip()]) if cur_sched else 0
+        if n_sched_cells and iv["sched_pos"] > n_sched_cells:
+            # 하한만 보면 journal 대조 전에 스케줄 길이를 넘는 위치가 통과한다
+            # (Codex `20260901_144511` F2). pos == 길이(완료)는 정상이다.
+            self.node.get_logger().error(
+                f"세션 상태의 sched_pos 가 스케줄 길이를 넘는다: "
+                f"{iv['sched_pos']} > {n_sched_cells}")
+            self.node._collection_fatal = (
+                f"세션 상태 범위 밖: sched_pos={iv['sched_pos']} > {n_sched_cells}")
+            return
         melon_path = self._melon_schedule_path()
         if (str(data.get("melon_schedule_path", "")) !=
                 (os.path.abspath(melon_path) if melon_path else "") or
                 str(data.get("melon_schedule_sha256", "")) != self._file_sha256(melon_path)):
             self.node.get_logger().warn("이전 세션의 참외 schedule 경로/hash가 달라 복원하지 않는다")
             return
-        pos = int(data.get("sched_pos", 0))
-        idx = int(data.get("trial_idx", 0))
+        pos = iv["sched_pos"]
+        idx = iv["trial_idx"]
         if pos <= 0 and idx <= 0:
             return
         # 표 provenance 가 다르면 draw 위치를 복원하지 않는다 — 다른 표의 위치는 의미가 없다.
@@ -676,7 +1373,7 @@ class StationarySession:
         if saved_sched or cur_prov:
             if (saved_sched.get("seed") == cur_prov.get("seed") and
                     saved_sched.get("actions_sha256") == cur_prov.get("actions_sha256")):
-                restored = int(data.get("action_draw_index", 0))
+                restored = iv["action_draw_index"]
                 led = getattr(self.node, "_censor_ledger", None)
                 # **원장이 진실원**이다. 세션 상태는 trial 시작 시점에 저장되므로, 성공한
                 # record 직후 죽으면 state = ledger_next − 1 이 된다 — 이것은 resume 계약이
@@ -756,13 +1453,80 @@ class StationarySession:
                 self.node.get_logger().warn(
                     "이전 세션의 행동 표(seed/sha256)가 현재와 달라 draw 위치를 복원하지 않는다 "
                     f"(기록 seed={saved_sched.get('seed')} vs 현재 {cur_prov.get('seed')})")
+        if getattr(self.node, "_collection_fatal", ""):
+            # 원장 무결성/표 불일치 fatal 뒤에도 위치·uid 를 복원하고 성공 메시지를
+            # 찍었다(Codex `20260901_144511` F2). fatal 뒤에는 아무것도 발행하지 않는다.
+            return
         self._sched_pos = pos
+        # 탐색 C 회계 복원. 위치가 복원한 pos 와 다르면 streak 는 의미가 없으므로 버린다.
+        # 정수는 **strict** 로 읽는다 — float/bool 을 절삭 수용하면 손상된 상태가 통과한다.
+        streak_pos, streak = iv["censor_streak_pos"], iv["censor_streak"]
+        self._censor_streak = (streak if streak_pos == pos else 0)
+        self._censor_streak_pos = streak_pos if streak_pos == pos else -1
+        state_aborts = data.get("block_aborts")
+        self._block_aborts = (list(state_aborts)
+                              if isinstance(state_aborts, list) else [])
+        if self._block_policy_active():
+            # **event journal 재생이 위치·streak 의 정본이다** (단일 이벤트 권위).
+            evst, err = self._replay_event_file()
+            if err:
+                self.node.get_logger().error(f"event journal 재생 실패 — 복원하지 "
+                                             f"않는다: {err}")
+                self.node._collection_fatal = f"event journal: {err}"
+                self._sched_pos = 0
+                self._censor_streak = 0
+                self._censor_streak_pos = -1
+                return
+            if evst["ended"]:
+                # 상태 파일은 done=false 인데 이벤트는 종결 — done 유실 크래시다.
+                # 이벤트가 정본이므로 재개 가능 상태를 발행하지 않는다.
+                self.node.get_logger().error(
+                    "event journal 에 session_end 가 있다 — 종결된 실행이므로 복원하지 "
+                    "않는다 (done 표시 유실 크래시)")
+                self._session_terminal = True
+                self._sched_pos = 0
+                self._censor_streak = 0
+                self._censor_streak_pos = -1
+                return
+            if pos > evst["pos"]:
+                self.node.get_logger().error(
+                    f"세션 상태가 event journal 보다 앞선다 — state {pos} > 재생 "
+                    f"{evst['pos']}. 기록 유실이므로 복원하지 않는다 (fail-closed)")
+                self.node._collection_fatal = (
+                    f"event 유실: state={pos} replay={evst['pos']}")
+                self._sched_pos = 0
+                self._censor_streak = 0
+                self._censor_streak_pos = -1
+                return
+            if pos < evst["pos"]:
+                self.node.get_logger().warn(
+                    f"event journal 이 세션 상태보다 앞선다 — 위치를 {pos} → "
+                    f"{evst['pos']} 로 되살린다")
+                pos = int(evst["pos"])
+                self._sched_pos = pos
+            else:
+                # 같은 pos: state streak 는 event 와 같거나 정확히 1 작아야 한다
+                # (final 뒤 state 저장 전 crash). 앞서거나 2 이상 뒤처지면 거부 (F4).
+                st_streak = int(self._censor_streak) if int(
+                    self._censor_streak_pos) == pos else 0
+                if st_streak > evst["streak"] or evst["streak"] - st_streak >= 2:
+                    self.node.get_logger().error(
+                        f"세션 상태 streak {st_streak} 가 event 재생 {evst['streak']} 과 "
+                        "설명되지 않는다 — 복원하지 않는다")
+                    self.node._collection_fatal = (
+                        f"streak 불일치: state={st_streak} replay={evst['streak']}")
+                    self._sched_pos = 0
+                    self._censor_streak = 0
+                    self._censor_streak_pos = -1
+                    return
+            self._censor_streak = int(evst["streak"])
+            self._censor_streak_pos = pos if evst["streak"] > 0 else -1
         self._trial_idx = idx
-        self._session_trials = int(data.get("session_trials", 0)) or self._session_trials
+        self._session_trials = iv["session_trials"] or self._session_trials
         # trial_uid 는 프로세스 밖에서도 이어져야 한다 — 세 로그의 조인 키이고,
         # 재기동하면 CSV 파일이 새로 생기므로 번호가 겹치면 파일 간 조인이 깨진다.
         self.node._trial_uid = max(int(self.node._trial_uid),
-                                   int(data.get("trial_uid", 0)))
+                                   iv["trial_uid"])
         age_h = (time.time() - float(data.get("updated_at", 0))) / 3600.0
         n_sched = len(cur_sched.split(",")) if cur_sched else 0
         msg = (f"이전 세션 진행 상태 복원 — 다음 trial #{idx + 1}, "
@@ -854,6 +1618,13 @@ class StationarySession:
         Y<k> 는 sweep 수준 k 의 offset_y 를 쓰고 x·mass 는 조건 A 와 같게 둔다 —
         오늘의 A 조건과 x·질량이 동일해야 y 축 단독 비교가 성립한다.
         """
+        if cond in EXPLORATORY_C_ARMS:
+            # 세 팔 **모두** baseline 에서 출발한다. 처치는 decide 단계의 delta 로만 준다 —
+            # 여기서 팔별 target 을 주면 A2/A3 만 처치된 상태에서 standstill 을 관측하게 돼
+            # 관측 상태·처치 시점이 달라진다(v3 §2, Codex D2).
+            return (float(self.node._p("init_offset_x")),
+                    float(self.node._p("init_offset_y")),
+                    float(self.node._p("payload_mass")))
         sweep_idx = self._sweep_index(cond)
         if sweep_idx is not None:
             levels = self._sweep_levels()
@@ -909,7 +1680,71 @@ class StationarySession:
         """
         if self._sweep_index(cond) is not None:
             return False
+        if cond in EXPLORATORY_C_ARMS:
+            # 탐색 C: A1 만 정책을 호출한다. A2/A3 는 동결된 고정 delta 다 —
+            # 여기서 빠뜨리면 고정 팔에서 정책이 호출돼 설계가 무너진다(v3 §8-2).
+            return cond == "A1"
         return cond not in ("A", "B", "P", "O")
+
+    def _action_provenance_note(self) -> str:
+        """원장에 남길 4종 행동 기록 (v3 §8-4).
+
+        raw requested / expected_applied / post-clip commanded / 절대 target 을 구분한다.
+        `commanded` 는 노드 자신의 파라미터 상태에서 읽은 **node-local** 값이며 물리 독립
+        readback 이 아니다.
+        """
+        def fmt(vec):
+            if vec is None:
+                return "na"
+            return ",".join(f"{float(v):+.6f}" for v in vec)
+
+        target = None
+        if self._expected_applied is not None and self._pre_trial_offset is not None:
+            ox, oy, om = self._pre_trial_offset
+            e = self._expected_applied
+            target = (ox + float(e[0]), oy + float(e[1]), om + float(e[2]))
+        parts = [
+            f"raw={fmt(getattr(self, '_raw_action', None))}",
+            f"expected={fmt(self._expected_applied)}",
+            f"commanded={fmt(self._last_commanded)}",
+            f"target={fmt(target)}",
+        ]
+        if any(self._clip_mask):
+            parts.append("clip=" + "".join(
+                ax for ax, hit in zip(("x", "y", "m"), self._clip_mask) if hit))
+        return " ".join(parts)
+
+    def _expected_applied_delta(self, action) -> np.ndarray:
+        """`mdp.clip_action` 이 적용 시 만들 delta 를 **적용 전에** 그대로 계산한다.
+
+        런타임과 같은 함수를 쓰되 노드 상태를 바꾸지 않는다. 이 값이 계약 기준이다.
+        """
+        dx, dy, dm = self.node.mdp.clip_action(
+            float(action[0]), float(action[1]), float(action[2]),
+            self.node._offset_x, self.node._offset_y, self.node._payload_mass)
+        return np.asarray([dx, dy, dm], dtype=np.float32)
+
+    def _condition_action(self, cond: str) -> np.ndarray:
+        """고정 조건이 decide 단계에서 적용할 **delta** (dx, dy, dmass).
+
+        정책 조건은 여기 오지 않는다(`_condition_uses_policy` 가 먼저 갈라낸다).
+        탐색 C 의 A2/A3 만 0 이 아닌 고정 delta 를 쓴다 — 나머지 고정 조건(A/B/P/O/Y*)은
+        `_condition_offsets` 로 이미 절대 target 을 받았으므로 delta 는 0 이다.
+        """
+        fixed = EXPLORATORY_C_FIXED_DELTA.get(cond)
+        if fixed is None:
+            return np.zeros(ACTION_DIM, dtype=np.float32)
+        return np.asarray(fixed, dtype=np.float32)
+
+    def _allows_policy_clip(self, cond: str) -> bool:
+        """정책 출력이 행동 box 에서 잘리는 것을 **허용된 기록 사건**으로 볼 조건인가.
+
+        R120 수집 계약에서는 clip 이 걸릴 수 없으므로 불일치가 곧 계약 위반이다. 그러나
+        탐색 C 의 A1 은 학습 스케일(P 실현범위 ±5%)이 box 를 넘을 수 있어 clip 이 정상
+        동작이다. 여기서 허용하지 않으면 A1 의 15% 가 검열돼 estimand 가
+        `pi(s) | box 안` 으로 바뀐다(v3 §4, Codex D3/F2).
+        """
+        return cond in EXPLORATORY_C_CLIP_ALLOWED
 
     def _schedule_block_size(self) -> int:
         labels = set(self._schedule())
@@ -917,6 +1752,8 @@ class StationarySession:
         sweep = {l for l in labels if self._sweep_index(l) is not None}
         if sweep and sweep == labels:
             return len(sweep)
+        if EXPC.is_frozen_schedule(self._schedule()):
+            return EXPC.BLOCK_SIZE              # 탐색 C: 한 블록 = 3팔 한 바퀴
         return 4 if labels and labels.issubset({"A", "P", "O", "C"}) and \
             bool(labels.intersection({"P", "O"})) else 3
 
@@ -1080,6 +1917,12 @@ class StationarySession:
         self._fwd_metrics = None
         self._fwd_metrics_source = ""
         self._fwd_truncated = False
+        self._expected_applied = None
+        self._clip_mask = (False, False, False)
+        self._raw_action = None
+        self._cell_consumed = False
+        self._abort_stats_ok = False
+        self._cell_outcomes = list(getattr(self, "_cell_outcomes", []))
         self._lidar_trajectory = None
 
         # ── 이 trial 의 조건 결정 ──
@@ -1087,6 +1930,20 @@ class StationarySession:
         self._condition = self._condition_for_trial()
         self._block_idx = (self._sched_pos // self._schedule_block_size() + 1) if (
             self._condition and not self._is_warmup and self._schedule()) else -1
+
+        # **trial_open — 물리 trial 개시의 내구 증거** (offset·marker·safety 전에,
+        # Codex `163706` 순서 3). 여기서 죽어도 재생이 open trial 을 보고 명시적 처분을
+        # 요구한다 — journal 이 깨끗해 보이는 조용한 재시도가 불가능해진다.
+        if self._block_policy_active() and not self._is_warmup:
+            if not self._append_event("trial_open", self._event_identity()):
+                try:
+                    self.node.marker_tracker.stop_collecting()
+                except Exception as e:
+                    self.node.get_logger().debug(f"trial_open 실패 정리: {e}")
+                self.node._log_event("SS_INTEGRITY_ABORT", "trial_open 기록 실패")
+                self._finish_session(incomplete=True, verdict="integrity:trial_open")
+                return
+            self._event_trial_open = True
 
         # trial 간 offset reset (one-shot bandit)
         # ss_reset_offset_each_trial=true 면 매 trial 시작 시 목표값으로 복귀.
@@ -1180,8 +2037,27 @@ class StationarySession:
             f"trial={self._trial_idx}/{self._session_trials} "
             f"uid={self.node._trial_uid} cond={self._condition or '-'} "
             f"block={self._block_idx} warmup={int(self._is_warmup)}")
-        # 노드가 이 trial 도중에 죽어도 여기까지의 위치는 남는다
-        self.save_session_state()
+        # 노드가 이 trial 도중에 죽어도 여기까지의 위치는 남는다.
+        # `save_session_state()` 는 예외를 warn 으로 삼키므로(fail-open) 동결 스케줄에서는
+        # 다시 읽어 대조하는 내구화 경로를 쓴다 — 여기서 잃은 trial_uid 는 재개 시
+        # uid 재사용으로 이어진다.
+        if self._block_policy_active():
+            if not self._save_state_durable("trial 시작"):
+                # fatal 만 세우고 계속 가면 standstill timer 가 만들어져 trial 이
+                # 그대로 진행된다(Codex `20260901_144511` F1). 수집을 멈추고 timer 를
+                # 만들기 전에 세션을 정합성 실패로 끝낸다 — 로봇은 아직 움직이지 않았다.
+                # `_integrity_end` 가 open trial 을 end_incomplete final 로 닫은 뒤
+                # 종결한다 (session_end 가 open trial 위에 얹히지 않게).
+                try:
+                    self.node.marker_tracker.stop_collecting()
+                except Exception as e:
+                    self.node.get_logger().debug(f"trial 시작 중단: stop_collecting 실패: {e}")
+                self.node._log_event("SS_INTEGRITY_ABORT", "trial 시작 상태 내구화 실패")
+                self._integrity_end("integrity_state_write_failed",
+                                    "integrity:trial_start_state")
+                return
+        else:
+            self.save_session_state()
 
         # obs 평균은 4Hz 로 수집
         sample_period = 1.0 / float(self.node._p("ss_standstill_sample_hz"))
@@ -1268,7 +2144,13 @@ class StationarySession:
         if self._condition_uses_policy(self._condition):
             action = self.node._select_action(self._prev_obs)
         else:
-            action = np.zeros(ACTION_DIM, dtype=np.float32)
+            action = self._condition_action(self._condition)
+        # 적용 **전에** 예상 적용값을 계산해 둔다. 이게 있어야 "허용된 clip" 과
+        # "적용 계약 위반" 을 사후가 아니라 사전 기준으로 가를 수 있다(v3 §4).
+        self._expected_applied = self._expected_applied_delta(action)
+        self._clip_mask = tuple(
+            bool(abs(float(a) - float(e)) > APPLY_CLIP_EPS)
+            for a, e in zip(action, self._expected_applied))
         # 미기록 경로 알람 — 이전 trial 이 기록 없이 끝났다면 여기서 잡는다.
         if getattr(self.node, "_attempt_open", False):
             self.node.get_logger().error(
@@ -1276,7 +2158,11 @@ class StationarySession:
             self.node.record_attempt("other", trial_idx=self._trial_idx - 1,
                                      condition=self._condition,
                                      note="unmapped_exit_path")
-        self._prev_action = action.astype(np.float32)
+        # buffer·step 에는 **실제 적용된 delta** 를 남긴다 (v3 §8-4, Codex D4).
+        # R120 은 clip 이 걸릴 수 없어 raw 와 같으므로 기존 세션 의미는 변하지 않는다.
+        # 보상도 이 값을 쓴다 — 하지 않은 행동에 보상이 붙으면 buffer 가 오염된다.
+        self._raw_action = action.astype(np.float32)
+        self._prev_action = np.asarray(self._expected_applied, dtype=np.float32)
         self.node._attempt_open = True          # 이 순간부터 시도가 존재한다
         self._last_commanded = None
         self._last_apply_ok = None
@@ -1285,12 +2171,29 @@ class StationarySession:
         if not self.node.begin_attempt(
                 draw_index=int(getattr(self.node, "_action_draw_index", 0)),
                 trial_idx=self._trial_idx, condition=self._condition,
-                requested=self._prev_action):
+                requested=self._raw_action):
             self.node.get_logger().error(
                 "pending 기록 실패 — 행동을 적용하지 않고 세션을 중단한다")
             self._to_wait_return()
             return
-        applied = self.node._apply_action(action)
+        if self._block_policy_active() and not self._is_warmup:
+            ox0, oy0, om0 = self._pre_trial_offset
+            fields = self._event_identity()
+            fields.update({
+                "raw": [float(v) for v in self._raw_action],
+                "expected": [float(v) for v in self._expected_applied],
+                "target": [ox0 + float(self._expected_applied[0]),
+                           oy0 + float(self._expected_applied[1]),
+                           om0 + float(self._expected_applied[2])],
+            })
+            if not self._append_event("action_pending", fields):
+                # 적용 전에 죽은 것과 같은 처분 — 행동을 적용하지 않고 세션을 끝낸다.
+                # (event 가 안 써지는 디스크에서는 final 도 못 쓴다 — fatal 로 남는다.)
+                self.node._log_event("SS_INTEGRITY_ABORT", "action_pending 기록 실패")
+                self._finish_session(incomplete=True, verdict="integrity:action_pending")
+                return
+            self._event_pending_open = True
+        applied = self.node._apply_action(self._raw_action)
         self._last_apply_ok = bool(applied)
         if not applied:
             # set_param 실패 = action 이 로봇에 반영 안 됨. 그냥 진행하면
@@ -1314,10 +2217,35 @@ class StationarySession:
         self._last_commanded = (self.node._offset_x - ox0,
                                 self.node._offset_y - oy0,
                                 self.node._payload_mass - om0)
-        mism = check_commanded_action([float(v) for v in action], self._last_commanded)
+        # 검사 둘로 나눈다 (v3 §4, Codex D3):
+        #   raw ↔ expected_applied  : 허용 조건에서는 **기록**만 한다 (policy clip)
+        #   expected_applied ↔ commanded : 언제나 **계약 위반**이다
+        if any(self._clip_mask):
+            if self._allows_policy_clip(self._condition):
+                widths = ";".join(
+                    f"{ax}:{float(a) - float(e):+.6f}"
+                    for ax, a, e, hit in zip(("dx", "dy", "dmass"), action,
+                                             self._expected_applied, self._clip_mask)
+                    if hit)
+                self.node.get_logger().info(
+                    f"  policy clip 적용 (허용): {widths}")
+                self.node._log_event(
+                    "SS_POLICY_CLIP",
+                    f"trial={self._trial_idx} cond={self._condition} {widths}")
+            else:
+                # 허용되지 않은 조건에서 clip 이 걸렸다 = 계약 위반이다.
+                self.node.get_logger().error(
+                    f"조건 {self._condition} 에서 행동이 box 에 잘렸다 — 계약 위반, trial 폐기")
+                self.node._log_event(
+                    "SS_COMMAND_MISMATCH",
+                    f"trial={self._trial_idx} unexpected_clip cond={self._condition}")
+                self._censor_and_return("apply_action_failed", note="unexpected_clip")
+                return
+        mism = check_commanded_action(
+            [float(v) for v in self._expected_applied], self._last_commanded)
         if mism:
             self.node.get_logger().error(
-                "요청 행동과 명령 행동이 다르다 (R120 에서 clip 은 계약 위반) — trial 폐기: "
+                "예상 적용값과 명령 값이 다르다 (적용 계약 위반) — trial 폐기: "
                 + ", ".join(f"{m.axis} {m.requested:+.5f}→{m.commanded:+.5f}" for m in mism))
             self.node._log_event("SS_COMMAND_MISMATCH",
                 f"trial={self._trial_idx} " +
@@ -1989,10 +2917,8 @@ class StationarySession:
             stats_written = True
         except Exception as e:
             self.node.get_logger().error(f"LiDAR stats write 실패: {e}")
-        if (stats_written and self._condition and not self._is_warmup
-                and self._schedule()):
-            self._sched_pos += 1
-            self.save_session_state()
+        self._complete_schedule_cell("lidar_stop_success",
+                                     stats_written=bool(stats_written))
         self.node._log_event(
             "SS_LIDAR_TRIAL_DONE",
             f"uid={self.node._trial_uid} x_command={command_x:.4f} "
@@ -2044,7 +2970,9 @@ class StationarySession:
             met = self.node.marker_tracker.get_forward_phase_metrics(
                 max_d_lateral_m=float(self.node._p("max_d_lateral_m")))
         except Exception as e:
-            self.node.get_logger().debug(
+            # 여기서 조용히 넘기면 채택 실패 행의 지표가 NaN 이 된다. debug 로 두면
+            # 운용 중에 보이지 않는다.
+            self.node.get_logger().warn(
                 f"abort_forward: forward metrics 추출 실패: {e}")
             try:
                 self.node.marker_tracker.stop_collecting()
@@ -2128,6 +3056,7 @@ class StationarySession:
             self._maybe_checkpoint()
             # buffer 에 넣지 않았으므로 **폐기**다 — 종료 지점에서 원장에 남긴다.
             self._close_attempt_if_open("marker_lost", note=f"skip_buffer:{reason}")
+            self._close_censored_attempt(reason)
             self._to_wait_return()
             self.node.get_logger().info(
                 f"\n  === Trial #{self._trial_idx} 종료 ({reason}, buffer 제외). "
@@ -2148,7 +3077,8 @@ class StationarySession:
                                          condition=self._condition,
                                          commanded=getattr(self, "_last_commanded", None),
                                          apply_ok=getattr(self, "_last_apply_ok", None),
-                                         note=f"penalty:{reason}")
+                                         note=f"penalty:{reason} "
+                                              + self._action_provenance_note())
 
             try:
                 if not self.node._p("eval_mode"):
@@ -2201,7 +3131,9 @@ class StationarySession:
                 ref_refreshed=self._ref_refreshed,
                 ref_n_frames=self._ref_n_frames,
                 **self._stats_metric_kwargs(), **final_kwargs)
+            self._abort_stats_ok = True
         except Exception as e:
+            self._abort_stats_ok = False
             self.node.get_logger().error(f"stats write (abort) 실패: {e}")
 
         # snap_str 은 위 marker_lost 분류부에서 채워진다 (d_lateral_limit 이면 "")
@@ -2211,6 +3143,13 @@ class StationarySession:
             reward=reward)
         self.node.get_logger().warn(
             f"  trial #{self._trial_idx} → {reason} (reward={reward:+.2f}){snap_str}")
+
+        # 조건 결과로 **채택한 실패**는 cell 을 소비한다. 소비하지 않으면 같은 cell 을
+        # 다시 실행해 분석행이 둘이 되거나, 성공할 때까지 재시행해 생존자 편향이 생긴다
+        # (Codex S3). `reason` 은 위 marker_lost 분류를 거친 값이다.
+        if reason in self._adopted_outcomes():
+            self._complete_schedule_cell(
+                reason, stats_written=bool(getattr(self, "_abort_stats_ok", False)))
 
         # SAC update. fall 과 달리 정상 transition 이라 학습을 돌린다
         if not self.node._p("eval_mode"):
@@ -2312,7 +3251,8 @@ class StationarySession:
             self.node.record_attempt(OUTCOME_RETAINED, trial_idx=self._trial_idx,
                                      condition=self._condition,
                                      commanded=getattr(self, "_last_commanded", None),
-                                     apply_ok=getattr(self, "_last_apply_ok", None))
+                                     apply_ok=getattr(self, "_last_apply_ok", None),
+                                     note=self._action_provenance_note())
 
         # Step-level raw log
         try:
@@ -2375,14 +3315,15 @@ class StationarySession:
                 ref_refreshed=self._ref_refreshed,
                 ref_n_frames=self._ref_n_frames,
                 **self._stats_metric_kwargs())
+            stats_ok = True
         except Exception as e:
+            stats_ok = False
             self.node.get_logger().error(f"stats write 실패: {e}")
 
-        # 측정이 성공한 trial 만 스케줄을 소비한다. 폐기(marker_lost/ref_fail)된 trial 은
-        # 같은 조건을 그 블록 안에서 다시 시행해야 블록 균형이 유지된다.
-        if self._condition and not self._is_warmup and self._schedule():
-            self._sched_pos += 1
-            self.save_session_state()
+        # 측정이 성공한 trial 은 스케줄을 소비한다. 검열(폐기)된 trial 은 같은 조건을
+        # 그 블록 안에서 다시 시행해야 블록 균형이 유지된다.
+        # **stats 기록이 실패했으면 commit 하지 않는다** (Codex `20260901_133228`).
+        self._complete_schedule_cell("success", stats_written=stats_ok)
 
         # Checkpoint (옵션)
         self._maybe_checkpoint()
@@ -2394,10 +3335,21 @@ class StationarySession:
             f"로봇을 초기 위치로 복귀시킨 뒤 /payload_rl/start_session 재호출 "
             f"(또는 [f] / Enter) ===\n")
 
+    def _stats_identity_kwargs(self) -> dict:
+        """stats 행 ↔ event journal identity 결속 (F5). 동결 C 에서만 채운다 —
+        legacy 세션은 빈값/-1 기본값이라 기존 소비자 동작이 바뀌지 않는다."""
+        if not self._block_policy_active():
+            return {}
+        return {"run_id": str(getattr(self, "_run_id", "") or ""),
+                "segment_id": str(getattr(self, "_segment_id", "") or ""),
+                "cell_id": int(self._sched_pos)}
+
     def _stats_metric_kwargs(self) -> dict:
-        """stats CSV 의 확장 지표 컬럼. 측정 전 폐기 trial 은 전부 NaN 으로 남는다."""
+        """stats CSV 의 확장 지표 컬럼 + identity 결속 컬럼(F5).
+        측정 전 폐기 trial 은 지표가 전부 NaN 으로 남는다."""
         m = self._fwd_metrics or {}
         return {
+            **self._stats_identity_kwargs(),
             "fwd_metrics_source": self._fwd_metrics_source,
             "fwd_truncated": bool(self._fwd_truncated),
             "d_lat_rms": m.get("rms", NAN),
@@ -2418,6 +3370,10 @@ class StationarySession:
                 self.node.get_logger().warn(f"checkpoint 실패: {e}")
 
     def _finish_session(self, incomplete: bool = False, verdict: str = "") -> None:
+        # done 저장이 실패해도 같은 프로세스 안에서는 이 플래그가 재진입을 막는다.
+        # 프로세스 경계의 내구 게이트는 event authority(session_end 재생)가 맡는다 —
+        # 그 전에는 재시작-안전을 주장하지 않는다(Codex `20260901_153658`).
+        self._session_terminal = True
         elapsed = time.time() - self._session_start_time
         valid, attempted, cap = self.collection_progress()
         self.node.get_logger().info(
@@ -2428,10 +3384,54 @@ class StationarySession:
         self.node._log_event("SS_SESSION_END",
             f"valid={valid} attempted={attempted} cap={cap} "
             f"incomplete={int(bool(incomplete))} elapsed={elapsed:.0f}")
+        if self._block_policy_active() and getattr(self, "_segment_id", ""):
+            end_ok = False
+            if getattr(self, "_event_trial_open", False):
+                # open trial 위의 session_end 는 불법 스트림이다 — 쓰지 않고 open 인 채
+                # 남긴다. 다음 기동의 재생이 명시적 처분을 요구한다 (fail-closed).
+                self.node.get_logger().error(
+                    "open trial 인 채 세션이 끝난다 — session_end 를 쓰지 않는다. "
+                    "다음 기동은 event journal 의 명시적 처분을 요구한다")
+            elif getattr(self, "_event_append_uncertain", False):
+                self.node.get_logger().error(
+                    "event append 불확실 상태 — session_end 를 쓰지 않는다. "
+                    "다음 기동은 event journal 의 명시적 처분을 요구한다")
+            else:
+                # session_end → done 내구화 → verdict 순서 (Codex `163706` 6). 이 이벤트의
+                # 재생이 프로세스 경계의 내구 종결 게이트다. incomplete 는 verdict 필수.
+                end_ok = self._append_event("session_end", {
+                    "incomplete": bool(incomplete),
+                    "final_pos": int(self._sched_pos),
+                    "verdict": str(verdict) if incomplete else str(verdict or "")})
+            if not end_ok:
+                # 깨끗한 durable 종결을 주장하지 않는다 (Codex `171908` 2). done 표시는
+                # 그래도 쓴다 — load 가 "done + 비종결 journal = 불일치 종결 증거" 로
+                # 거부하는 게이트의 근거가 된다.
+                self.node.get_logger().error(
+                    "session_end 가 durable 하지 않다 — 깨끗한 종결이 아니다. "
+                    "이 결과 디렉토리는 명시적 처분 없이 재사용하지 말 것")
+                if not getattr(self.node, "_collection_fatal", ""):
+                    self.node._collection_fatal = "session_end 기록 실패/불확실"
+                # **공식 verdict 도 event 권위를 따른다** — 정상 완주 요청이었어도
+                # incomplete + 정확 integrity verdict 로 내린다. verdict 만 읽는
+                # 하류가 무효 실행을 complete 로 받아들이면 안 된다
+                # (Codex `20260901_173055`).
+                if not incomplete:
+                    incomplete = True
+                    verdict = "integrity:session_end_not_durable"
+        # done 표시 — 다음 기동이 끝난 세션을 재개하지 않게. 동결 스케줄에서는 이
+        # 표시가 유실되면 끝난/중단된 세션이 재개되므로 내구화로 확인한다(Codex F4).
+        if self._block_policy_active():
+            if not self._save_state_durable("세션 종료(done)", done=True):
+                self.node.get_logger().error(
+                    "done 표시 내구화 실패 — 깨끗한 종료가 아니다. 세션은 fatal 로 남고 "
+                    "다음 기동의 재개 여부는 journal 대조가 정한다")
+        else:
+            self.save_session_state(done=True)
+        # 승인 순서의 마지막: verdict 는 session_end·done 내구화 **뒤에** 쓴다
+        # (Codex `163706` 6 — 직전 판은 session_end → verdict → done 이었다).
         self._write_session_verdict(incomplete=incomplete, verdict=verdict,
                                     valid=valid, attempted=attempted, cap=cap)
-        # done 표시 — 다음 기동이 끝난 세션을 재개하지 않게
-        self.save_session_state(done=True)
         try:
             self.node._save_checkpoint()
         except Exception as e:

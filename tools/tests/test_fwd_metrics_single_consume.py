@@ -27,6 +27,7 @@ P 5행의 `d_lat_bias` 가 결측됐다. 고치는 방향은 "abort 에서 추�
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 import sys
@@ -91,8 +92,10 @@ class _Node:
     def __init__(self, tracker, forward_source="marker"):
         self.marker_tracker = tracker
         self.logger = _Logger()
+        # legacy(비동결) 세션 — identity 결속(F5)이 스케줄을 조회하므로 실물처럼 선언한다
         self.params = {"max_d_lateral_m": 0.5,
-                       "ss_forward_distance_source": forward_source}
+                       "ss_forward_distance_source": forward_source,
+                       "ss_eval_schedule": ""}
 
     def _p(self, name):
         return self.params[name]
@@ -287,6 +290,14 @@ class _SkipTracker(_Tracker):
         return 1
 
 
+class _StepLogger:
+    def __init__(self):
+        self.pushes = []
+
+    def push(self, **kw):
+        self.pushes.append(kw)
+
+
 class _Mdp:
     def __init__(self):
         self.calls = []
@@ -304,8 +315,10 @@ class _SkipNode(_Node):
             "ss_marker_lost_near_dist": 1.50,
             "d_lateral_terminal_reward": -100.0,
             "ss_checkpoint_every_trials": 0,
+            "ss_cell_censor_limit": 2,
             "ss_buffer_success_only": False,
             "eval_mode": False,
+            "ss_forward_distance_source": "marker",
         })
         self.mdp = _Mdp()
         self.events = []
@@ -322,6 +335,11 @@ class _SkipNode(_Node):
                 self.pushes.append(args)
 
         self.buffer = _Buffer()
+        self._step_logger = _StepLogger()
+        self._total_steps = 0
+        self._total_episodes = 0
+        self.attempts_recorded = []
+        self._trial_uid = 7
 
     def _stop_twist(self):
         self.stop_twist_calls += 1
@@ -334,6 +352,10 @@ class _SkipNode(_Node):
 
     def _do_sac_updates(self):
         self.sac_updates += 1
+
+    def record_attempt(self, outcome, **kw):
+        self.attempts_recorded.append((outcome, kw))
+        self._attempt_open = False       # 실물과 같이 시도를 닫는다
 
 
 def _skip_session(snapshot):
@@ -353,8 +375,39 @@ def _skip_session(snapshot):
     session._prev_raw_obs = None
     session.closed = []
     session.waits = 0
-    session._close_attempt_if_open = lambda reason, note="": session.closed.append(
-        (reason, note))
+    # 실물처럼 **열려 있을 때만** 닫는다 — 무조건 기록하면 정상 완주도 폐기로 보인다
+    def _close_if_open(reason, note=""):
+        if getattr(session.node, "_attempt_open", False):
+            session.node._attempt_open = False
+            session.closed.append((reason, note))
+
+    session._close_attempt_if_open = _close_if_open
+    session._sched_pos = 0
+    session._censor_streak = 0
+    session._censor_streak_pos = -1
+    session._block_aborts = []
+    session._cell_outcomes = []
+    session._cell_consumed = False
+    session._abort_stats_ok = True
+    session._expected_applied = np.zeros(3, dtype=np.float32)
+    session._raw_action = np.zeros(3, dtype=np.float32)
+    session._clip_mask = (False, False, False)
+    session._pre_trial_offset = (0.0, 0.0, 8.0)
+    session._last_commanded = (0.0, 0.0, 0.0)
+    session._last_apply_ok = True
+    session._condition = "C"
+    session._is_warmup = False
+    session._block_idx = 1
+    session._ref_refreshed = False
+    session._ref_n_frames = 20
+    session._lidar_stop_command = None
+    session._prev_raw_obs = np.zeros(4, dtype=np.float32)
+    session._maybe_checkpoint = lambda: None
+    session._save_state_durable = lambda what: True
+    session.save_session_state = lambda done=False: None
+    session._condition = "C"
+    session._is_warmup = False
+    session._schedule = lambda: ["C"] * 10        # 탐색 C 스케줄이 아니다
 
     def _to_wait_return():
         session.waits += 1
@@ -367,6 +420,7 @@ def test_marker_lost_skip_makes_no_buffer_or_stats_row():
     # 근거리 검출한계 — 마지막 유효 검출이 한계 안이고 가깝다 → drift 아님 → skip
     session, node, tracker = _skip_session(
         {"d_lateral": 0.05, "distance_m": 0.80, "yaw_deg": 1.0, "age_sec": 0.4})
+    node._attempt_open = True          # 행동을 뽑은 뒤이므로 시도가 열려 있다
 
     session._abort_forward_with_penalty("marker_lost", d_lat=float("nan"))
 
@@ -393,24 +447,85 @@ def test_marker_lost_skip_makes_no_buffer_or_stats_row():
     assert math.isnan(node.events[0][2]["reward"])
 
 
-def test_marker_lost_drift_is_not_skipped():
-    """대조 — 멀리서 큰 횡편차로 이탈한 경우는 skip 이 아니라 penalty transition 이다."""
+def test_adopted_failure_completes_end_to_end_and_consumes_one_cell(tmp_path):
+    """채택 실패(`marker_lost_drift`)가 **예외 없이 완주**하고 cell 을 정확히 하나 소비한다.
+
+    예전 테스트는 이 경로를 `except Exception: pass` 로 감싸 실제 회귀
+    (`AttributeError: ADOPTED_OUTCOMES`)를 성공으로 처리했다(Codex `20260901_135756`).
+    협력자를 명시적으로 채우고 광범위 except 를 없앤다.
+    """
     session, node, tracker = _skip_session(
         {"d_lateral": 0.90, "distance_m": 3.00, "yaw_deg": 1.0, "age_sec": 0.4})
-    session._prev_obs = np.zeros(4)
-    session._prev_action = np.zeros(3)
+    session._prev_obs = np.zeros(4, dtype=np.float32)
+    session._prev_action = np.zeros(3, dtype=np.float32)
+    node._attempt_open = True
+    consumed = []
+    session._complete_schedule_cell = lambda outcome, stats_written=True: (
+        consumed.append((outcome, stats_written)) or True)
 
-    try:
-        session._abort_forward_with_penalty("marker_lost", d_lat=float("nan"))
-    except Exception:
-        # 이 경로는 step_logger·record_attempt 등 더 많은 협력자를 쓴다. 여기서는
-        # **skip 으로 가지 않았다는 것**만 확인한다.
-        pass
+    session._abort_forward_with_penalty("marker_lost", d_lat=float("nan"))
 
     assert tracker.calls == 1
     # drift 는 마지막 유효 d_lat 으로 보상을 계산한다 (skip 은 보상 계산 후 반환한다)
     assert node.mdp.calls and node.mdp.calls[0][0] == 0.90
     assert session.closed == [], "drift 인데 폐기로 닫았다"
+    # buffer 에 penalty transition 이 들어가고 stats 가 쓰인다
+    assert len(node.buffer.pushes) == 1
+    assert len(node.stats_writes) == 1
+    # 채택 실패이므로 cell 을 **정확히 하나** 소비한다
+    assert consumed == [("marker_lost_drift", True)], consumed
+    assert session.waits == 1
+    assert node.sac_updates == 1
+
+
+def test_adopted_failure_uses_the_frozen_outcome_authority():
+    """`self.ADOPTED_OUTCOMES` 참조가 남아 있으면 이 경로가 AttributeError 로 끊긴다."""
+    session, _node, _tracker = _skip_session(
+        {"d_lateral": 0.90, "distance_m": 3.00, "yaw_deg": 1.0, "age_sec": 0.4})
+    assert not hasattr(session, "ADOPTED_OUTCOMES"), \
+        "클래스 속성이 남아 있다 — 정본은 EXPC.ADOPTED_OUTCOMES 다"
+    session._schedule = lambda: ["C"] * 10          # 동결 아님 → legacy 허용집합
+    assert "lidar_stop_success" in session._adopted_outcomes()
+    import sys as _s
+    _s.path.insert(0, os.path.join(PROJ, "payload_rl"))
+    from payload_rl import exploratory_c as EXPC
+    session._schedule = lambda: list(EXPC.SEQUENCE)  # 동결 → marker 3종만
+    assert "lidar_stop_success" not in session._adopted_outcomes()
+    assert set(session._adopted_outcomes()) == set(EXPC.ADOPTED_OUTCOMES)
+
+
+# ── S2 회귀 — marker_lost_skip 도 블록 검열 카운터를 탄다 ───────────────────
+def test_marker_lost_skip_feeds_the_block_censor_counter(tmp_path):
+    """Codex S2 — 이 경로가 `_censor_and_return()` 을 거치지 않아 카운터를 우회했다."""
+    import sys as _sys
+    _sys.path.insert(0, os.path.join(PROJ, "payload_rl"))
+    from payload_rl import exploratory_c as EXPC
+
+    near = {"d_lateral": 0.05, "distance_m": 0.80, "yaw_deg": 1.0, "age_sec": 0.4}
+    session, node, tracker = _skip_session(near)
+    session._condition = "A1"
+    session._schedule = lambda: list(EXPC.SEQUENCE)     # 동결 스케줄
+    session._sched_pos = 3
+    session._session_state_path = lambda: os.path.join(str(tmp_path), "state.json")
+    session._block_abort_path = lambda: os.path.join(str(tmp_path),
+                                                     "block_aborts.jsonl")
+    session.save_session_state = lambda done=False: open(
+        session._session_state_path(), "w").write(json.dumps({
+            "sched_pos": session._sched_pos,
+            "censor_streak": session._censor_streak,
+            "censor_streak_pos": session._censor_streak_pos,
+            "block_aborts": list(session._block_aborts)}))
+
+    session._abort_forward_with_penalty("marker_lost", d_lat=float("nan"))
+    assert session._censor_streak == 1, "첫 skip 이 카운터를 타지 않았다"
+    assert session._sched_pos == 3
+
+    # 같은 cell 두 번째 → 블록 중단
+    session._fwd_metrics = None
+    session._fwd_metrics_source = ""
+    session._abort_forward_with_penalty("marker_lost", d_lat=float("nan"))
+    assert session._sched_pos == 6, "두 번째 skip 후 블록이 중단되지 않았다"
+    assert any(e == "SS_BLOCK_ABORTED" for e, _, _ in node.events)
 
 
 if __name__ == "__main__":

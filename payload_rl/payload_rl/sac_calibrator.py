@@ -579,7 +579,11 @@ class SACCalibratorNode(Node):
                     # LiDAR 제어 명령 위치와 정착 후 최종 측정은 분리한다.
                     "lidar_stop_command_x,lidar_final_x,lidar_final_dlat,"
                     "lidar_heading_error_deg,lidar_start_x,lidar_start_dlat,"
-                    "lidar_start_yaw_deg,lidar_forward_start_t,lidar_final_t\n")
+                    "lidar_start_yaw_deg,lidar_forward_start_t,lidar_final_t,"
+                    # 탐색 C 단일 이벤트 권위와의 identity 결속 (F5, 2026-09-02).
+                    # run_id = 실험 단위 안정 식별자, segment_id = 기록한 프로세스,
+                    # cell_id = 동결 스케줄 위치(sched_pos). legacy 세션은 빈값/-1.
+                    "run_id,segment_id,cell_id\n")
 
         # ── Rosbag ──
         self._bag_proc = None
@@ -654,6 +658,10 @@ class SACCalibratorNode(Node):
         D("resume", False)
         D("eval_mode", False)
         D("eval_ckpt_path", "")                  # 명시 ckpt 평가용 (빈 값=ckpt_dir/latest.pt). SAC/BC 자동 감지.
+        # 로드할 checkpoint 의 sha256 pin (64-hex). 비어 있지 않으면 `_load_checkpoint` 가
+        # 파일 sha 를 계산해 대조하고, 불일치는 eval 에서 치명이다. 동결 탐색 C 는 이 pin
+        # 을 필수로 요구한다(초기 가중치 agent 로 A1 을 돌리는 경로 차단, Codex F1).
+        D("eval_ckpt_sha256", "")
         # ── Stationary bandit 모드 (정지 보정, horizon=1) ──
         # "walking" (기본, 기존 보행 중 K-step SAC) | "stationary" (정지 one-shot SAC)
         D("mode", "walking")
@@ -741,6 +749,12 @@ class SACCalibratorNode(Node):
         D("ss_delta_x_range", -1.0)              # Δx half-range (m). -1 = ss_delta_xy_range
         D("ss_delta_y_range", -1.0)              # Δy half-range (m). -1 = ss_delta_xy_range
         D("ss_delta_mass_range", 2.0)            # Δmass one-shot 범위 (일반 payload 기준)
+        # 같은 schedule cell 이 몇 번 연속 검열되면 블록을 중단할지 (탐색 C v3 §7).
+        # 기본 2 = "한 번만 재시도". 다른 프로토콜은 이 값을 크게 두면 기존 동작이다.
+        D("ss_cell_censor_limit", 2)
+        # 탐색 C 단일 이벤트 권위의 계약 manifest pin (64-hex). 동결 스케줄에서 필수 —
+        # 비었거나 hex64 가 아니면 event 재생이 세션 시작을 거부한다.
+        D("ss_contract_manifest_sha256", "")
         D("ss_checkpoint_every_trials", 5)       # N trials 마다 checkpoint
         D("ss_min_marker_dist_m", 1.5)           # 마커 근접 시 전진 중지 (= 정지 지점). 2.0→1.5 로 낮춤 (4m 출발 1.5m 도착)
         D("ss_placement_target_dist_m", 4.0)     # 배치 목표 거리 (모니터 안내 표시용 — 동작에는 영향 없음)
@@ -2281,6 +2295,7 @@ class SACCalibratorNode(Node):
             eval_meta = {
                 "session_ts": self._ts,
                 "eval_ckpt_path": getattr(self, "_eval_loaded_ckpt_path", ""),
+                "eval_ckpt_sha256": getattr(self, "_eval_loaded_ckpt_sha256", ""),
                 "eval_kind": getattr(self, "_eval_kind", "?"),
                 "training_stats_csv": os.path.abspath(self._stats_path),
                 "marker_frames_csv": os.path.abspath(self._marker_frames_csv),
@@ -2310,6 +2325,23 @@ class SACCalibratorNode(Node):
                 "평가는 학습된 정책이 있어야 성립한다. EVAL_CKPT 로 경로를 주거나 "
                 "먼저 오프라인 학습을 돌릴 것.")
             return False
+        # ── sha pin (Codex `20260902_141059` F1) — 로드 **전에** 파일 정체를 대조한다 ──
+        import hashlib
+        h = hashlib.sha256()
+        with open(ckpt_path, "rb") as fh:
+            for block in iter(lambda: fh.read(1 << 20), b""):
+                h.update(block)
+        file_sha = h.hexdigest()
+        pin = str(self._p("eval_ckpt_sha256") or "").strip()
+        if pin:
+            if len(pin) != 64 or any(c not in "0123456789abcdef" for c in pin):
+                self._fail_or_warn(is_eval, f"eval_ckpt_sha256 이 64자리 소문자 hex 가 아니다: "
+                                   f"{pin[:16]!r}…", "런처 pin 을 확인할 것")
+                return False
+            if file_sha != pin:
+                self._fail_or_warn(is_eval, f"checkpoint sha 불일치: 파일 {file_sha} ≠ pin {pin}",
+                                   f"경로: {ckpt_path} — 다른 checkpoint 다. 로드하지 않는다")
+                return False
         try:
             # ckpt key 로 SAC vs BC 자동 감지
             import torch
@@ -2348,6 +2380,8 @@ class SACCalibratorNode(Node):
 
             # 어느 모드든 "무엇을 물었는지" 는 남긴다 (기동 배너·eval meta 가 함께 읽는다)
             self._eval_loaded_ckpt_path = os.path.abspath(ckpt_path)
+            # 실제 로드한 파일의 sha — 동결 C 세션 시작 게이트가 pin 과 대조한다.
+            self._eval_loaded_ckpt_sha256 = file_sha
 
             # buffer / meta 는 평가 시 의미 없으므로 skip
             if not is_eval:
@@ -2820,7 +2854,8 @@ class SACCalibratorNode(Node):
                      lidar_start_dlat=float("nan"),
                      lidar_start_yaw_deg=float("nan"),
                      lidar_forward_start_t=float("nan"),
-                     lidar_final_t=float("nan")):
+                     lidar_final_t=float("nan"),
+                     run_id="", segment_id="", cell_id=-1):
         """trial 1행 append. 뒤쪽 컬럼은 stationary 평가용 (walking 모드는 기본값).
 
         - `ref_refreshed`/`ref_n_frames`: 기준선이 확정된 프레임 수와 성공 여부 (층화 분석용).
@@ -2836,6 +2871,9 @@ class SACCalibratorNode(Node):
           `lidar`(라이다 궤적) / 빈 문자열(측정 전 폐기). **출처 없이 값만 적으면
           정상행과 절단행이 사후 구별 불가**다 (2026-08-31 결정).
         - `fwd_truncated`: 조기종료로 관측 구간이 잘렸는가 (0/1).
+        - `run_id`/`segment_id`/`cell_id`: 탐색 C event journal 과의 identity 결속(F5).
+          동결 세션만 채운다. 분석기가 event final 과 이 셋 + uid + cell + outcome 으로
+          대조한다. legacy 는 빈값/-1 (이름 기반 소비자에 영향 없음, 뒤에 붙였다).
         """
         melon_fields = ["", "", "", "", "", ""]
         if self._stationary is not None:
@@ -2869,7 +2907,8 @@ class SACCalibratorNode(Node):
                     f"{lidar_final_dlat:.4f},{lidar_heading_error_deg:.4f},"
                     f"{lidar_start_x:.4f},{lidar_start_dlat:.4f},"
                     f"{lidar_start_yaw_deg:.4f},{lidar_forward_start_t:.6f},"
-                    f"{lidar_final_t:.6f}\n")
+                    f"{lidar_final_t:.6f},"
+                    f"{run_id},{segment_id},{int(cell_id)}\n")
 
     def _true_mass_cb(self, msg: Float32):
         """운영자 입력 실측 하중 캐시 (로그/평가 전용, obs 미사용)."""
