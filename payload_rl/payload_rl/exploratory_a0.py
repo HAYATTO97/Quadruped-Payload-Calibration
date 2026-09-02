@@ -33,6 +33,10 @@ SEQUENCE_SHA256 = "029c51adfb3c4ce80762c167b2eaca65a26eaf3bbbace2f5ab1e4ce8a1bb7
 PREREG_RELPATH = "results/payload_rl/docs/exploratory_a0_physical_prereg_20260902_v2.md"
 PREREG_SHA256 = "354b3db9c8a3e7acc4edddcbe9656280e1344f10a6f74183d5bce0db74c88386"
 
+# 공개 상수도 읽기 전용으로 — Codex `20260903_021842` 비차단 정리 (런타임은 PROTOCOL 만 읽는다)
+from types import MappingProxyType as _MPT  # noqa: E402
+FIXED_DELTA = _MPT(dict(FIXED_DELTA))
+
 PROTOCOL = EXPC.Protocol(
     protocol_id=PROTOCOL_ID, arms=ARMS, fixed_delta=dict(FIXED_DELTA),
     policy_arms=POLICY_ARMS, seed=SEED, n_blocks=N_BLOCKS, sequence=SEQUENCE,
