@@ -1,0 +1,274 @@
+{
+  "schema": "payload_rl.hidden_ablation.v2",
+  "contract": {
+    "hiddens": [
+      16,
+      32,
+      128
+    ],
+    "seeds": [
+      11,
+      12,
+      13
+    ],
+    "state_modes": [
+      "all",
+      "temporal-val"
+    ],
+    "min_improvement_m": 0.005,
+    "required_positive_seeds": 2,
+    "automatic_policy_promotion": false
+  },
+  "buffer_sha256": "d10332e940f20ecd702aa046e9cb09471f4e2818b03ac9743470ab339ff22f70",
+  "modes": {
+    "all": {
+      "hiddens": {
+        "16": {
+          "seeds": [
+            {
+              "seed": 11,
+              "primary_m": 0.015801630914211273,
+              "median_dy_m": -0.040401630103588104,
+              "pred_abs_bias_m": 0.04754973575472832,
+              "support_inside_frac": 0.0,
+              "dy_saturation_frac": 0.0,
+              "checkpoint_sha256": "68f36e662539466c190a7999ad32339ab52632b9512efcb6e19f758623d68132"
+            },
+            {
+              "seed": 12,
+              "primary_m": 0.01655663177371025,
+              "median_dy_m": -0.04115663096308708,
+              "pred_abs_bias_m": 0.049816325306892395,
+              "support_inside_frac": 0.0,
+              "dy_saturation_frac": 0.0,
+              "checkpoint_sha256": "35559a18e0ebb93b85b5d2df43c003c17b7563ed9b45754308a97016d24db751"
+            },
+            {
+              "seed": 13,
+              "primary_m": 0.015573214739561081,
+              "median_dy_m": -0.04017321392893791,
+              "pred_abs_bias_m": 0.04686400666832924,
+              "support_inside_frac": 0.0,
+              "dy_saturation_frac": 0.0,
+              "checkpoint_sha256": "e57bed1c9a5fad8d37d7d4962293d372e9954e6684a9e4c4aa7ad7baaceded9d"
+            }
+          ],
+          "primary_median_m": 0.015801630914211273,
+          "pred_abs_bias_median_m": 0.04754973575472832,
+          "median_dy_across_seeds_m": -0.040401630103588104,
+          "min_support_inside_frac": 0.0,
+          "max_dy_saturation_frac": 0.0
+        },
+        "32": {
+          "seeds": [
+            {
+              "seed": 11,
+              "primary_m": 0.015886377543210983,
+              "median_dy_m": -0.040486376732587814,
+              "pred_abs_bias_m": 0.047804154455661774,
+              "support_inside_frac": 0.0,
+              "dy_saturation_frac": 0.0,
+              "checkpoint_sha256": "75f66b3b49cfca01638ea6a213815659d0d3d5c4eabfa1e7ab57c0e80c53b106"
+            },
+            {
+              "seed": 12,
+              "primary_m": 0.016124751418828964,
+              "median_dy_m": -0.040724750608205795,
+              "pred_abs_bias_m": 0.04851977527141571,
+              "support_inside_frac": 0.0,
+              "dy_saturation_frac": 0.0,
+              "checkpoint_sha256": "fa4c673420a111f6123936ca827d46c30251c84be1daa81dc32258799534ceb1"
+            },
+            {
+              "seed": 13,
+              "primary_m": 0.016309738159179688,
+              "median_dy_m": -0.04090973734855652,
+              "pred_abs_bias_m": 0.04907512292265892,
+              "support_inside_frac": 0.0,
+              "dy_saturation_frac": 0.0,
+              "checkpoint_sha256": "2716af9ca12e03826c10363d3d9e199a31427c199bfc996c1036110e5b8ed771"
+            }
+          ],
+          "primary_median_m": 0.016124751418828964,
+          "pred_abs_bias_median_m": 0.04851977527141571,
+          "median_dy_across_seeds_m": -0.040724750608205795,
+          "min_support_inside_frac": 0.0,
+          "max_dy_saturation_frac": 0.0
+        },
+        "128": {
+          "seeds": [
+            {
+              "seed": 11,
+              "primary_m": 0.014669056981801987,
+              "median_dy_m": -0.03926905617117882,
+              "pred_abs_bias_m": 0.04414963349699974,
+              "support_inside_frac": 0.35,
+              "dy_saturation_frac": 0.0,
+              "checkpoint_sha256": "5539c6911ad26d4e7a389840fe9cfa2ac97dce4a862ef13e5f5e0ac6053450db"
+            },
+            {
+              "seed": 12,
+              "primary_m": 0.01577683538198471,
+              "median_dy_m": -0.04037683457136154,
+              "pred_abs_bias_m": 0.04747529327869415,
+              "support_inside_frac": 0.0,
+              "dy_saturation_frac": 0.0,
+              "checkpoint_sha256": "5264a85118d28f4bc49903dc01afef0c331fe0058d508e39a43144b5b3434ad6"
+            },
+            {
+              "seed": 13,
+              "primary_m": 0.014089111238718033,
+              "median_dy_m": -0.038689110428094864,
+              "pred_abs_bias_m": 0.04240857809782028,
+              "support_inside_frac": 0.59,
+              "dy_saturation_frac": 0.0,
+              "checkpoint_sha256": "6cbdf714a7cd24688ae713aae6ac3d474396d73e2f8a669fd7dbf7f39a7f59c6"
+            }
+          ],
+          "primary_median_m": 0.014669056981801987,
+          "pred_abs_bias_median_m": 0.04414963349699974,
+          "median_dy_across_seeds_m": -0.03926905617117882,
+          "min_support_inside_frac": 0.0,
+          "max_dy_saturation_frac": 0.0
+        }
+      },
+      "best_hidden": 128
+    },
+    "temporal-val": {
+      "hiddens": {
+        "16": {
+          "seeds": [
+            {
+              "seed": 11,
+              "primary_m": 0.015810620039701462,
+              "median_dy_m": -0.04041061922907829,
+              "pred_abs_bias_m": 0.047576721757650375,
+              "support_inside_frac": 0.0,
+              "dy_saturation_frac": 0.0,
+              "checkpoint_sha256": "68f36e662539466c190a7999ad32339ab52632b9512efcb6e19f758623d68132"
+            },
+            {
+              "seed": 12,
+              "primary_m": 0.016549691557884216,
+              "median_dy_m": -0.04114969074726105,
+              "pred_abs_bias_m": 0.0497954897582531,
+              "support_inside_frac": 0.0,
+              "dy_saturation_frac": 0.0,
+              "checkpoint_sha256": "35559a18e0ebb93b85b5d2df43c003c17b7563ed9b45754308a97016d24db751"
+            },
+            {
+              "seed": 13,
+              "primary_m": 0.015536703169345856,
+              "median_dy_m": -0.04013670235872269,
+              "pred_abs_bias_m": 0.046754397451877594,
+              "support_inside_frac": 0.0,
+              "dy_saturation_frac": 0.0,
+              "checkpoint_sha256": "e57bed1c9a5fad8d37d7d4962293d372e9954e6684a9e4c4aa7ad7baaceded9d"
+            }
+          ],
+          "primary_median_m": 0.015810620039701462,
+          "pred_abs_bias_median_m": 0.047576721757650375,
+          "median_dy_across_seeds_m": -0.04041061922907829,
+          "min_support_inside_frac": 0.0,
+          "max_dy_saturation_frac": 0.0
+        },
+        "32": {
+          "seeds": [
+            {
+              "seed": 11,
+              "primary_m": 0.015896480530500412,
+              "median_dy_m": -0.04049647971987724,
+              "pred_abs_bias_m": 0.04783448204398155,
+              "support_inside_frac": 0.0,
+              "dy_saturation_frac": 0.0,
+              "checkpoint_sha256": "75f66b3b49cfca01638ea6a213815659d0d3d5c4eabfa1e7ab57c0e80c53b106"
+            },
+            {
+              "seed": 12,
+              "primary_m": 0.01617860421538353,
+              "median_dy_m": -0.04077860340476036,
+              "pred_abs_bias_m": 0.04868144541978836,
+              "support_inside_frac": 0.0,
+              "dy_saturation_frac": 0.0,
+              "checkpoint_sha256": "fa4c673420a111f6123936ca827d46c30251c84be1daa81dc32258799534ceb1"
+            },
+            {
+              "seed": 13,
+              "primary_m": 0.01630806177854538,
+              "median_dy_m": -0.04090806096792221,
+              "pred_abs_bias_m": 0.0490700900554657,
+              "support_inside_frac": 0.0,
+              "dy_saturation_frac": 0.0,
+              "checkpoint_sha256": "2716af9ca12e03826c10363d3d9e199a31427c199bfc996c1036110e5b8ed771"
+            }
+          ],
+          "primary_median_m": 0.01617860421538353,
+          "pred_abs_bias_median_m": 0.04868144541978836,
+          "median_dy_across_seeds_m": -0.04077860340476036,
+          "min_support_inside_frac": 0.0,
+          "max_dy_saturation_frac": 0.0
+        },
+        "128": {
+          "seeds": [
+            {
+              "seed": 11,
+              "primary_m": 0.015002235770225525,
+              "median_dy_m": -0.039602234959602356,
+              "pred_abs_bias_m": 0.045149870216846466,
+              "support_inside_frac": 0.0,
+              "dy_saturation_frac": 0.0,
+              "checkpoint_sha256": "5539c6911ad26d4e7a389840fe9cfa2ac97dce4a862ef13e5f5e0ac6053450db"
+            },
+            {
+              "seed": 12,
+              "primary_m": 0.01578405871987343,
+              "median_dy_m": -0.04038405790925026,
+              "pred_abs_bias_m": 0.0474969819188118,
+              "support_inside_frac": 0.0,
+              "dy_saturation_frac": 0.0,
+              "checkpoint_sha256": "5264a85118d28f4bc49903dc01afef0c331fe0058d508e39a43144b5b3434ad6"
+            },
+            {
+              "seed": 13,
+              "primary_m": 0.014092676341533661,
+              "median_dy_m": -0.03869267553091049,
+              "pred_abs_bias_m": 0.04241928458213806,
+              "support_inside_frac": 0.0,
+              "dy_saturation_frac": 0.0,
+              "checkpoint_sha256": "6cbdf714a7cd24688ae713aae6ac3d474396d73e2f8a669fd7dbf7f39a7f59c6"
+            }
+          ],
+          "primary_median_m": 0.015002235770225525,
+          "pred_abs_bias_median_m": 0.045149870216846466,
+          "median_dy_across_seeds_m": -0.039602234959602356,
+          "min_support_inside_frac": 0.0,
+          "max_dy_saturation_frac": 0.0
+        }
+      },
+      "best_hidden": 128
+    }
+  },
+  "comparison_to_h128": {
+    "comparison_applicable": false,
+    "best_hidden_all": 128,
+    "best_hidden_temporal_val": 128,
+    "median_improvement_m": 0.0,
+    "paired_seed_improvements": [
+      {
+        "seed": 11,
+        "improvement_m": 0.0
+      },
+      {
+        "seed": 12,
+        "improvement_m": 0.0
+      },
+      {
+        "seed": 13,
+        "improvement_m": 0.0
+      }
+    ],
+    "positive_seed_count": 0
+  },
+  "verdict": "SMALLER_HIDDEN_BENEFIT_NOT_ESTABLISHED",
+  "scope": "hardware-free diagnostic only; no checkpoint promotion"
+}

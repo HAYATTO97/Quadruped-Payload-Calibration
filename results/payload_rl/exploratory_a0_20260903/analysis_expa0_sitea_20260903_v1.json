@@ -1,0 +1,654 @@
+{
+  "tool": "analyze_exploratory_c/3.0.0",
+  "tool_source_sha256": "537d43312175417148c43d6d06365f163085e58709e6e54ae0deb52c7dedc0e5",
+  "prereg": "results/payload_rl/docs/exploratory_a0_physical_prereg_20260902_v2.md",
+  "prereg_sha256": "354b3db9c8a3e7acc4edddcbe9656280e1344f10a6f74183d5bce0db74c88386",
+  "inputs": [
+    {
+      "path": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/expa0_sitea_20260903_v1/20260903/stats/training_stats_20260903_133058.csv",
+      "sha256": "e8f212c5aab6d4d35f6316577ac62fa62741c3339fcb00c9268aa5719d08d545"
+    }
+  ],
+  "events": {
+    "path": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/expa0_sitea_20260903_v1/expc_events.jsonl",
+    "sha256": "704044a9d3665d2a81d061f0456edcd796087b4637b96ebf1c4cfae0f1f3db10",
+    "manifest_sha256": "7a1db3e322ba74e1b4063d1063330ea2063bcbce90d6690ca2da1941237fc371",
+    "n_records": 182,
+    "final_pos": 60,
+    "n_adopted_finals": 60,
+    "n_censored_finals": 0
+  },
+  "rows_total": 60,
+  "rows_analyzed": 60,
+  "rows_censored_attempts": 0,
+  "rows_with_finite_bias": 60,
+  "rows_dropped_non_finite": 0,
+  "retries_per_cell": {},
+  "truncated_rows": 0,
+  "protocol_id": "expc_a0_v1",
+  "model": "paired-block t on D_b=|bias_A0|-|bias_Ak| (+ |bias| ~ arm + block 민감도)",
+  "variants": {
+    "primary_all_rows": {
+      "label": "주 분석 — paired-block |bias|, truncated 포함",
+      "n_rows": 60,
+      "contrasts": {
+        "primary": {
+          "n_pairs": 15,
+          "pairs_blocks": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "available": true,
+          "estimate_cm": 4.358000000000001,
+          "sd_cm": 9.169813208878047,
+          "se_cm": 2.3676355897211647,
+          "ci95_cm": [
+            -0.7200732946722965,
+            9.4360732946723
+          ],
+          "t": 1.8406548790361954,
+          "dof": 14,
+          "p_two_sided": 0.08696264008355882,
+          "alpha": 0.05,
+          "decision": "fail_to_reject",
+          "ci_excludes_zero": false,
+          "label": "|bias_A0| − |bias_A3| — 고정 B 가 무보정을 개선하는가",
+          "expected_cm": 5.821,
+          "estimand": "E[|bias_A0| - |bias_A3|] (cm)"
+        },
+        "explore_A1": {
+          "n_pairs": 15,
+          "pairs_blocks": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "available": true,
+          "estimate_cm": 4.194000000000001,
+          "sd_cm": 8.655015721699016,
+          "se_cm": 2.2347154500869104,
+          "ci95_cm": [
+            -0.5989879486286895,
+            8.986987948628691
+          ],
+          "t": 1.8767490061595502,
+          "dof": 14,
+          "underpowered": true,
+          "note": "사전등록이 판정하지 않기로 한 탐색 대조 — 점추정·CI 만 읽을 것",
+          "label": "|bias_A0| − |bias_A1| — 탐색(판정 없음)",
+          "expected_cm": 1.337,
+          "estimand": "E[|bias_A0| - |bias_A1|] (cm)"
+        },
+        "explore_A2": {
+          "n_pairs": 15,
+          "pairs_blocks": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "available": true,
+          "estimate_cm": 0.28800000000000053,
+          "sd_cm": 7.269744739083249,
+          "se_cm": 1.8770400203765605,
+          "ci95_cm": [
+            -3.737850448390964,
+            4.313850448390965
+          ],
+          "t": 0.15343306315984873,
+          "dof": 14,
+          "underpowered": true,
+          "note": "사전등록이 판정하지 않기로 한 탐색 대조 — 점추정·CI 만 읽을 것",
+          "label": "|bias_A0| − |bias_A2| — 탐색(판정 없음)",
+          "expected_cm": 0.425,
+          "estimand": "E[|bias_A0| - |bias_A2|] (cm)"
+        }
+      },
+      "four_arm_abs_model": {
+        "n": 60,
+        "arms_present": [
+          "A0",
+          "A1",
+          "A2",
+          "A3"
+        ],
+        "blocks_present": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "n_per_arm": {
+          "A0": 15,
+          "A1": 15,
+          "A2": 15,
+          "A3": 15
+        },
+        "rank": 18,
+        "n_params": 18,
+        "available": true,
+        "dof": 42,
+        "resid_sd_cm": 5.402201028505043,
+        "arm_mean_bias_cm": {
+          "A0": 9.577333333333334,
+          "A1": 5.383333333333332,
+          "A2": 9.289333333333333,
+          "A3": 5.219333333333333
+        }
+      },
+      "sens_four_arm_abs_A0_minus_A3": {
+        "available": true,
+        "estimate_cm": 4.358000000000017,
+        "se_cm": 1.972604908993214,
+        "ci95_cm": [
+          0.37712212627097064,
+          8.338877873729064
+        ],
+        "t": 2.2092614593686024,
+        "dof": 42,
+        "p_two_sided": 0.032663734362912596
+      },
+      "sens_sign_flip_primary": {
+        "available": true,
+        "n_pairs": 15,
+        "p_two_sided_exact": 0.08770751953125,
+        "n_permutations": 32768
+      },
+      "sens_signed_direction_only": {
+        "n_pairs": 15,
+        "pairs_blocks": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "available": true,
+        "estimate_cm": -11.056666666666668,
+        "sd_cm": 8.437242835587151,
+        "se_cm": 2.178486732675792,
+        "ci95_cm": [
+          -15.72905601071335,
+          -6.384277322619988
+        ],
+        "t": -5.075388571720143,
+        "dof": 14,
+        "note": "부호 있는 bias 의 A0−A3 쌍차 — **방향 확인용**, 개선으로 해석하지 않는다"
+      }
+    },
+    "sens_exclude_truncated": {
+      "label": "민감도 — truncated 제외",
+      "n_rows": 60,
+      "contrasts": {
+        "primary": {
+          "n_pairs": 15,
+          "pairs_blocks": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "available": true,
+          "estimate_cm": 4.358000000000001,
+          "sd_cm": 9.169813208878047,
+          "se_cm": 2.3676355897211647,
+          "ci95_cm": [
+            -0.7200732946722965,
+            9.4360732946723
+          ],
+          "t": 1.8406548790361954,
+          "dof": 14,
+          "p_two_sided": 0.08696264008355882,
+          "alpha": 0.05,
+          "decision": "fail_to_reject",
+          "ci_excludes_zero": false,
+          "label": "|bias_A0| − |bias_A3| — 고정 B 가 무보정을 개선하는가",
+          "expected_cm": 5.821,
+          "estimand": "E[|bias_A0| - |bias_A3|] (cm)"
+        },
+        "explore_A1": {
+          "n_pairs": 15,
+          "pairs_blocks": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "available": true,
+          "estimate_cm": 4.194000000000001,
+          "sd_cm": 8.655015721699016,
+          "se_cm": 2.2347154500869104,
+          "ci95_cm": [
+            -0.5989879486286895,
+            8.986987948628691
+          ],
+          "t": 1.8767490061595502,
+          "dof": 14,
+          "underpowered": true,
+          "note": "사전등록이 판정하지 않기로 한 탐색 대조 — 점추정·CI 만 읽을 것",
+          "label": "|bias_A0| − |bias_A1| — 탐색(판정 없음)",
+          "expected_cm": 1.337,
+          "estimand": "E[|bias_A0| - |bias_A1|] (cm)"
+        },
+        "explore_A2": {
+          "n_pairs": 15,
+          "pairs_blocks": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "available": true,
+          "estimate_cm": 0.28800000000000053,
+          "sd_cm": 7.269744739083249,
+          "se_cm": 1.8770400203765605,
+          "ci95_cm": [
+            -3.737850448390964,
+            4.313850448390965
+          ],
+          "t": 0.15343306315984873,
+          "dof": 14,
+          "underpowered": true,
+          "note": "사전등록이 판정하지 않기로 한 탐색 대조 — 점추정·CI 만 읽을 것",
+          "label": "|bias_A0| − |bias_A2| — 탐색(판정 없음)",
+          "expected_cm": 0.425,
+          "estimand": "E[|bias_A0| - |bias_A2|] (cm)"
+        }
+      },
+      "four_arm_abs_model": {
+        "n": 60,
+        "arms_present": [
+          "A0",
+          "A1",
+          "A2",
+          "A3"
+        ],
+        "blocks_present": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "n_per_arm": {
+          "A0": 15,
+          "A1": 15,
+          "A2": 15,
+          "A3": 15
+        },
+        "rank": 18,
+        "n_params": 18,
+        "available": true,
+        "dof": 42,
+        "resid_sd_cm": 5.402201028505043,
+        "arm_mean_bias_cm": {
+          "A0": 9.577333333333334,
+          "A1": 5.383333333333332,
+          "A2": 9.289333333333333,
+          "A3": 5.219333333333333
+        }
+      },
+      "sens_four_arm_abs_A0_minus_A3": {
+        "available": true,
+        "estimate_cm": 4.358000000000017,
+        "se_cm": 1.972604908993214,
+        "ci95_cm": [
+          0.37712212627097064,
+          8.338877873729064
+        ],
+        "t": 2.2092614593686024,
+        "dof": 42,
+        "p_two_sided": 0.032663734362912596
+      },
+      "sens_sign_flip_primary": {
+        "available": true,
+        "n_pairs": 15,
+        "p_two_sided_exact": 0.08770751953125,
+        "n_permutations": 32768
+      },
+      "sens_signed_direction_only": {
+        "n_pairs": 15,
+        "pairs_blocks": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "available": true,
+        "estimate_cm": -11.056666666666668,
+        "sd_cm": 8.437242835587151,
+        "se_cm": 2.178486732675792,
+        "ci95_cm": [
+          -15.72905601071335,
+          -6.384277322619988
+        ],
+        "t": -5.075388571720143,
+        "dof": 14,
+        "note": "부호 있는 bias 의 A0−A3 쌍차 — **방향 확인용**, 개선으로 해석하지 않는다"
+      }
+    },
+    "sens_complete_blocks_only": {
+      "label": "민감도 — 완전 블록(4팔)만",
+      "n_rows": 60,
+      "contrasts": {
+        "primary": {
+          "n_pairs": 15,
+          "pairs_blocks": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "available": true,
+          "estimate_cm": 4.358000000000001,
+          "sd_cm": 9.169813208878047,
+          "se_cm": 2.3676355897211647,
+          "ci95_cm": [
+            -0.7200732946722965,
+            9.4360732946723
+          ],
+          "t": 1.8406548790361954,
+          "dof": 14,
+          "p_two_sided": 0.08696264008355882,
+          "alpha": 0.05,
+          "decision": "fail_to_reject",
+          "ci_excludes_zero": false,
+          "label": "|bias_A0| − |bias_A3| — 고정 B 가 무보정을 개선하는가",
+          "expected_cm": 5.821,
+          "estimand": "E[|bias_A0| - |bias_A3|] (cm)"
+        },
+        "explore_A1": {
+          "n_pairs": 15,
+          "pairs_blocks": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "available": true,
+          "estimate_cm": 4.194000000000001,
+          "sd_cm": 8.655015721699016,
+          "se_cm": 2.2347154500869104,
+          "ci95_cm": [
+            -0.5989879486286895,
+            8.986987948628691
+          ],
+          "t": 1.8767490061595502,
+          "dof": 14,
+          "underpowered": true,
+          "note": "사전등록이 판정하지 않기로 한 탐색 대조 — 점추정·CI 만 읽을 것",
+          "label": "|bias_A0| − |bias_A1| — 탐색(판정 없음)",
+          "expected_cm": 1.337,
+          "estimand": "E[|bias_A0| - |bias_A1|] (cm)"
+        },
+        "explore_A2": {
+          "n_pairs": 15,
+          "pairs_blocks": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "available": true,
+          "estimate_cm": 0.28800000000000053,
+          "sd_cm": 7.269744739083249,
+          "se_cm": 1.8770400203765605,
+          "ci95_cm": [
+            -3.737850448390964,
+            4.313850448390965
+          ],
+          "t": 0.15343306315984873,
+          "dof": 14,
+          "underpowered": true,
+          "note": "사전등록이 판정하지 않기로 한 탐색 대조 — 점추정·CI 만 읽을 것",
+          "label": "|bias_A0| − |bias_A2| — 탐색(판정 없음)",
+          "expected_cm": 0.425,
+          "estimand": "E[|bias_A0| - |bias_A2|] (cm)"
+        }
+      },
+      "four_arm_abs_model": {
+        "n": 60,
+        "arms_present": [
+          "A0",
+          "A1",
+          "A2",
+          "A3"
+        ],
+        "blocks_present": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "n_per_arm": {
+          "A0": 15,
+          "A1": 15,
+          "A2": 15,
+          "A3": 15
+        },
+        "rank": 18,
+        "n_params": 18,
+        "available": true,
+        "dof": 42,
+        "resid_sd_cm": 5.402201028505043,
+        "arm_mean_bias_cm": {
+          "A0": 9.577333333333334,
+          "A1": 5.383333333333332,
+          "A2": 9.289333333333333,
+          "A3": 5.219333333333333
+        }
+      },
+      "sens_four_arm_abs_A0_minus_A3": {
+        "available": true,
+        "estimate_cm": 4.358000000000017,
+        "se_cm": 1.972604908993214,
+        "ci95_cm": [
+          0.37712212627097064,
+          8.338877873729064
+        ],
+        "t": 2.2092614593686024,
+        "dof": 42,
+        "p_two_sided": 0.032663734362912596
+      },
+      "sens_sign_flip_primary": {
+        "available": true,
+        "n_pairs": 15,
+        "p_two_sided_exact": 0.08770751953125,
+        "n_permutations": 32768
+      },
+      "sens_signed_direction_only": {
+        "n_pairs": 15,
+        "pairs_blocks": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10,
+          11,
+          12,
+          13,
+          14,
+          15
+        ],
+        "available": true,
+        "estimate_cm": -11.056666666666668,
+        "sd_cm": 8.437242835587151,
+        "se_cm": 2.178486732675792,
+        "ci95_cm": [
+          -15.72905601071335,
+          -6.384277322619988
+        ],
+        "t": -5.075388571720143,
+        "dof": 14,
+        "note": "부호 있는 bias 의 A0−A3 쌍차 — **방향 확인용**, 개선으로 해석하지 않는다"
+      }
+    }
+  },
+  "constraints": [
+    "확증 대조는 A0 vs A3 하나다 — E[|bias_A0|-|bias_A3|] 의 블록 쌍차 paired-t",
+    "A0 vs A1 / A0 vs A2 는 탐색 대조다 — 점추정·CI 만 읽고 판정하지 않는다 (판정 필드 없음)",
+    "|bias| 는 folded outcome 이라 계획 검정력은 시나리오 값이다 — sign-flip 정확 순열을 함께 본다",
+    "부호 있는 bias 분석은 방향 확인용이며 개선으로 해석하지 않는다",
+    "주장 범위는 이 세션·이 장소·이 팔 조합까지다"
+  ]
+}

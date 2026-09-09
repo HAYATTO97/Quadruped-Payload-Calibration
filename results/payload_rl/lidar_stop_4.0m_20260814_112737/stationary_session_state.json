@@ -1,0 +1,13 @@
+{
+  "schedule": "",
+  "sched_pos": 0,
+  "trial_idx": 1,
+  "trial_uid": 2,
+  "session_trials": 1,
+  "warmup_trials": 0,
+  "done": false,
+  "updated_at": 1786674572.7305856,
+  "process_ts": "20260814_112740",
+  "melon_schedule_path": "",
+  "melon_schedule_sha256": ""
+}

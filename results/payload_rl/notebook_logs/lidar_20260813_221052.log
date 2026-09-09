@@ -1,0 +1,24 @@
+Traceback (most recent call last):
+  File "/home/cv_test/torch_env/bin/jupyter-nbconvert", line 8, in <module>
+    sys.exit(main())
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_core/application.py", line 284, in launch_instance
+    super().launch_instance(argv=argv, **kwargs)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/traitlets/config/application.py", line 1074, in launch_instance
+    app.initialize(argv)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/traitlets/config/application.py", line 118, in inner
+    return method(app, *args, **kwargs)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/nbconvert/nbconvertapp.py", line 365, in initialize
+    super().initialize(argv)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/traitlets/config/application.py", line 118, in inner
+    return method(app, *args, **kwargs)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_core/application.py", line 257, in initialize
+    self.migrate_config()
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_core/application.py", line 186, in migrate_config
+    migrate()
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_core/migrate.py", line 245, in migrate
+    ensure_dir_exists(env["jupyter_config"])
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_core/utils/__init__.py", line 27, in ensure_dir_exists
+    Path(path).mkdir(parents=True, mode=mode)
+  File "/usr/lib/python3.10/pathlib.py", line 1175, in mkdir
+    self._accessor.mkdir(self, mode)
+OSError: [Errno 30] Read-only file system: '/home/cv_test/.jupyter'

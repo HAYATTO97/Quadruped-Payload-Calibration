@@ -1,0 +1,78 @@
+[NbConvertApp] Converting notebook notebooks/lidar_matched_validation.ipynb to notebook
+/home/cv_test/torch_env/lib/python3.10/site-packages/nbformat/__init__.py:96: MissingIDFieldWarning: Cell is missing an id field, this will become a hard error in future nbformat versions. You may want to use `normalize()` on your notebooks before validations (available since nbformat 5.1.4). Previous versions of nbformat are fixing this issue transparently, and will stop doing so in the future.
+  validate(nb)
+/home/cv_test/torch_env/lib/python3.10/site-packages/IPython/paths.py:62: UserWarning: IPython dir '/home/cv_test/.ipython' is not a writable location, using a temp directory.
+  warn("IPython dir '{0}' is not a writable location,"
+/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_client/localinterfaces.py:58: UserWarning: Unexpected error discovering local network interfaces: [Errno 1] Operation not permitted
+  ret = f(**kwargs)
+[NbConvertApp] ERROR | [Errno 1] Operation not permitted
+Traceback (most recent call last):
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_client/manager.py", line 88, in wrapper
+    out = await method(self, *args, **kwargs)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_client/manager.py", line 441, in _async_start_kernel
+    kernel_cmd, kw = await self._async_pre_start_kernel(**kw)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_client/manager.py", line 406, in _async_pre_start_kernel
+    kw = await self.provisioner.pre_launch(**kw)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_client/provisioning/local_provisioner.py", line 193, in pre_launch
+    km.shell_port = lpc.find_available_port(km.ip)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_client/connect.py", line 703, in find_available_port
+    tmp_sock = socket.socket()
+  File "/usr/lib/python3.10/socket.py", line 232, in __init__
+    _socket.socket.__init__(self, family, type, proto, fileno)
+PermissionError: [Errno 1] Operation not permitted
+Traceback (most recent call last):
+  File "/home/cv_test/torch_env/bin/jupyter-nbconvert", line 8, in <module>
+    sys.exit(main())
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_core/application.py", line 284, in launch_instance
+    super().launch_instance(argv=argv, **kwargs)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/traitlets/config/application.py", line 1075, in launch_instance
+    app.start()
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/nbconvert/nbconvertapp.py", line 420, in start
+    self.convert_notebooks()
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/nbconvert/nbconvertapp.py", line 597, in convert_notebooks
+    self.convert_single_notebook(notebook_filename)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/nbconvert/nbconvertapp.py", line 563, in convert_single_notebook
+    output, resources = self.export_single_notebook(
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/nbconvert/nbconvertapp.py", line 487, in export_single_notebook
+    output, resources = self.exporter.from_filename(
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/nbconvert/exporters/exporter.py", line 201, in from_filename
+    return self.from_file(f, resources=resources, **kw)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/nbconvert/exporters/exporter.py", line 220, in from_file
+    return self.from_notebook_node(
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/nbconvert/exporters/notebook.py", line 36, in from_notebook_node
+    nb_copy, resources = super().from_notebook_node(nb, resources, **kw)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/nbconvert/exporters/exporter.py", line 154, in from_notebook_node
+    nb_copy, resources = self._preprocess(nb_copy, resources)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/nbconvert/exporters/exporter.py", line 353, in _preprocess
+    nbc, resc = preprocessor(nbc, resc)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/nbconvert/preprocessors/base.py", line 48, in __call__
+    return self.preprocess(nb, resources)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/nbconvert/preprocessors/execute.py", line 97, in preprocess
+    with self.setup_kernel():
+  File "/usr/lib/python3.10/contextlib.py", line 135, in __enter__
+    return next(self.gen)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/nbclient/client.py", line 600, in setup_kernel
+    self.start_new_kernel(**kwargs)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_core/utils/__init__.py", line 165, in wrapped
+    return loop.run_until_complete(inner)
+  File "/usr/lib/python3.10/asyncio/base_events.py", line 649, in run_until_complete
+    return future.result()
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/nbclient/client.py", line 550, in async_start_new_kernel
+    await ensure_async(self.km.start_kernel(extra_arguments=self.extra_arguments, **kwargs))
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_core/utils/__init__.py", line 214, in ensure_async
+    result = await obj
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_client/manager.py", line 97, in wrapper
+    raise e
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_client/manager.py", line 88, in wrapper
+    out = await method(self, *args, **kwargs)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_client/manager.py", line 441, in _async_start_kernel
+    kernel_cmd, kw = await self._async_pre_start_kernel(**kw)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_client/manager.py", line 406, in _async_pre_start_kernel
+    kw = await self.provisioner.pre_launch(**kw)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_client/provisioning/local_provisioner.py", line 193, in pre_launch
+    km.shell_port = lpc.find_available_port(km.ip)
+  File "/home/cv_test/torch_env/lib/python3.10/site-packages/jupyter_client/connect.py", line 703, in find_available_port
+    tmp_sock = socket.socket()
+  File "/usr/lib/python3.10/socket.py", line 232, in __init__
+    _socket.socket.__init__(self, family, type, proto, fileno)
+PermissionError: [Errno 1] Operation not permitted

@@ -1,0 +1,2 @@
+station_idx,tape_cm,dlat_cm,dlat_frame_sd_cm,n_attempt,n_detect,detect_rate,n_used_in_avg,dist_to_marker_m,forward_m,is_reference
+0,9.90,0.000,,31,31,1.0000,31,,0.0000,1

@@ -1,0 +1,45 @@
+{
+  "started": "2026-08-20T15:03:07",
+  "t_start": 1787205787.744888,
+  "csv": "lidar_room_20260820_150307_sitea_rcb_20260819.csv",
+  "tag": "sitea_rcb_20260819",
+  "args": {
+    "auto_ref": true,
+    "azs": [
+      0.0,
+      90.0,
+      270.0
+    ],
+    "exclude": "auto",
+    "fit": "0,90,270",
+    "grav_alpha": 0.02,
+    "hw": 15.0,
+    "imu_topic": "/unilidar/imu",
+    "log_dir": "/home/cv_test/payload_rl_project/results/payload_rl/lidar_room",
+    "max_cloud_age": 0.5,
+    "max_elev": 55.0,
+    "max_jump": 0.3,
+    "max_shift_cond": 5.0,
+    "occ_min_pts": 120000,
+    "pick": "dense",
+    "rate": 5.0,
+    "reacq_tol": 20.0,
+    "reacquire_after": 10,
+    "ref_each_trial": true,
+    "reject_deg": 3.0,
+    "rnear": 0.3,
+    "smooth": 3.0,
+    "tag": "sitea_rcb_20260819",
+    "topic": "/unilidar/cloud",
+    "window": 1.0
+  },
+  "occlusion": null,
+  "reference": null,
+  "coordinate_contract": {
+    "x_y": "signed wall-normal distances (legacy compatibility)",
+    "d_lat": "reference-normal inversion projected onto orthogonal room Y",
+    "shift_condition_max": 5.0
+  },
+  "t_end": 1787205802.502349,
+  "idle": false
+}

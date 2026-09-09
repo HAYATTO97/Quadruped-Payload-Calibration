@@ -1,0 +1,47 @@
+[0;93m2026-08-21 17:09:28.769833267 [W:onnxruntime:Default, device_discovery.cc:164 DiscoverDevicesForPlatform] GPU device discovery failed: device_discovery.cc:89 ReadFileContents Failed to open file: "/sys/class/drm/card1/device/vendor"[m
+  [arch] hidden=128 (명령행 지정) — config 값과 다르면 평가 시 노드가 ckpt 를 못 얹는다. 진단용이 아니면 config 를 고칠 것
+
+======================================================================
+  OFFLINE_SAC offline training
+======================================================================
+  [data] buffer=/home/cv_test/chamdog_ws/results/payload_rl_stationary/sitea_4.0m_o100_20260821_v1/buffer/replay_buffer.npz
+  [data] n=100  state_dim=35  reward [-3.19, -0.06] mean=-0.69
+  [split] train=80 val=20 mode=random split_seed=20260821 (init/batch seed=12)
+  [OFFLINE_SAC] device=cuda γ=0.0 hidden=128 entropy_coords=real
+  [OFFLINE_SAC] 경고: entropy_coords=real 은 2026-08-21 수정 이전 거동 재현용 ablation 이다. 결과를 정상 학습으로 서술하지 말 것
+  [OFFLINE_SAC] 상수예측 기준선 val MSE = 0.0862 (이걸 못 이기면 학습 실패)
+  [OFFLINE_SAC] action bounds: low=[-0.04355777 -0.04267737 -2.0721543 ] high=[0.04110271 0.04280805 2.153183  ]
+  [io] ckpt=/home/cv_test/payload_rl_project/results/payload_rl/phase1_20260821/a_axis_entropy_v1/ckpt/a_axis_real_seed12_20260821_170928.pt
+  [io] log=/home/cv_test/payload_rl_project/results/payload_rl/phase1_20260821/a_axis_entropy_v1/logs/a_axis_real_seed12_20260821_170928.csv
+     500  critic=   0.32  actor=  1.47  α=0.217  q= -0.65  val_q1=   0.10  val_q2=   0.10  cov=1.00
+    1000  critic=   0.12  actor=  1.56  α=0.261  q= -0.48  val_q1=   0.09  val_q2=   0.08  cov=1.00
+    1500  critic=   0.09  actor=  1.74  α=0.306  q= -0.51  val_q1=   0.09  val_q2=   0.08  cov=1.00
+    2000  critic=   0.07  actor=  1.93  α=0.354  q= -0.51  val_q1=   0.07  val_q2=   0.06  cov=1.00
+    2500  critic=   0.06  actor=  2.14  α=0.407  q= -0.54  val_q1=   0.07  val_q2=   0.06  cov=1.00
+    3000  critic=   0.05  actor=  2.37  α=0.467  q= -0.57  val_q1=   0.06  val_q2=   0.06  cov=1.00
+    3500  critic=   0.05  actor=  2.62  α=0.533  q= -0.59  val_q1=   0.06  val_q2=   0.06  cov=1.00
+    4000  critic=   0.05  actor=  2.90  α=0.608  q= -0.62  val_q1=   0.06  val_q2=   0.06  cov=1.00
+    4500  critic=   0.05  actor=  3.22  α=0.693  q= -0.64  val_q1=   0.06  val_q2=   0.06  cov=1.00
+    5000  critic=   0.04  actor=  3.58  α=0.791  q= -0.66  val_q1=   0.06  val_q2=   0.06  cov=1.00
+    5500  critic=   0.04  actor=  3.98  α=0.902  q= -0.69  val_q1=   0.06  val_q2=   0.06  cov=1.00
+    6000  critic=   0.04  actor=  4.45  α=1.031  q= -0.71  val_q1=   0.06  val_q2=   0.06  cov=1.00
+    6500  critic=   0.04  actor=  4.99  α=1.180  q= -0.73  val_q1=   0.05  val_q2=   0.05  cov=1.00
+    7000  critic=   0.04  actor=  5.61  α=1.352  q= -0.75  val_q1=   0.05  val_q2=   0.05  cov=1.00
+    7500  critic=   0.04  actor=  6.32  α=1.551  q= -0.77  val_q1=   0.05  val_q2=   0.05  cov=1.00
+    8000  critic=   0.03  actor=  7.14  α=1.782  q= -0.79  val_q1=   0.05  val_q2=   0.05  cov=1.00
+    8500  critic=   0.03  actor=  8.10  α=2.050  q= -0.81  val_q1=   0.04  val_q2=   0.04  cov=1.00
+    9000  critic=   0.03  actor=  9.22  α=2.364  q= -0.83  val_q1=   0.04  val_q2=   0.04  cov=1.00
+    9500  critic=   0.03  actor= 10.49  α=2.726  q= -0.85  val_q1=   0.05  val_q2=   0.05  cov=1.00
+   10000  critic=   0.02  actor= 11.97  α=3.146  q= -0.85  val_q1=   0.04  val_q2=   0.04  cov=1.00
+   10500  critic=   0.02  actor= 13.72  α=3.637  q= -0.87  val_q1=   0.04  val_q2=   0.04  cov=1.00
+   11000  critic=   0.02  actor= 15.74  α=4.209  q= -0.89  val_q1=   0.03  val_q2=   0.03  cov=1.00
+   11500  critic=   0.02  actor= 18.10  α=4.876  q= -0.90  val_q1=   0.04  val_q2=   0.04  cov=1.00
+   12000  critic=   0.02  actor= 20.79  α=5.648  q= -0.90  val_q1=   0.04  val_q2=   0.04  cov=1.00
+   12500  critic=   0.02  actor= 23.90  α=6.536  q= -0.91  val_q1=   0.05  val_q2=   0.04  cov=1.00
+   13000  critic=   0.02  actor= 27.56  α=7.575  q= -0.92  val_q1=   0.03  val_q2=   0.03  cov=1.00
+   13500  critic=   0.02  actor= 31.80  α=8.780  q= -0.92  val_q1=   0.03  val_q2=   0.03  cov=1.00
+   14000  critic=   0.01  actor= 36.75  α=10.185  q= -0.93  val_q1=   0.03  val_q2=   0.03  cov=1.00
+   14500  critic=   0.01  actor= 42.47  α=11.818  q= -0.93  val_q1=   0.04  val_q2=   0.03  cov=1.00
+   15000  critic=   0.01  actor= 49.18  α=13.715  q= -0.94  val_q1=   0.03  val_q2=   0.03  cov=1.00
+  [done] steps=15000 elapsed=617.8s
+  [select] best val MSE=0.0304  기준선=0.0862  R²=+0.647  → PASS

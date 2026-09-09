@@ -1,0 +1,190 @@
+[INFO] [launch]: All log files can be found below /tmp/payload_ros_log/2026-08-21-13-02-27-371765-agtechorin-21160
+[INFO] [launch]: Default logging verbosity is set to INFO
+Using common configuration file: /home/cv_test/chamdog_ws/install/zed_wrapper/share/zed_wrapper/config/common_stereo.yaml
+[INFO] [launch.user]: * Loading ZED node: zed_node in container: /zed/zed_container
+1787284947.671805 [123]       ros2: config: //CycloneDDS/Domain/General: 'NetworkInterfaceAddress': deprecated element (file:///home/cv_test/.cyclonedds.xml line 9)
+[INFO] [robot_state_publisher-1]: process started with pid [21217]
+[INFO] [component_container_isolated-2]: process started with pid [21219]
+[component_container_isolated-2] 1787284947.794715 [123] component_: config: //CycloneDDS/Domain/General: 'NetworkInterfaceAddress': deprecated element (file:///home/cv_test/.cyclonedds.xml line 9)
+[robot_state_publisher-1] 1787284947.804695 [123] robot_stat: config: //CycloneDDS/Domain/General: 'NetworkInterfaceAddress': deprecated element (file:///home/cv_test/.cyclonedds.xml line 9)
+[robot_state_publisher-1] [0m[INFO] [1787284947.885156947] [zed.zed_state_publisher]: got segment zed_camera_center[0m
+[robot_state_publisher-1] [0m[INFO] [1787284947.885349396] [zed.zed_state_publisher]: got segment zed_camera_link[0m
+[robot_state_publisher-1] [0m[INFO] [1787284947.885371732] [zed.zed_state_publisher]: got segment zed_left_camera_frame[0m
+[robot_state_publisher-1] [0m[INFO] [1787284947.885382772] [zed.zed_state_publisher]: got segment zed_left_camera_optical_frame[0m
+[robot_state_publisher-1] [0m[INFO] [1787284947.885392212] [zed.zed_state_publisher]: got segment zed_right_camera_frame[0m
+[robot_state_publisher-1] [0m[INFO] [1787284947.885400469] [zed.zed_state_publisher]: got segment zed_right_camera_optical_frame[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.045672529] [zed.zed_container]: Load Library: /home/cv_test/chamdog_ws/install/zed_components/lib/libzed_camera_component.so[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.283444157] [zed.zed_container]: Found class: rclcpp_components::NodeFactoryTemplate<stereolabs::ZedCamera>[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.283566238] [zed.zed_container]: Instantiate class: rclcpp_components::NodeFactoryTemplate<stereolabs::ZedCamera>[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.406662422] [zed.zed_node]: ********************************[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.406728247] [zed.zed_node]:       ZED Camera Component [0m
+[INFO] [launch_ros.actions.load_composable_nodes]: Loaded node '/zed/zed_node' in container '/zed/zed_container'
+[component_container_isolated-2] [0m[INFO] [1787284948.406741783] [zed.zed_node]: ********************************[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.406752919] [zed.zed_node]:  * namespace: /zed[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.406763575] [zed.zed_node]:  * node name: zed_node[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.406775767] [zed.zed_node]: ********************************[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.457817237] [zed.zed_node]: *** DEBUG parameters ***[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.458350072] [zed.zed_node]:  * SDK Verbose: 1[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.458654265] [zed.zed_node]:  * Debug Common: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.458908410] [zed.zed_node]:  * Debug Simulation: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.459139323] [zed.zed_node]:  * Debug Video/Depth: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.459389980] [zed.zed_node]:  * Debug Control settings: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.459589309] [zed.zed_node]:  * Debug Point Cloud: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.459804510] [zed.zed_node]:  * Debug GNSS: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.460019839] [zed.zed_node]:  * Debug Positional Tracking: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.460261088] [zed.zed_node]:  * Debug sensors: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.460468065] [zed.zed_node]:  * Debug Mapping: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.460711458] [zed.zed_node]:  * Debug Object Detection: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.460959747] [zed.zed_node]:  * Debug Body Tracking: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.461165860] [zed.zed_node]:  * Debug Streaming: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.461419973] [zed.zed_node]:  * Debug ROI: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.461615974] [zed.zed_node]:  * Debug Advanced: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.461885959] [zed.zed_node]: *** GENERAL parameters ***[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.462597802] [zed.zed_node]:  * Camera model: zed2i - ZED 2i[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.462833355] [zed.zed_node]:  * Camera name: zed[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.463059372] [zed.zed_node]:  * Camera SN: 0[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.463270637] [zed.zed_node]:  * Camera timeout [sec]: 5[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.463500846] [zed.zed_node]:  * Camera reconnection temptatives: 5[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.463714383] [zed.zed_node]:  * Camera framerate: 30[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.463930832] [zed.zed_node]:  * GPU ID: -1[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.464153457] [zed.zed_node]:  * Asynchronous image retrieval: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.464678643] [zed.zed_node]:  * Camera resolution: HD1080[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.464887220] [zed.zed_node]:  * Publishing resolution: NATIVE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.465088085] [zed.zed_node]:  * OpenCV custom calibration: [0m
+[component_container_isolated-2] [0m[INFO] [1787284948.465302006] [zed.zed_node]:  * Camera self calibration: TRUE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.465504279] [zed.zed_node]:  * Camera flip: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.465729048] [zed.zed_node]:  * [DYN] Publish framerate [Hz]:  30[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.465763512] [zed.zed_node]: *** VIDEO parameters ***[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.465957785] [zed.zed_node]:  * [DYN] Brightness: 4[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.466143706] [zed.zed_node]:  * [DYN] Contrast: 4[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.468257251] [zed.zed_node]:  * [DYN] Hue: 0[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.468486596] [zed.zed_node]:  * [DYN] Saturation: 4[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.468669157] [zed.zed_node]:  * [DYN] Sharpness: 4[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.468842917] [zed.zed_node]:  * [DYN] Gamma: 8[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.469044262] [zed.zed_node]:  * [DYN] Auto Exposure/Gain: TRUE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.469237319] [zed.zed_node]:  * [DYN] Exposure: 80[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.469428872] [zed.zed_node]:  * [DYN] Gain: 80[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.469623529] [zed.zed_node]:  * [DYN] Auto White Balance: TRUE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.469817290] [zed.zed_node]:  * [DYN] White Balance Temperature: 42[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.469847210] [zed.zed_node]: *** DEPTH parameters ***[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.470063243] [zed.zed_node]:  * Depth mode: NONE - DEPTH DISABLED[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.470149963] [zed.zed_node]: *** SENSORS STACK parameters ***[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.472329173] [zed.zed_node]:  * Broadcast IMU TF [not for ZED]: TRUE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.472534229] [zed.zed_node]:  * Sensors Camera Sync: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.472779766] [zed.zed_node]:  * Sensors publishing rate: 50 Hz[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.472811543] [zed.zed_node]: *** Streaming Server parameters ***[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.472991479] [zed.zed_node]:  * Streaming Server enabled: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.473173592] [zed.zed_node]:  * Stream codec: H264[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.473351577] [zed.zed_node]:  * Stream port:30000[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.473539098] [zed.zed_node]:  * Stream bitrate: 12500[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.473754203] [zed.zed_node]:  * Stream GOP size: -1[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.473945692] [zed.zed_node]:  * Stream Chunk size: 16084[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.474119388] [zed.zed_node]:  * Adaptive bitrate: FALSE[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.476380230] [zed.zed_node]:  * Target frame rate:0[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.476427462] [zed.zed_node]: *** Advanced parameters ***[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.476653511] [zed.zed_node]:  * Thread sched. policy: SCHED_BATCH[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.477041897] [zed.zed_node]: *** SERVICES ***[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.478372751] [zed.zed_node]:  * '/zed/zed_node/enable_streaming'[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.480473368] [zed.zed_node]:  * '/zed/zed_node/start_svo_rec'[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.481005114] [zed.zed_node]:  * '/zed/zed_node/stop_svo_rec'[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.484354409] [zed.zed_node]:  * '/zed/zed_node/set_roi'[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.487839736] [zed.zed_node]:  * '/zed/zed_node/reset_roi'[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.488272474] [zed.zed_node]: ***** STARTING CAMERA *****[0m
+[component_container_isolated-2] [0m[INFO] [1787284948.619852664] [zed.zed_node]: ZED SDK Version: 4.2.5 - Build 97569_fda16971[0m
+[component_container_isolated-2] [2026-08-21 04:02:28 UTC][ZED][INFO] Logging level INFO
+[component_container_isolated-2] [0m[INFO] [1787284948.635971774] [zed.zed_node]: *** CAMERA OPENING ***[0m
+[component_container_isolated-2] [2026-08-21 04:02:29 UTC][ZED][INFO] Logging level INFO
+[component_container_isolated-2] [2026-08-21 04:02:29 UTC][ZED][INFO] [Init]  Depth mode: NONE
+[component_container_isolated-2] [2026-08-21 04:02:30 UTC][ZED][INFO] [Init]  Camera successfully opened.
+[component_container_isolated-2] [2026-08-21 04:02:30 UTC][ZED][INFO] [Init]  Camera FW version: 1523
+[component_container_isolated-2] [2026-08-21 04:02:30 UTC][ZED][INFO] [Init]  Video mode: HD1080@30
+[component_container_isolated-2] [2026-08-21 04:02:30 UTC][ZED][INFO] [Init]  Serial Number: S/N 33406215
+[component_container_isolated-2] [0m[INFO] [1787284951.741969332] [zed.zed_node]: ZED SDK running on GPU #0[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742146069] [zed.zed_node]:  * Camera Model  -> ZED 2i[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742190197] [zed.zed_node]:  * Serial Number -> 33406215[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742235862] [zed.zed_node]:  * Focal Lenght -> 2.26594 mm[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742290102] [zed.zed_node]:  * Input	 -> USB[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742357782] [zed.zed_node]:  * Camera FW Version  -> 1523[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742394070] [zed.zed_node]:  * Sensors FW Version -> 777[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742427062] [zed.zed_node]:  * Camera grab frame size -> 1920x1080[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742457591] [zed.zed_node]:  * Publishing frame size  -> 1920x1080[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742557015] [zed.zed_node]: *** TF FRAMES ***[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742591031] [zed.zed_node]:  * Map			-> map[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742617431] [zed.zed_node]:  * Odometry		-> odom[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742641623] [zed.zed_node]:  * Base			-> [0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742665367] [zed.zed_node]:  * Camera		-> zed_camera_center[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742689208] [zed.zed_node]:  * Left			-> zed_left_camera_frame[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742713400] [zed.zed_node]:  * Left Optical		-> zed_left_camera_optical_frame[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742763896] [zed.zed_node]:  * RGB			-> zed_left_camera_frame[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742792280] [zed.zed_node]:  * RGB Optical		-> zed_left_camera_optical_frame[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742817048] [zed.zed_node]:  * Right			-> zed_right_camera_frame[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742841272] [zed.zed_node]:  * Right Optical		-> zed_right_camera_optical_frame[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742866712] [zed.zed_node]:  * IMU			-> zed_imu_link[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742896376] [zed.zed_node]:  * Barometer		-> zed_camera_center[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742922649] [zed.zed_node]:  * Magnetometer		-> zed_imu_link[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742946201] [zed.zed_node]:  * Left Temperature	-> zed_left_camera_frame[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.742970393] [zed.zed_node]:  * Right Temperature	-> zed_right_camera_frame[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.743087513] [zed.zed_node]: *** PUBLISHED TOPICS ***[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.953319396] [FFMPEGPublisher]: using libav encoder: libx264[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.965963291] [zed.zed_node]: Advertised on topic: /zed/zed_node/rgb/image_rect_color[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.966035099] [zed.zed_node]: Advertised on topic: /zed/zed_node/rgb/camera_info[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.974365535] [FFMPEGPublisher]: using libav encoder: libx264[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.988240955] [zed.zed_node]: Advertised on topic: /zed/zed_node/rgb_gray/image_rect_gray[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.988317276] [zed.zed_node]: Advertised on topic: /zed/zed_node/rgb_gray/camera_info[0m
+[component_container_isolated-2] [0m[INFO] [1787284951.999515468] [FFMPEGPublisher]: using libav encoder: libx264[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.015184431] [zed.zed_node]: Advertised on topic: /zed/zed_node/rgb_raw/image_raw_color[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.015273424] [zed.zed_node]: Advertised on topic: /zed/zed_node/rgb_raw/camera_info[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.028751882] [FFMPEGPublisher]: using libav encoder: libx264[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.043624842] [zed.zed_node]: Advertised on topic: /zed/zed_node/rgb_raw_gray/image_raw_gray[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.043715466] [zed.zed_node]: Advertised on topic: /zed/zed_node/rgb_raw_gray/camera_info[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.057583846] [FFMPEGPublisher]: using libav encoder: libx264[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.074923248] [zed.zed_node]: Advertised on topic: /zed/zed_node/left/image_rect_color[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.075033329] [zed.zed_node]: Advertised on topic: /zed/zed_node/left/camera_info[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.088603179] [FFMPEGPublisher]: using libav encoder: libx264[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.108842850] [zed.zed_node]: Advertised on topic: /zed/zed_node/left_gray/image_rect_gray[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.108971299] [zed.zed_node]: Advertised on topic: /zed/zed_node/left_gray/camera_info[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.121340888] [FFMPEGPublisher]: using libav encoder: libx264[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.139863912] [zed.zed_node]: Advertised on topic: /zed/zed_node/left_raw/image_raw_color[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.139979720] [zed.zed_node]: Advertised on topic: /zed/zed_node/left_raw/camera_info[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.155068041] [FFMPEGPublisher]: using libav encoder: libx264[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.173942490] [zed.zed_node]: Advertised on topic: /zed/zed_node/left_raw_gray/image_raw_gray[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.174056603] [zed.zed_node]: Advertised on topic: /zed/zed_node/left_raw_gray/camera_info[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.189810878] [FFMPEGPublisher]: using libav encoder: libx264[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.210045141] [zed.zed_node]: Advertised on topic: /zed/zed_node/right/image_rect_color[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.210183638] [zed.zed_node]: Advertised on topic: /zed/zed_node/right/camera_info[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.226387900] [FFMPEGPublisher]: using libav encoder: libx264[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.247661687] [zed.zed_node]: Advertised on topic: /zed/zed_node/right_gray/image_rect_gray[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.247828216] [zed.zed_node]: Advertised on topic: /zed/zed_node/right_gray/camera_info[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.265427716] [FFMPEGPublisher]: using libav encoder: libx264[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.287206689] [zed.zed_node]: Advertised on topic: /zed/zed_node/right_raw/image_raw_color[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.287340706] [zed.zed_node]: Advertised on topic: /zed/zed_node/right_raw/camera_info[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.304365259] [FFMPEGPublisher]: using libav encoder: libx264[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.331862241] [zed.zed_node]: Advertised on topic: /zed/zed_node/right_raw_gray/image_raw_gray[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.331964194] [zed.zed_node]: Advertised on topic: /zed/zed_node/right_raw_gray/camera_info[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.347912518] [FFMPEGPublisher]: using libav encoder: libx264[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.368218142] [zed.zed_node]: Advertised on topic: /zed/zed_node/stereo/image_rect_color[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.382548987] [FFMPEGPublisher]: using libav encoder: libx264[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.405722975] [zed.zed_node]: Advertised on topic: /zed/zed_node/stereo_raw/image_raw_color[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.412443196] [zed.zed_node]: Advertised on topic: /zed/zed_node/imu/data[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.419893852] [zed.zed_node]: Advertised on topic: /zed/zed_node/imu/data_raw[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.430104488] [zed.zed_node]: Advertised on topic: /zed/zed_node/temperature/imu[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.435971201] [zed.zed_node]: Advertised on topic: /zed/zed_node/imu/mag[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.442749918] [zed.zed_node]: Advertised on topic: /zed/zed_node/atm_press[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.451276835] [zed.zed_node]: Advertised on topic: /zed/zed_node/temperature/left[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.461162093] [zed.zed_node]: Advertised on topic: /zed/zed_node/temperature/right[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.466952358] [zed.zed_node]: Advertised on topic: /zed/zed_node/left_cam_imu_transform[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.467063143] [zed.zed_node]: Camera-IMU Translation: 
+[component_container_isolated-2]  -0.002 -0.023061 0.000217[0m
+[component_container_isolated-2] [0m[INFO] [1787284952.467129095] [zed.zed_node]: Camera-IMU Rotation:
+[component_container_isolated-2] FFFF6B7EC670
+[component_container_isolated-2] 1.000000 -0.000775 -0.000143
+[component_container_isolated-2] 0.000776 0.999994 0.003456
+[component_container_isolated-2] 0.000141 -0.003456 0.999994
+[component_container_isolated-2] [0m
+[component_container_isolated-2] [0m[INFO] [1787284952.467159463] [zed.zed_node]: *** Subscribers ***[0m
+[robot_state_publisher-1] [0m[INFO] [1787285292.635889937] [rclcpp]: signal_handler(signum=2)[0m
+[component_container_isolated-2] [0m[INFO] [1787285292.636079985] [rclcpp]: signal_handler(signum=2)[0m
+[INFO] [robot_state_publisher-1]: process has finished cleanly [pid 21217]
+[component_container_isolated-2] [0m[INFO] [1787285295.262933244] [rclcpp]: signal_handler(signum=2)[0m
+[component_container_isolated-2] [0m[INFO] [1787285295.362626466] [rclcpp]: signal_handler(signum=2)[0m
+[INFO] [component_container_isolated-2]: process has finished cleanly [pid 21219]

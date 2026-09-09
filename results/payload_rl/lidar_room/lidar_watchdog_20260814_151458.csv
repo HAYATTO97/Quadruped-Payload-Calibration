@@ -1,0 +1,4 @@
+wall_time,iso,event,detail
+1786688099.020,2026-08-14T15:14:59,start,topic=/unilidar/cloud stall=3.0s grace=20.0s
+1786688100.570,2026-08-14T15:15:00,driver,드라이버 기동 pid=91589
+1786688173.182,2026-08-14T15:16:13,stop,"클라우드 445개, 재기동 0회"

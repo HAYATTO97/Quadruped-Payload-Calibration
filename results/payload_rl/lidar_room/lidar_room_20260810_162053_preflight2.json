@@ -1,0 +1,80 @@
+{
+  "started": "2026-08-10T16:20:53",
+  "t_start": 1786346453.290864,
+  "csv": "lidar_room_20260810_162053_preflight2.csv",
+  "tag": "preflight2",
+  "args": {
+    "auto_ref": true,
+    "azs": [
+      0.0,
+      90.0,
+      270.0
+    ],
+    "exclude": "auto",
+    "fit": "0,90,270",
+    "grav_alpha": 0.02,
+    "hw": 15.0,
+    "imu_topic": "/unilidar/imu",
+    "log_dir": "/home/cv_test/payload_rl_project/results/payload_rl/lidar_room",
+    "max_elev": 55.0,
+    "max_jump": 0.3,
+    "occ_min_pts": 120000,
+    "pick": "dense",
+    "rate": 5.0,
+    "reacq_tol": 20.0,
+    "reacquire_after": 10,
+    "reject_deg": 3.0,
+    "rnear": 0.3,
+    "smooth": 3.0,
+    "tag": "preflight2",
+    "topic": "/unilidar/cloud",
+    "window": 1.0
+  },
+  "occlusion": {
+    "n_pts": 138051,
+    "rnear": 0.3,
+    "ranges": [
+      [
+        105.0,
+        210.0
+      ]
+    ]
+  },
+  "reference": {
+    "t": 1786346454.5796528,
+    "yaw0": -152.0793144154056,
+    "ortho_deg": 105.00052764233263,
+    "corner_xy": [
+      7.614970571679683e-17,
+      -1.2461922148286972
+    ],
+    "walls": [
+      {
+        "az0": 0.0,
+        "ang0": -27.92068558459441,
+        "d0": 4.32812187474961,
+        "label": "정면",
+        "rms": 0.016220608962251318,
+        "npts": 182
+      },
+      {
+        "az0": 90.0,
+        "ang0": 77.07984205773822,
+        "d0": 2.4499952643214264,
+        "label": "왼쪽",
+        "rms": 0.04043476637936691,
+        "npts": 902
+      },
+      {
+        "az0": 270.0,
+        "ang0": -125.36268789581442,
+        "d0": 1.3726892977887666,
+        "label": "오른쪽",
+        "rms": 0.04386327810884158,
+        "npts": 460
+      }
+    ]
+  },
+  "t_end": 1786346578.5248308,
+  "idle": false
+}

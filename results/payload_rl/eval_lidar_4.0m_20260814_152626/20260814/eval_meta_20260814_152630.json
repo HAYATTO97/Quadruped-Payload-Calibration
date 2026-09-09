@@ -1,0 +1,12 @@
+{
+  "session_ts": "20260814_152630",
+  "eval_ckpt_path": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/offline_ckpts/b0811_h256_selected_20260814_032028_best.pt",
+  "eval_kind": "sac",
+  "training_stats_csv": "/home/cv_test/payload_rl_project/results/payload_rl/eval_lidar_4.0m_20260814_152626/20260814/stats/training_stats_20260814_152630.csv",
+  "marker_frames_csv": "/home/cv_test/payload_rl_project/results/payload_rl/eval_lidar_4.0m_20260814_152626/20260814/log/marker_frames_20260814_152630.csv",
+  "sac_event_csv": "/home/cv_test/payload_rl_project/results/payload_rl/eval_lidar_4.0m_20260814_152626/20260814/log/sac_20260814_152630.csv",
+  "payload_mass": 8.0,
+  "ss_n_trials": 90,
+  "mode": "stationary",
+  "started_at": "2026-08-14T15:26:32"
+}

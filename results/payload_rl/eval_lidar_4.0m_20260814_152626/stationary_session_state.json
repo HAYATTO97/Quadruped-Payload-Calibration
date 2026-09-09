@@ -1,0 +1,13 @@
+{
+  "schedule": "B,A,C,B,A,C,B,C,A,B,A,C,C,A,B,A,C,B,B,C,A,A,C,B,C,A,B,C,B,A,C,B,A,B,C,A,C,B,A,A,B,C,C,A,B,A,B,C,A,B,C,A,C,B",
+  "sched_pos": 41,
+  "trial_idx": 72,
+  "trial_uid": 72,
+  "session_trials": 90,
+  "warmup_trials": 5,
+  "done": false,
+  "updated_at": 1786693800.5022914,
+  "process_ts": "20260814_163545",
+  "melon_schedule_path": "",
+  "melon_schedule_sha256": ""
+}

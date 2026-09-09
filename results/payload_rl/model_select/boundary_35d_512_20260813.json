@@ -1,0 +1,104 @@
+{
+  "args": {
+    "buffer": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/buffer/buffer_filtered_pose_flip.npz",
+    "folds": 5,
+    "seed": 0,
+    "seeds": 3,
+    "steps": 6000,
+    "batch_size": 16,
+    "widths": "512",
+    "width_inputs": "35D",
+    "width_only": true,
+    "drop_below": -5.0,
+    "skip_sac": false,
+    "out": "results/payload_rl/model_select/boundary_35d_512_20260813.json"
+  },
+  "buffer": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/buffer/buffer_filtered_pose_flip.npz",
+  "n": 100,
+  "n_dropped": 1,
+  "results": {
+    "diag": {
+      "obs 32D (자세·관절)": {
+        "in_sample_phys": 0.2835578877994943,
+        "cv_reward": -0.6055051515373466,
+        "cv_phys": -0.966877474248711
+      },
+      "state 35D": {
+        "in_sample_phys": 0.2835578877994941,
+        "cv_reward": -0.6055051515371213,
+        "cv_phys": -0.9668774742483794
+      },
+      "행동 3D": {
+        "in_sample_phys": 0.20589327198982554,
+        "cv_reward": 0.03238320925958105,
+        "cv_phys": 0.14958236288919424
+      },
+      "dy 하나": {
+        "in_sample_phys": 0.16397870625250877,
+        "cv_reward": 0.04291382981630765,
+        "cv_phys": 0.12936635746254843
+      },
+      "dy + dy² (V자)": {
+        "in_sample_phys": 0.6089923413238658,
+        "cv_reward": 0.33250740973443893,
+        "cv_phys": 0.561026723035609
+      },
+      "state 35D + 행동 3D": {
+        "in_sample_phys": 0.5318590506793132,
+        "cv_reward": -0.4266839868520287,
+        "cv_phys": -0.9857592942493569
+      }
+    },
+    "evaluator": {
+      "name": "dy,dm",
+      "cv_r2": {
+        "dy 1차": 0.12936635746254843,
+        "dy": 0.561026723035609,
+        "dx,dy": 0.5495982214009076,
+        "dy,dm": 0.6098340089572405,
+        "dx,dy,dm": 0.60061817680708,
+        "dx,dy,dm+교차": 0.5425865777857652
+      }
+    },
+    "oracle": {
+      "action": [
+        -3.571435809135437e-05,
+        -0.01652705073356628,
+        -0.026719212532043457
+      ],
+      "reward": -0.0909226855339954
+    },
+    "width_sweep": {
+      "35D": {
+        "512": {
+          "name": "hidden=512",
+          "ope_mean": -0.21234685415429494,
+          "ope_se": 0.02506794322385629,
+          "seed_sd": 0.0019375277813887238,
+          "action_mean": [
+            0.011093486377309699,
+            -0.028046741711247398,
+            -0.02481878479011357
+          ],
+          "fold_scores": [
+            -0.13592687225579567,
+            -0.2594615139690789,
+            -0.2709031145731594,
+            -0.17967164238918376,
+            -0.215771127584257
+          ],
+          "dlat_mean": 0.08712555953560237,
+          "dlat_folds": [
+            0.06699598193605506,
+            0.09948123516490803,
+            0.11004587017288898,
+            0.08335348506286296,
+            0.07575122534129687
+          ],
+          "extras": []
+        }
+      }
+    },
+    "cells": {}
+  }
+}

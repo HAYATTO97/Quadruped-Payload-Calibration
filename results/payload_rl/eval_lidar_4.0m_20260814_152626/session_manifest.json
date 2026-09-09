@@ -1,0 +1,131 @@
+{
+  "schema": "payload_rl.lidar_rcb_session.v1",
+  "created_utc": "2026-08-14T06:26:27.008591+00:00",
+  "start_m": 4.0,
+  "stop_m": 1.5,
+  "schedule": [
+    "B",
+    "A",
+    "C",
+    "B",
+    "A",
+    "C",
+    "B",
+    "C",
+    "A",
+    "B",
+    "A",
+    "C",
+    "C",
+    "A",
+    "B",
+    "A",
+    "C",
+    "B",
+    "B",
+    "C",
+    "A",
+    "A",
+    "C",
+    "B",
+    "C",
+    "A",
+    "B",
+    "C",
+    "B",
+    "A",
+    "C",
+    "B",
+    "A",
+    "B",
+    "C",
+    "A",
+    "C",
+    "B",
+    "A",
+    "A",
+    "B",
+    "C",
+    "C",
+    "A",
+    "B",
+    "A",
+    "B",
+    "C",
+    "A",
+    "B",
+    "C",
+    "A",
+    "C",
+    "B"
+  ],
+  "warmup": [
+    "A",
+    "B",
+    "C",
+    "A",
+    "B"
+  ],
+  "conditions": {
+    "A": [
+      0.0,
+      0.0,
+      8.0
+    ],
+    "B": [
+      0.0,
+      -0.02,
+      8.0
+    ],
+    "C_start": [
+      0.0,
+      0.0,
+      8.0
+    ]
+  },
+  "thresholds": {
+    "valid_rate_min": 0.9,
+    "wall_rms_max_m": 0.05,
+    "stop_tolerance_m": 0.15,
+    "max_step_m": 0.5,
+    "dlat_limit_m": 0.5,
+    "stop_confirm_frames": 3
+  },
+  "checkpoint_manifest": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/offline_ckpts/b0811_h256_selected_20260814_032028_best.pt.manifest.json",
+  "checkpoint": {
+    "schema": "payload_rl.checkpoint_manifest.v1",
+    "created_utc": "2026-08-13T18:25:49.463357+00:00",
+    "training": {
+      "seed": 42,
+      "hidden": 256,
+      "step_limit": 20000,
+      "early_stop_step": null,
+      "checkpoint_updates": 2000
+    },
+    "buffer": {
+      "path": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/buffer/buffer_filtered_pose_flip.npz",
+      "sha256": "abee8ef67ba47e72eae5cb00d2bc95a0586b8aeab94fc0c62b708668b545bbe5",
+      "sample_count": 101,
+      "state_dim": 35
+    },
+    "checkpoint": {
+      "path": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/offline_ckpts/b0811_h256_selected_20260814_032028_best.pt",
+      "sha256": "7ebacb04bbddfd47baf3876f0eb15ecae6abd3281cccb3124c3153651e0f526b",
+      "arch": {
+        "hidden": 256,
+        "state_dim": 35,
+        "action_dim": 3
+      },
+      "action_scale": [
+        0.08609883,
+        0.08708949,
+        2.16367197
+      ],
+      "action_bias": [
+        -3.571e-05,
+        -0.0006926,
+        -0.02671921
+      ]
+    }
+  }
+}

@@ -1,0 +1,19 @@
+마커 d_lateral 스케일·선형성 검증 — 횡 offset 계단 시험
+======================================================================
+계측 경로: /home/cv_test/chamdog_ws/build/payload_rl/payload_rl/marker_tracker.py
+태그 한 변: 0.5 m   샘플링: 10.0 Hz   station 당 4.0s   nthreads: 1
+station 0 의 마커 정면 대비 yaw: -2.50°  (줄자 대비 cos 오차 0.095%)
+비고: 진행 중 (station 마다 갱신)
+
+station 별 결과 (tape = 줄자 실측, dlat = 마커가 낸 값)
+ #  tape(cm)   dlat(cm)     프레임sd     검출률    거리(m)    잔차(cm)
+ 0      9.90      0.000         -  100.0%        -         -   ← 기준선
+
+판정
+  [NO-GO] 유효 station 이 3개 미만이거나 줄자값이 전부 같다 — 회귀 불가.
+
+허용값 근거
+  기울기 ±5% — 가려야 할 조건 간 차이가 ~4.5 cm(A−B) 급이라
+    5% 스케일 오차는 0.2 cm 에 해당하고, 조건 내 잔차 sd(~1.45 cm)보다 작다.
+  잔차 sd ≤ 1.00 cm — B vs C 차이가 0.9~1.8 cm 급이므로 계측
+    잡음이 1 cm 를 넘으면 신호와 같은 크기가 되어 검정력을 잡아먹는다.

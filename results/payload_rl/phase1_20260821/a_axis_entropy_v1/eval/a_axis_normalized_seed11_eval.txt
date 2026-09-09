@@ -1,0 +1,14 @@
+[a_axis_normalized_seed11/all] entropy_coords=normalized updates=12000 alpha=0.012856684625148773
+  상태 100개 (all) / det_dy 중앙 -0.03617 sd 0.00055
+  주 지표  median |det_dy - y*| = 0.01157   (y* -0.0246)
+  보조     예측 |bias| 중앙 = 0.03484   (y=0 이면 0.07374)
+  포화 [0.0, 0.0, 0.0]  support 내부 1.000  box 경계 0.000
+  Q sweep(buffer) argmax y=-0.0400 range 0.63977 ← box 경계
+  [json] /home/cv_test/payload_rl_project/results/payload_rl/phase1_20260821/a_axis_entropy_v1/eval/a_axis_normalized_seed11_all.json
+[a_axis_normalized_seed11/temporal-val] entropy_coords=normalized updates=12000 alpha=0.012856684625148773
+  상태 20개 (temporal-val) / det_dy 중앙 -0.03569 sd 0.00037
+  주 지표  median |det_dy - y*| = 0.01109   (y* -0.0246)
+  보조     예측 |bias| 중앙 = 0.03341   (y=0 이면 0.07374)
+  포화 [0.0, 0.0, 0.0]  support 내부 0.000  box 경계 0.000
+  Q sweep(buffer) argmax y=-0.0400 range 0.56983 ← box 경계
+  [json] /home/cv_test/payload_rl_project/results/payload_rl/phase1_20260821/a_axis_entropy_v1/eval/a_axis_normalized_seed11_temporal-val.json

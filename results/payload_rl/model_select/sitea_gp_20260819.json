@@ -1,0 +1,77 @@
+{
+  "schema": "payload_rl.gp_fit.v1",
+  "created_utc": "2026-08-19T07:45:24.639538+00:00",
+  "inputs": [
+    {
+      "path": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/20260810/stats/training_stats_20260810_171308.csv",
+      "sha256": "70383bd1e9acc32568a329cf16681bf9b3eb1ef148354af7c056edc59dcbf2dd"
+    }
+  ],
+  "reasons": [
+    "success",
+    "d_lateral_limit"
+  ],
+  "n": 100,
+  "box": [
+    [
+      -0.08,
+      0.08
+    ],
+    [
+      -0.08,
+      0.08
+    ],
+    [
+      7.0,
+      9.0
+    ]
+  ],
+  "kernel": "1.91**2 * Matern(length_scale=[1.65, 1.44, 34.8], nu=2.5) + WhiteKernel(noise_level=0.157)",
+  "log_marginal_likelihood": -83.9899965539341,
+  "length_scale": [
+    1.6487710069394514,
+    1.4372304507533775,
+    34.830235073139896
+  ],
+  "noise_std_m": 0.04473937155229339,
+  "fine_grid": [
+    17,
+    17,
+    21
+  ],
+  "theta_hat": [
+    0.06999999999999999,
+    -0.04,
+    7.0
+  ],
+  "prediction_at_theta_hat": {
+    "mean_m": 0.035886451408631934,
+    "sd_m": 0.05066589711711296
+  },
+  "posterior_grid": [
+    5,
+    5,
+    7
+  ],
+  "posterior_samples": 200,
+  "posterior_argmin": {
+    "offset_x": {
+      "mean": -0.005800000000000002,
+      "sd": 0.06565333197942051,
+      "p05": -0.08,
+      "p95": 0.08
+    },
+    "offset_y": {
+      "mean": -0.0348,
+      "sd": 0.0227367543857957,
+      "p05": -0.08,
+      "p95": 0.0
+    },
+    "mass": {
+      "mean": 7.9316666666666675,
+      "sd": 0.6970553142406355,
+      "p05": 7.0,
+      "p95": 9.0
+    }
+  }
+}

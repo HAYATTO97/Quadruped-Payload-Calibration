@@ -1,0 +1,37 @@
+[0;93m2026-08-21 17:19:54.627856473 [W:onnxruntime:Default, device_discovery.cc:164 DiscoverDevicesForPlatform] GPU device discovery failed: device_discovery.cc:89 ReadFileContents Failed to open file: "/sys/class/drm/card1/device/vendor"[m
+  [arch] hidden=128 (명령행 지정) — config 값과 다르면 평가 시 노드가 ckpt 를 못 얹는다. 진단용이 아니면 config 를 고칠 것
+
+======================================================================
+  OFFLINE_SAC offline training
+======================================================================
+  [data] buffer=/home/cv_test/chamdog_ws/results/payload_rl_stationary/sitea_4.0m_o100_20260821_v1/buffer/replay_buffer.npz
+  [data] n=100  state_dim=35  reward [-3.19, -0.06] mean=-0.69
+  [split] train=80 val=20 mode=random split_seed=20260821 (init/batch seed=13)
+  [OFFLINE_SAC] device=cuda γ=0.0 hidden=128 entropy_coords=real
+  [OFFLINE_SAC] 경고: entropy_coords=real 은 2026-08-21 수정 이전 거동 재현용 ablation 이다. 결과를 정상 학습으로 서술하지 말 것
+  [OFFLINE_SAC] 상수예측 기준선 val MSE = 0.0862 (이걸 못 이기면 학습 실패)
+  [OFFLINE_SAC] action bounds: low=[-0.04355777 -0.04267737 -2.0721543 ] high=[0.04110271 0.04280805 2.153183  ]
+  [io] ckpt=/home/cv_test/payload_rl_project/results/payload_rl/phase1_20260821/a_axis_entropy_v1/ckpt/a_axis_real_seed13_20260821_171954.pt
+  [io] log=/home/cv_test/payload_rl_project/results/payload_rl/phase1_20260821/a_axis_entropy_v1/logs/a_axis_real_seed13_20260821_171954.csv
+     500  critic=   0.38  actor=  1.48  α=0.217  q= -0.69  val_q1=   0.07  val_q2=   0.07  cov=1.00
+    1000  critic=   0.18  actor=  1.64  α=0.259  q= -0.59  val_q1=   0.09  val_q2=   0.07  cov=1.00
+    1500  critic=   0.10  actor=  1.78  α=0.308  q= -0.53  val_q1=   0.09  val_q2=   0.08  cov=1.00
+    2000  critic=   0.08  actor=  1.98  α=0.359  q= -0.55  val_q1=   0.07  val_q2=   0.07  cov=1.00
+    2500  critic=   0.06  actor=  2.19  α=0.415  q= -0.57  val_q1=   0.07  val_q2=   0.07  cov=1.00
+    3000  critic=   0.06  actor=  2.42  α=0.477  q= -0.58  val_q1=   0.07  val_q2=   0.06  cov=1.00
+    3500  critic=   0.05  actor=  2.68  α=0.545  q= -0.61  val_q1=   0.07  val_q2=   0.06  cov=1.00
+    4000  critic=   0.05  actor=  2.97  α=0.623  q= -0.64  val_q1=   0.07  val_q2=   0.06  cov=1.00
+    4500  critic=   0.05  actor=  3.30  α=0.711  q= -0.65  val_q1=   0.05  val_q2=   0.04  cov=1.00
+    5000  critic=   0.05  actor=  3.66  α=0.811  q= -0.68  val_q1=   0.06  val_q2=   0.05  cov=1.00
+    5500  critic=   0.04  actor=  4.09  α=0.926  q= -0.70  val_q1=   0.07  val_q2=   0.05  cov=1.00
+    6000  critic=   0.04  actor=  4.56  α=1.058  q= -0.73  val_q1=   0.07  val_q2=   0.05  cov=1.00
+    6500  critic=   0.04  actor=  5.11  α=1.211  q= -0.75  val_q1=   0.06  val_q2=   0.04  cov=1.00
+    7000  critic=   0.04  actor=  5.74  α=1.387  q= -0.77  val_q1=   0.07  val_q2=   0.05  cov=1.00
+    7500  critic=   0.04  actor=  6.47  α=1.590  q= -0.79  val_q1=   0.07  val_q2=   0.04  cov=1.00
+    8000  critic=   0.03  actor=  7.30  α=1.827  q= -0.81  val_q1=   0.07  val_q2=   0.04  cov=1.00
+    8500  critic=   0.03  actor=  8.29  α=2.103  q= -0.82  val_q1=   0.06  val_q2=   0.04  cov=1.00
+    9000  critic=   0.03  actor=  9.44  α=2.425  q= -0.84  val_q1=   0.07  val_q2=   0.04  cov=1.00
+    9500  critic=   0.03  actor= 10.75  α=2.798  q= -0.86  val_q1=   0.06  val_q2=   0.04  cov=1.00
+  [early-stop] val_mse 개선 10회 없음 → 중단
+  [done] steps=9500 elapsed=392.3s
+  [select] best val MSE=0.0490  기준선=0.0862  R²=+0.431  → PASS

@@ -1,0 +1,95 @@
+==============================================================================
+  밴딧 2x2 — 방법(GP/SAC) × 입력(3D/35D) + hold-out 보상모형 기반 폭 선택
+==============================================================================
+  [제외] reward < -5.0 인 표본 1건 ([-25.75]) — 종료 페널티라 보상면을 오염시킨다
+  [데이터] /home/cv_test/chamdog_ws/results/payload_rl_stationary/buffer/buffer_filtered_pose_flip.npz
+           n=100  state=35D (상수열 6개: [29, 30, 31, 32, 33, 34])  reward [-2.44, -0.10]
+           |d_lat| mean=13.56cm  std=7.97cm
+  [보상식] 역산 α=14.000 β=0.500 (잔차 max 4.09e-07)
+           행동비용 항 -β·Σ|a| ∈ [-1.04, -0.05] — 보상 분산의 절반이고 이미 아는 값이라
+           빼고 물리 성분 y = r + β·Σ|a| 만 회귀한다
+
+------------------------------------------------------------------------------
+  §1  critic 에 넣는 입력이 보상을 설명하는가 (Ridge 선형, 5-fold)
+------------------------------------------------------------------------------
+    입력                              표본내    CV(보상 r)    CV(물리 y)
+    obs 32D (자세·관절)               0.284      -0.606      -0.967  ← 표본 밖에선 평균만 못하다
+    state 35D                     0.284      -0.606      -0.967  ← 표본 밖에선 평균만 못하다
+    행동 3D                         0.206       0.032       0.150
+    dy 하나                         0.164       0.043       0.129
+    dy + dy² (V자)                 0.609       0.333       0.561
+    state 35D + 행동 3D             0.532      -0.427      -0.986  ← 표본 밖에선 평균만 못하다
+
+------------------------------------------------------------------------------
+  §2  기준자 선정 — 물리 성분 y 의 CV R² 만 보고, 정책 결과는 보지 않는다
+------------------------------------------------------------------------------
+    후보 모형족 (2차)             CV R² (물리 y)
+    dy 1차                          0.129
+    dy                             0.561
+    dx,dy                          0.550
+    dy,dm                          0.610
+    dx,dy,dm                       0.601
+    dx,dy,dm+교차                    0.543
+
+    → 채택: 'dy,dm' (CV R² = 0.610)
+      선정 근거는 물리 성분의 표본 밖 설명력뿐이다. 어떤 정책의 점수도 보지
+      않았고, 평가 대상인 MLP critic 과 모형족이 다르다 — 두 조건이 편향을 막는다.
+
+    전량 적합 최적점 (오라클, 참고용): dx=-0.00cm dy=-1.65cm dm=-0.03kg  r̂=-0.091
+    같은 점의 |d_lat| 예측 = 7.64cm (무보정 a=0: 8.92cm)
+
+------------------------------------------------------------------------------
+  §3  SAC 폭 선택 — hold-out 보상모형 채점 (5-fold × 3 seed, 6000 step, early stop 없음)
+------------------------------------------------------------------------------
+
+    입력 35D:
+[0;93m2026-08-14 01:58:31.000603164 [W:onnxruntime:Default, device_discovery.cc:164 DiscoverDevicesForPlatform] GPU device discovery failed: device_discovery.cc:89 ReadFileContents Failed to open file: "/sys/class/drm/card1/device/vendor"[m
+      hidden=512  OPE= -0.212 (fold ±0.025, seed ±0.002)   dy= -2.80cm   |d_lat|̂= 7.87cm
+      → 선택된 폭: 512  (config 의 사전 설계 의도값 128, train.py 기본 256)
+
+  [저장] results/payload_rl/model_select/boundary_35d_512_20260813.json
+  [경과] 4914s
+{"lower": 256, "upper": 512, "ope_delta": 0.014081634086173411, "stable": true, "expand": false}
+FINAL hidden=256 seed=42
+════════════════════════════════════════════════════════════
+[1/2] offline SAC 재학습  (~/torch_env)
+  버퍼   : /home/cv_test/chamdog_ws/results/payload_rl_stationary/buffer/buffer_filtered_pose_flip.npz  (표본 101, variant=original)
+  태그   : b0811_h256_selected    step 상한: 20000  seed=42 (gamma=0 밴딧, early stop)
+  산출물 : /home/cv_test/chamdog_ws/results/payload_rl_stationary/offline_ckpts/b0811_h256_selected_<ts>_best.pt
+════════════════════════════════════════════════════════════
+[0;93m2026-08-14 03:20:28.527200433 [W:onnxruntime:Default, device_discovery.cc:164 DiscoverDevicesForPlatform] GPU device discovery failed: device_discovery.cc:89 ReadFileContents Failed to open file: "/sys/class/drm/card1/device/vendor"[m
+  [arch] hidden=256 (명령행 지정) — config 값과 다르면 평가 시 노드가 ckpt 를 못 얹는다. 진단용이 아니면 config 를 고칠 것
+
+======================================================================
+  OFFLINE_SAC offline training
+======================================================================
+  [data] buffer=/home/cv_test/chamdog_ws/results/payload_rl_stationary/buffer/buffer_filtered_pose_flip.npz
+  [data] n=101  state_dim=35  reward [-25.75, -0.10] mean=-1.16
+  [split] train=81 val=20 (seed=42)
+  [warn] train set (81) < batch_size (256) — sampling with replacement
+  [OFFLINE_SAC] device=cuda γ=0.0 hidden=256
+  [OFFLINE_SAC] action bounds: low=[-0.08613455 -0.08778208 -2.190391  ] high=[0.08606312 0.08639689 2.1369526 ]
+  [io] ckpt=/home/cv_test/chamdog_ws/results/payload_rl_stationary/offline_ckpts/b0811_h256_selected_20260814_032028.pt
+  [io] log=/home/cv_test/chamdog_ws/results/payload_rl_stationary/offline_logs/b0811_h256_selected_20260814_032028.csv
+     500  critic=  14.69  actor=  1.55  α=0.189  q= -1.05  val_q1=   0.61  val_q2=   0.60  cov=1.00
+    1000  critic=  10.68  actor=  1.28  α=0.205  q= -0.45  val_q1=   0.82  val_q2=   1.28  cov=1.00
+    1500  critic=   5.36  actor=  1.18  α=0.255  q= -0.07  val_q1=   0.47  val_q2=   0.60  cov=1.00
+    2000  critic=   1.48  actor=  1.30  α=0.299  q= -0.09  val_q1=   0.25  val_q2=   0.29  cov=1.00
+    2500  critic=   0.24  actor=  1.40  α=0.333  q= -0.21  val_q1=   0.31  val_q2=   0.33  cov=1.00
+    3000  critic=   0.09  actor=  1.48  α=0.354  q= -0.34  val_q1=   0.37  val_q2=   0.33  cov=1.00
+    3500  critic=   0.07  actor=  1.53  α=0.364  q= -0.42  val_q1=   0.37  val_q2=   0.32  cov=1.00
+    4000  critic=   0.05  actor=  1.55  α=0.367  q= -0.44  val_q1=   0.39  val_q2=   0.32  cov=1.00
+    4500  critic=   0.04  actor=  1.55  α=0.369  q= -0.44  val_q1=   0.39  val_q2=   0.30  cov=1.00
+    5000  critic=   0.04  actor=  1.56  α=0.370  q= -0.45  val_q1=   0.39  val_q2=   0.29  cov=1.00
+    5500  critic=   0.03  actor=  1.56  α=0.372  q= -0.44  val_q1=   0.35  val_q2=   0.26  cov=1.00
+    6000  critic=   0.02  actor=  1.57  α=0.374  q= -0.44  val_q1=   0.33  val_q2=   0.24  cov=1.00
+    6500  critic=   0.02  actor=  1.57  α=0.378  q= -0.44  val_q1=   0.34  val_q2=   0.24  cov=1.00
+    7000  critic=   0.02  actor=  1.58  α=0.384  q= -0.42  val_q1=   0.37  val_q2=   0.23  cov=1.00
+  [early-stop] val_mse 개선 10회 없음 → 중단
+  [done] steps=7000 elapsed=318.3s
+
+→ 학습 완료: /home/cv_test/chamdog_ws/results/payload_rl_stationary/offline_ckpts/b0811_h256_selected_20260814_032028_best.pt
+/home/cv_test/chamdog_ws/results/payload_rl_stationary/offline_ckpts/b0811_h256_selected_20260814_032028_best.pt.manifest.json
+  이 ckpt 가 평가의 조건 C 다. s2_eval_rcb.sh 는 offline_ckpts 의 최신 *_best.pt
+  를 자동으로 고르므로 그대로 두면 이게 쓰인다 (EVAL_CKPT 로 덮어쓸 수 있다).
+

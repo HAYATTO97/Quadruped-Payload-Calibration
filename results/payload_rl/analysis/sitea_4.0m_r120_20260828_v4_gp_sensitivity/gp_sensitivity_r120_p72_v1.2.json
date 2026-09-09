@@ -1,0 +1,450 @@
+{
+  "tool": "fit_r120_gp_sensitivity/1.2.0",
+  "tool_source_sha256": "f47c995f8b4157e52558a99c2af53b01590a4990b6d7c1dbd593cdc8186462cf",
+  "generated_at": "2026-09-04T02:59:06+0900",
+  "runtime": {
+    "python": "3.10.12",
+    "numpy": "1.26.4",
+    "sklearn": "1.7.2",
+    "executable": "/home/cv_test/yolo_env/bin/python3"
+  },
+  "command": "/home/cv_test/yolo_env/bin/python3 tools/fit_r120_gp_sensitivity.py --session-root /home/cv_test/chamdog_ws/results/payload_rl_stationary/sitea_4.0m_r120_20260828_v4 --manifest results/payload_rl/analysis/sitea_4.0m_r120_20260828_v4_p_bias_recovery/input_manifest.json --expect-manifest-sha256 ee9c861cf4dd2250d76db575fdb4a17271091031386f9cc4b43ca3912def1a8e --out results/payload_rl/analysis/sitea_4.0m_r120_20260828_v4_gp_sensitivity/gp_sensitivity_r120_p72_v1.2.json",
+  "prereg": {
+    "path": "results/payload_rl/docs/phase1_r120_prereg_20260825.md",
+    "role": "GP(RBF+white) = 민감도 전용, 승격 경로 없음; 최소점 >= 0.01 m 갈리면 명시"
+  },
+  "provenance": {
+    "session_root": "/home/cv_test/chamdog_ws/results/payload_rl_stationary/sitea_4.0m_r120_20260828_v4",
+    "input_manifest": {
+      "path": "/home/cv_test/payload_rl_project/results/payload_rl/analysis/sitea_4.0m_r120_20260828_v4_p_bias_recovery/input_manifest.json",
+      "sha256": "ee9c861cf4dd2250d76db575fdb4a17271091031386f9cc4b43ca3912def1a8e"
+    },
+    "inputs_sha256": {
+      "ledger": "467abee2eca270bf48e1559d4e6efba9df814a5955df1f035b30c391c1afdc36",
+      "buffer": "8869eca67e431ca3076ab0e1333c76e613fb9a6a8e97d920f13b0cd34a8ead88",
+      "meta": "9a3ed7464beaf216dd4c5cc843e7c945c5817168187785cced9cfd243507d044",
+      "stats": [
+        "aa8814c36848103823cd9babebdee7d34e3621c27912d25ffb67a7e71e0c08f0",
+        "1ac9957d88b1bd7d296a28528fa2c739335b9743b2faa4164a0cdf1f5cb216c4"
+      ],
+      "frames": [
+        "b4aadbd17b17f91d0ecb6a6bf00f51a347a29569ce11d9f1e7de0fcb7847631f",
+        "5bcbf27cebf97e918f87266da792c253ee3afdd12730d19d7439144cd7dfa837"
+      ]
+    },
+    "max_d_lateral_m": 0.5,
+    "p_trial_uids": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19,
+      20,
+      21,
+      22,
+      23,
+      24,
+      25,
+      26,
+      27,
+      28,
+      29,
+      30,
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      41,
+      42,
+      43,
+      44,
+      45,
+      46,
+      47,
+      48,
+      49,
+      50,
+      51,
+      52,
+      53,
+      54,
+      55,
+      56,
+      57,
+      58,
+      59,
+      60,
+      61,
+      62,
+      63,
+      64,
+      65,
+      66,
+      67,
+      68,
+      69,
+      70,
+      71,
+      72,
+      73
+    ]
+  },
+  "information_boundary": {
+    "rows": "P only (positions 0-71)",
+    "explanatory": "ledger commanded (x, y, mass-8 → mass)",
+    "response": "raw-frame reconstructed signed bias (bias_all, == REC72-all)",
+    "time_covariate": "centered_trial = (p_index - 59.5)/std(0..119)",
+    "S_H_used": false
+  },
+  "gate_reproduce_rec72_all": {
+    "y_star_m": -0.028326276743070686,
+    "matches_a3": true,
+    "kind": "root",
+    "n": 72
+  },
+  "gp_spec": {
+    "features": [
+      "y",
+      "x",
+      "mass",
+      "centered_trial"
+    ],
+    "standardization": "z-score on P (mu, sd per feature)",
+    "kernel": "ConstantKernel(1,(1e-3,1e3)) * RBF(ARD, ls bounds (1e-2,1e2) standardized) + WhiteKernel(0.5,(1e-5,1e1))",
+    "normalize_y": true,
+    "optimizer": "L-BFGS-B (sklearn default)",
+    "n_restarts_optimizer": 20,
+    "random_state": 0,
+    "search": "grid argmin (deterministic; ties → first index)",
+    "slice": {
+      "x": 0.0,
+      "mass": 8.0,
+      "centered_trial": 0.0,
+      "y_box": [
+        -0.06,
+        0.06
+      ]
+    },
+    "box3d": {
+      "x": [
+        -0.04,
+        0.04
+      ],
+      "y": [
+        -0.06,
+        0.06
+      ],
+      "mass": [
+        6.0,
+        10.0
+      ]
+    }
+  },
+  "gp_signed": {
+    "kernel": {
+      "length_scale_standardized": [
+        3.4043138589723902,
+        51.71062529553521,
+        100.00000000000004,
+        100.00000000000004
+      ],
+      "length_scale_raw_units": {
+        "y": 0.11004816474446677,
+        "x": 1.2170968960146165,
+        "mass": 108.94672940040479,
+        "centered_trial": 59.99629592474203
+      },
+      "signal_variance_std": 3.786850071154391,
+      "noise_level_std": 0.1692658846625748,
+      "log_marginal_likelihood": -45.58861776561081,
+      "length_scale_at_bound": [
+        false,
+        false,
+        true,
+        true
+      ]
+    },
+    "fit_warnings": [
+      "The optimal value found for dimension 2 of parameter k1__k2__length_scale is close to the specified upper bound 100.0. I",
+      "The optimal value found for dimension 3 of parameter k1__k2__length_scale is close to the specified upper bound 100.0. I"
+    ]
+  },
+  "gp_abs": {
+    "kernel": {
+      "length_scale_standardized": [
+        0.6900726754395877,
+        10.906212209102618,
+        100.00000000000004,
+        100.00000000000004
+      ],
+      "length_scale_raw_units": {
+        "y": 0.022307353146150264,
+        "x": 0.2566961229169589,
+        "mass": 108.94672940040479,
+        "centered_trial": 59.99629592474203
+      },
+      "signal_variance_std": 0.8664364692499049,
+      "noise_level_std": 0.3043960883184617,
+      "log_marginal_likelihood": -69.04294099028178,
+      "length_scale_at_bound": [
+        false,
+        false,
+        true,
+        true
+      ]
+    },
+    "fit_warnings": [
+      "The optimal value found for dimension 2 of parameter k1__k2__length_scale is close to the specified upper bound 100.0. I",
+      "The optimal value found for dimension 3 of parameter k1__k2__length_scale is close to the specified upper bound 100.0. I"
+    ],
+    "note": "|signed_bias| 를 별도 응답으로 적합 — 영점 목적과 혼동하지 않는다"
+  },
+  "slice": {
+    "grid": {
+      "y_min": -0.06,
+      "y_max": 0.06,
+      "step_m": 0.0001,
+      "n": 1201
+    },
+    "signed_zero": {
+      "y_m": -0.026500000000000003,
+      "gp_mean_at_y_m": -0.00011506555961858511,
+      "gp_sd_at_y_m": 0.05009316327541036,
+      "boundary_hit": false,
+      "sign_change_roots_m": [
+        -0.02655
+      ],
+      "n_roots": 1,
+      "rule": "argmin |GP mean signed_bias| on grid; roots = sign changes (ties → smallest |mean|, first index)"
+    },
+    "signed_mean_at_a3_m": 0.0065246548880930205,
+    "signed_mean_at_endpoints_m": {
+      "y=-0.06": 0.1112162011822181,
+      "y=+0.06": -0.2683683101411174
+    },
+    "abs_optimum": {
+      "y_m": -0.021700000000000004,
+      "gp_mean_abs_at_y_m": 0.0408424379551032,
+      "gp_sd_at_y_m": 0.04782803815738781,
+      "boundary_hit": false,
+      "indistinguishable_y_range_m": [
+        -0.0549,
+        -0.0029
+      ],
+      "rule": "argmin GP mean of |signed_bias| on grid; range = y with mean <= min + 1 posterior SD (descriptive heuristic — NOT a confidence/credible region)"
+    }
+  },
+  "full3d": {
+    "grid": {
+      "x": [
+        -0.04,
+        0.04,
+        0.005,
+        17
+      ],
+      "y": [
+        -0.06,
+        0.06,
+        0.0025,
+        49
+      ],
+      "mass": [
+        6.0,
+        10.0,
+        0.25,
+        17
+      ],
+      "n": 14161
+    },
+    "signed_zero": {
+      "objective": "argmin |GP mean signed_bias| over 3D box",
+      "point": {
+        "y_m": -0.02749999999999997,
+        "x_m": 0.029999999999999964,
+        "mass_kg": 9.5
+      },
+      "value": 1.8602392611449803e-06,
+      "sd": 0.05046698022516247,
+      "boundary_hit": {
+        "y": false,
+        "x": false,
+        "mass": false
+      },
+      "indistinguishable_set": {
+        "n_points": 3241,
+        "of": 14161,
+        "y_range_m": [
+          -0.03999999999999998,
+          -0.012499999999999956
+        ],
+        "x_range_m": [
+          -0.04,
+          0.03999999999999996
+        ],
+        "mass_range_kg": [
+          6.0,
+          10.0
+        ],
+        "rule": "grid points with objective <= min + 1 posterior SD at the argmin (descriptive heuristic — NOT a confidence/credible region)"
+      },
+      "nonunique_note": "signed-bias 영점 집합은 3D 상자 안의 **면**(codimension 1)이라 단일 argmin 은 의미가 없다. 점 대신 (x, mass) 격자마다 y 영점을 구한 zero-surface 요약을 함께 보고한다."
+    },
+    "signed_zero_surface": {
+      "n_xm_cells": 289,
+      "cells_with_root": 289,
+      "cells_with_multiple_roots": 0,
+      "y_root_range_m": [
+        -0.02874999999999997,
+        -0.026249999999999968
+      ],
+      "y_root_at_x0_mass8_m": [
+        -0.026249999999999968
+      ],
+      "rule": "for each (x, mass) grid cell, sign changes of GP mean signed_bias along y (y step 0.0025 m)"
+    },
+    "abs_optimum": {
+      "objective": "argmin GP mean |signed_bias| over 3D box",
+      "point": {
+        "y_m": -0.022499999999999964,
+        "x_m": 0.03999999999999996,
+        "mass_kg": 6.75
+      },
+      "value": 0.0388121513826285,
+      "sd": 0.04902510441287831,
+      "boundary_hit": {
+        "y": false,
+        "x": true,
+        "mass": false
+      },
+      "indistinguishable_set": {
+        "n_points": 5831,
+        "of": 14161,
+        "y_range_m": [
+          -0.05499999999999999,
+          -0.004999999999999949
+        ],
+        "x_range_m": [
+          -0.04,
+          0.03999999999999996
+        ],
+        "mass_range_kg": [
+          6.0,
+          10.0
+        ],
+        "rule": "grid points with objective <= min + 1 posterior SD at the argmin (descriptive heuristic — NOT a confidence/credible region)"
+      }
+    },
+    "abs_gain_3d_vs_slice": {
+      "slice_min_pred_abs_m": 0.0408424379551032,
+      "full3d_min_pred_abs_m": 0.0388121513826285,
+      "gain_m": 0.002030286572474699,
+      "gain_vs_posterior_sd": 0.04141320241515624,
+      "note": "gain < 1 posterior SD 이면 x/mass 허용의 개선은 자료로 구별되지 않는다"
+    },
+    "uncertainty": {
+      "objective": "GP mean of |signed_bias| (point objective); signed-zero has no argmin (surface)",
+      "grid": {
+        "x_step": 0.01,
+        "y_step": 0.005,
+        "mass_step": 0.5,
+        "n": 2025
+      },
+      "bootstrap_argmin": {
+        "label": "case-bootstrap refit argmin",
+        "n": 200,
+        "y_m_pct_2p5_50_97p5": [
+          -0.045125000000000005,
+          -0.025000000000000015,
+          0.009999999999999967
+        ],
+        "x_m_pct_2p5_50_97p5": [
+          -0.04,
+          6.938893903907228e-18,
+          0.03025000000000006
+        ],
+        "mass_kg_pct_2p5_50_97p5": [
+          6.0,
+          8.5,
+          10.0
+        ],
+        "y_sd_m": 0.015288186393947458,
+        "x_sd_m": 0.021594480962509866,
+        "mass_sd_kg": 1.017309363816407,
+        "boundary_hit_rate": {
+          "y": 0.005,
+          "x": 0.115,
+          "mass": 0.115
+        },
+        "n_fail": 0,
+        "n_restarts": 2
+      },
+      "latent_posterior_argmin": {
+        "computed": false,
+        "reason": "predictive covariance includes WhiteKernel observation noise at new points; argmin over noisy grid samples is not a latent-function optimum. Not needed for this question."
+      }
+    }
+  },
+  "stability": {
+    "restart_seed_slice_zero_y_m": [
+      -0.026500000000000003,
+      -0.026500000000000003,
+      -0.026500000000000003,
+      -0.026500000000000003
+    ],
+    "restart_seed_spread_mm": 0.0,
+    "bootstrap": {
+      "n_boot": 200,
+      "n_ok": 200,
+      "n_fail": 0,
+      "seed": 20260904,
+      "resample": "case bootstrap of 72 P rows, GP refit per resample (n_restarts=2)",
+      "y_zero_mean_m": -0.033438499999999996,
+      "y_zero_sd_m": 0.015436355564561794,
+      "y_zero_pct_2p5_97p5_m": [
+        -0.06,
+        -0.008487499999999999
+      ],
+      "boundary_hit_rate": 0.035,
+      "frac_within_10mm_of_a3": 0.425
+    }
+  },
+  "comparison_to_a3": {
+    "a3_y_star_m": -0.028326276743070686,
+    "gp_signed_zero_y_m": -0.026500000000000003,
+    "signed_diff_mm": 1.826276743070683,
+    "abs_diff_mm": 1.826276743070683,
+    "exceeds_prereg_10mm": false,
+    "exceeds_a3_boot_sd_3mm": false,
+    "gp_boot_sd_mm": 15.436355564561794,
+    "a3_within_gp_boot_95pct": true,
+    "abs_optimum_y_m": -0.021700000000000004,
+    "abs_optimum_diff_from_a3_mm": 6.626276743070682
+  },
+  "conclusion": "공칭 GP 영점과 A3 는 1.8 mm 차이지만 GP 영점은 약식별이다(bootstrap SD 15.4 mm, A3 ±10 mm 안 비율 42%). 이 적합은 안정적이고 방어 가능하게 구별되는 GP 고정 후보를 내지 못한다. 10 mm 는 사전등록 **보고** 문턱이지 동치 검정이 아니므로 A3 와의 동일성·동치성은 확립되지 않았다.",
+  "constraints": [
+    "민감도 분석이다 — B/A3 는 바뀌지 않는다 (사전등록 §2, 승격 경로 없음)",
+    "RMS/보상 최적화가 아니다 — 목적은 signed-bias 영점과 |signed_bias| 예측 최소",
+    "3D 진단의 경계 도달·비식별 최적점은 배포 권고가 아니다",
+    "물리 팔 추가는 별도 사전등록과 사용자 결정이 필요하다"
+  ],
+  "elapsed_s": 126.2361114025116
+}
