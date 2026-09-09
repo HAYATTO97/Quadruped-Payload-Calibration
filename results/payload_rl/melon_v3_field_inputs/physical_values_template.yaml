@@ -1,0 +1,19 @@
+# 참외 v3 현장 입력 템플릿 — 사용자가 실측·결정한 값만 채운다. Claude 가 이 값을 payload_rl/config/melon_sequence_v3.yaml 의 physical 에 그대로 옮긴다.
+# 창작·상속 금지. 비어 있으면 READY=NO 로 남는다. (사용자 2026-09-09: "참외 실측은 코드 구현 다 끝나고 측정한 값을 줄게")
+#
+# 1) 참외 질량 → registry_template.json 에 M01~M16 각 3회 계량값(g) 을 rounds: [[r1, r2, r3]] 로, scale 블록(저울 ID·분해능·영점 확인 시각) 채움.
+#    검증: ~/yolo_env/bin/python3 tools/register_melons_v3.py validate --registry <채운 파일>
+# 2) 아래 물리값 (단위 명시)
+logging_base_true_mass_kg: null        # 참외 없는 기준 실하중(바구니 장착 상태) kg — 저울로 계량한 값
+max_added_mass_kg: null                # 추가 질량 상한 kg (12개 최대 조합 합 + 여유; 장비 허용 하중과 대조)
+max_total_logged_mass_kg: null         # 기록 총질량 상한 kg (≥ logging_base + max_added — config 가 정합 검사)
+max_d_lateral_m: null                  # forward 측방 이탈 한계 m (코스 폭·Marker 시야 근거; 고정무게 0.5 상속 금지)
+lateral_departure_consecutive_frames: null   # K: 한계 연속 초과 검출 프레임 수 (정수 ≥1). 참고: A0 검출 간격 median 0.284 s
+lateral_departure_min_duration_s: null       # T: 한계 초과 지속 초 (>0). K 또는 T 중 하나 충족 시 행동 원인 terminal(−50), 주행 후 판정
+# 3) commissioning (단계 적재 시운전, ROS 기동은 별도 승인) — 도구가 manifest 를 만들고 sha 를 낸다:
+#    tools/melon_commissioning_v3.py record --registry … --split … --config payload_rl/config/melon_sequence_v3.yaml --operator <이름> --verdict pass
+#        --stage "n_melons=0,total_added_g=0,y=<anchor>,max_roll_deg=…,max_pitch_deg=…" --stage "n_melons=4,…" --stage "n_melons=8,…" --stage "n_melons=12,…" --out <경로>
+#    → 출력된 경로·file sha256 을 아래에.
+commissioning_manifest_path: null
+commissioning_manifest_sha256: null
+# 4) 결정 확인(코드 반영 완료·값만 필요 없음): 측방 이탈 = 행동 원인 terminal, 주행 후 판정, 즉시 정지 없음 (2026-09-09 사용자 "1번은 권고대로")

@@ -1,0 +1,60 @@
+{
+  "schema": "payload_rl.melon_registry.v3",
+  "scale": {
+    "scale_id": "",
+    "unit": "g",
+    "resolution_g": null,
+    "zero_check_time": ""
+  },
+  "melons": {
+    "M01": {
+      "rounds": []
+    },
+    "M02": {
+      "rounds": []
+    },
+    "M03": {
+      "rounds": []
+    },
+    "M04": {
+      "rounds": []
+    },
+    "M05": {
+      "rounds": []
+    },
+    "M06": {
+      "rounds": []
+    },
+    "M07": {
+      "rounds": []
+    },
+    "M08": {
+      "rounds": []
+    },
+    "M09": {
+      "rounds": []
+    },
+    "M10": {
+      "rounds": []
+    },
+    "M11": {
+      "rounds": []
+    },
+    "M12": {
+      "rounds": []
+    },
+    "M13": {
+      "rounds": []
+    },
+    "M14": {
+      "rounds": []
+    },
+    "M15": {
+      "rounds": []
+    },
+    "M16": {
+      "rounds": []
+    }
+  },
+  "note": "각 개체 3회 측정 원값을 rounds 에 [[a,b,c]] 로. 범위 > 2×resolution 이면 round 추가"
+}
