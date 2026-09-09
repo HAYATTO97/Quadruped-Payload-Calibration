@@ -10,13 +10,13 @@
 | delta_y_limit | 0.02 | **승인** |
 | behavior_target_y_grid | [−0.05, −0.04, −0.03, −0.02, −0.01] | **승인** |
 | hard_abort_roll_deg / pitch_deg | 8.0 / 8.0 | **승인**(17:5x, 고정무게 관측 기반 값과 동일 — 근거 재기술) |
-| max_d_lateral_m · lateral_departure_consecutive_frames(K) · lateral_departure_min_duration_s(T) | (미정 — 실측과 함께 제공) | 분류 계약은 확정(지속 이탈 = 행동 원인 terminal, 주행 후 판정). 값은 코스 폭·Marker 시야·검출 간격 근거로 결정 후 `results/payload_rl/melon_v3_field_inputs/physical_values_template.yaml` 에 기입. 고정무게 0.5 상속 금지 |
+| max_d_lateral_m · K · T | 0.5 m · 3 · 1.0 s | **승인·기입(2026-09-09 17:1x)** — 통로 반폭 0.25 m 초과율은 분석 보조 지표(`corridor_half_width_m 0.25`) |
+| 기준 실하중 · 질량 상한 2 | 미계량·미검사 | **사용자 결정(17:25)** `mass_caps_enforced: false` — 계량 불필요 |
 
 ## 1. 아침 — 실측 (ROS 불필요, yolo_env)
 1. 저울 영점 확인 시각·저울 ID·분해능 기록. 참외 16개(M01~M16) 각 3회 계량 → `registry.json` (`tools/register_melons_v3.py template --out registry.json` 로 템플릿, 채운 뒤 `validate`).
 2. `tools/register_melons_v3.py split --registry registry.json --out split.json` → DEV/TEST1/TEST2 8/4/4 + 층 출력 확인.
-3. 참외 없는 기준 실하중(`logging_base_true_mass_kg`) 계량 — 불가하면 READY=NO 로 남는다(창작 금지).
-4. 질량 상한 결정: `max_added_mass_kg`(12개 최대 조합 합 + 여유), `max_total_logged_mass_kg`(기준 실하중 + 상한) — 장비 허용 하중과 대조해 사용자 승인.
+3. ~~기준 실하중 계량~~ · 4. ~~질량 상한~~ — 사용자 결정(09-09 17:25) 으로 이번 실험은 미계량·미검사(`mass_caps_enforced: false`).
 5. config 기입(위 승인값 전부) → `bash scripts/s2_melon_v3.sh --check --registry registry.json --split split.json` → **READY=YES rc 0** 확인.
 
 ## 2. schedule 생성 (무ROS)

@@ -4,12 +4,11 @@
 # 1) 참외 질량 → registry_template.json 에 M01~M16 각 3회 계량값(g) 을 rounds: [[r1, r2, r3]] 로, scale 블록(저울 ID·분해능·영점 확인 시각) 채움.
 #    검증: ~/yolo_env/bin/python3 tools/register_melons_v3.py validate --registry <채운 파일>
 # 2) 아래 물리값 (단위 명시)
-logging_base_true_mass_kg: null        # 참외 없는 기준 실하중(바구니 장착 상태) kg — 저울로 계량한 값
-max_added_mass_kg: null                # 추가 질량 상한 kg (12개 최대 조합 합 + 여유; 장비 허용 하중과 대조)
-max_total_logged_mass_kg: null         # 기록 총질량 상한 kg (≥ logging_base + max_added — config 가 정합 검사)
-max_d_lateral_m: null                  # forward 측방 이탈 한계 m (코스 폭·Marker 시야 근거; 고정무게 0.5 상속 금지)
-lateral_departure_consecutive_frames: null   # K: 한계 연속 초과 검출 프레임 수 (정수 ≥1). 참고: A0 검출 간격 median 0.284 s
-lateral_departure_min_duration_s: null       # T: 한계 초과 지속 초 (>0). K 또는 T 중 하나 충족 시 행동 원인 terminal(−50), 주행 후 판정
+# 2026-09-09 17:25 사용자 결정으로 확정·기입됨 — 더 이상 입력 불필요: max_d_lateral_m 0.5 / K 3 / T 1.0 / mass_caps_enforced false(기준 실하중·질량 상한 미계량·미검사)
+# (반복 실험에서 상한 검사를 켜려면 config 의 mass_caps_enforced: true 와 아래 3값을 채운다)
+# logging_base_true_mass_kg: null
+# max_added_mass_kg: null
+# max_total_logged_mass_kg: null
 # 3) commissioning (단계 적재 시운전, ROS 기동은 별도 승인) — 도구가 manifest 를 만들고 sha 를 낸다:
 #    tools/melon_commissioning_v3.py record --registry … --split … --config payload_rl/config/melon_sequence_v3.yaml --operator <이름> --verdict pass
 #        --stage "n_melons=0,total_added_g=0,y=<anchor>,max_roll_deg=…,max_pitch_deg=…" --stage "n_melons=4,…" --stage "n_melons=8,…" --stage "n_melons=12,…" --out <경로>

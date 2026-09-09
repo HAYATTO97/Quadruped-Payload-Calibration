@@ -26,7 +26,8 @@
 | IMU/Marker 문턱·Fixed-B 근거 | imu_stale_s 0.5 · marker_stale_s 0.9 · min_marker_frames_forward 14 · fixed_b_anchor_y = A3(−0.028326, provenance p_bias_recovered.json) · max_melon_count 13 | **사용자 승인 (2026-09-08 "물리값 및 문턱값 승인")** — 값이 제시된 항목만 |
 | 절대 y 범위·행동 grid·delta 한계·roll/pitch abort | −0.06/0.00 · [−0.05..−0.01] · 0.02 · 8°/8° | **사용자 승인 (2026-09-08 17:35 · 17:44)** — §9 참조 |
 | 측방 이탈 한계 `max_d_lateral_m` + 지속 조건 K/T | 값 없음(실측 후 제공) | **분류 계약 사용자 확정(2026-09-09 "1번은 권고대로")**: 지속 이탈 = 행동 원인 terminal(−50), 주행 후 판정, marker 상실보다 우선(§4b). 값은 HOLD(코스 폭·Marker 시야 근거, 고정무게 0.5 상속 금지) |
-| 질량 상한·기준 실하중·commissioning | 값 없음 | HOLD — 실측 후 승인 artifact |
+| 질량 상한·기준 실하중 | **미검사·미계량(사용자 결정 2026-09-09 17:25)** `mass_caps_enforced: false` | 반복 실험에서 true 로 복원 가능. logged_total_mass 는 추가 질량만 |
+| commissioning | 값 없음 | HOLD — 시운전 후 승인 artifact(사용자 "준비되면") |
 
 ## 2. 무게 층화 분할 (A 안)
 1. registry 채택 질량(3회 측정 중앙값) 오름차순, 동률은 ID 순.
@@ -124,3 +125,4 @@
 - 2026-09-09 13:4x (Claude) **측방 이탈 계약 구현**(사용자 결정 "1번은 권고대로"): 새 물리 필드 `lateral_departure_consecutive_frames`(K)·`lateral_departure_min_duration_s`(T) — null → READY=NO; `MarkerRewardSource.finish_forward` 가 forward 프레임 로그에서 한계 초과 최대 연속 수·지속 시간을 세어 K 또는 T 충족 시 `LateralDepartureExceeded`(프레임 부족 검사보다 먼저 → marker 상실이 결과를 지우지 않음); collector 는 `safety_terminal(terminal_kind=lateral_departure, departure_stats)` 로 −50 저장(회계는 posture terminal 과 동일: 그 팔만 structurally_unavailable), 즉시 정지 없음(주행 후 판정); adapter manifest `lateral_departure{K,T,immediate_stop:false}` 와 config 결합(fail-closed), 승인 문자열 `;lat_k=K;lat_t=T`. G 팔 지위 = secondary 유지(사용자 확답 대기). 현장 입력 양식 `results/payload_rl/melon_v3_field_inputs/`. 테스트 `test_melon_v3_lateral_departure.py`(3).
 - 2026-09-09 15:25 사용자 결정: **G 팔 지위 = secondary 유지**("2번은 secondary 유지해"). primary C−B 단일, G−B·C−G secondary 확정. 코드·분석 표기 변경 없음.
 - 2026-09-09 15:3x 사용자 결정 "복구 규약 2건도 권고대로 구현해" → 구현: (1) DEV `--abandon-attempt SEQ:사유`(런처 `ABANDON_ATTEMPT`) — 차단 상태(detected terminal 에 durable 없음 / 열린 terminal 증거 불완전 / 소비 prefix durable 결손) 의 시도만, 운영자 확인 뒤 원장 `attempt_abandoned{reason, blocked_state}` 기록 후 L0 재시작(과거 채택 절단); 종결됨·정상 중단·미시작·없는 sequence 는 거부. (2) 평가 order 의 intent-only/committed-unclosed terminal — 운영자 확인 뒤 (intent 면 commit 복구 후) **해당 팔 실패로 확정 종결**(`sequence_end failed, arms_failed=[팔]`, terminal stage pair_stage 없으면 합성: 실패 팔 safety_terminal·미실행 팔 not_run_after_crash), 남은 stage 재실행 없음(`remaining_stages_not_rerun`). 거절 시 차단 유지.
+- 2026-09-09 17:2x 사용자 결정: (a) `max_d_lateral_m 0.5`·K 3·T 1.0 확정 기입(통로 반폭 0.25 는 너무 좁아 실패 step 과다) (b) 기준 실하중 미계량·질량 상한 미검사 — `physical.mass_caps_enforced: false`(필수 bool; true 면 3값 필수+정합 검사), schedule/commissioning 상한 검사 skip, `logged_total_mass_kg` = 추가 질량만(manifest `logged_total_mass_semantics`) (c) 보조 지표 `design.corridor_half_width_m 0.25`: trial_result `max_abs_d_lateral_m/corridor_exceeded`, 분석 `corridor_exceedance`(팔별 초과율) — 판정 아님. 실제 config READY 잔여 = commissioning 2 필드만. 테스트 `test_melon_v3_mass_caps_corridor.py`(3). Codex 검토 대기.
