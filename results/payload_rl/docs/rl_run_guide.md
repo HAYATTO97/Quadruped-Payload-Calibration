@@ -1,6 +1,6 @@
 # 강화학습 실행 가이드 (온라인 · 오프라인 · 그래프)
 
-**마지막 실측 검증: 2026-09-02** (sync/build 후 3자 hash parity·설치본 런처 `--check` 실측. 물리 검증은 미수행)
+**마지막 실측 검증: 2026-09-03** (A0 프로토콜 sync/build 후 9모듈 3자 parity·설치본 `s2_exploratory_a0.sh --check` rc 0 실측. A0 물리 세션 `expa0_sitea_20260903_v1` 60/60 완주·verify·분석 완료 — 이력표 09-03 참조)
 
 이 문서는 날짜 스탬프 없이 계속 갱신한다. 날짜별 경위는 `worklog/` 에 있다.
 
@@ -255,6 +255,7 @@ step 500 짜리가 best 로 남았다. **train loss 는 133 → 15 로 정상 �
 
 | 날짜 | 내용 |
 |---|---|
+| 2026-09-03 | **A0 sync/build 실행 (사용자 승인 `decisions/*_user_approved_sync_build_for_a0`)** — dry-run ws-only 31줄 전부 구버전(역방향 손실 없음). 41파일 복사, colcon 2.10s. 계약 모듈 **9개** 3자 hash 동일(`sac_calibrator` 227ec5d5, `stationary_fsm` b2df0c67, `exploratory_c` 97e76dfc, `exploratory_a0` afb4b134). 설치본 `sac_calibrator.py` 에 `D("ss_expc_protocol","")` 선언 확인. 설치본 `s2_exploratory_a0.sh --check` **rc 0**(manifest sha `7a1db3e3…c371`, PARAMS `ss_expc_protocol:=expc_a0_v1`·`ss_n_trials:=60`), results_base 무변화, ROS 프로세스 없음. v3 런처 `--check` 도 통과(manifest `9dacbfb9…5964` — 코드 hash 가 달라 09-02 세션 manifest `f3c37c16…` 과 다른 것이 정상; 그 세션은 archive a6e7912 로 검증) |
 | 2026-09-03 | **A0 런타임 구멍 6건 폐쇄**(Codex `20260902_230148` F1~F6) — `ss_expc_protocol` 파라미터 선언, start_session 의 매핑 독립 pin 게이트, 필수 프로토콜 모듈 ImportError 전파, `exploratory_a0.py` parity/manifest 포함, 계약 불변화, analyzer 프로토콜별 constraints, 래퍼 bytes pin. 수정 전(db20895)에서 신규 회귀 7개 실패 확인. 전체 244 passed. 설치본은 여전히 v3 코드(parity 게이트에서 정당 실패) |
 | 2026-09-02 | **A0 4팔 프로토콜 구현**(사전등록 v2 동결 `354b3db9…8386`, Codex 설계 승인 `194835`/구현 착수는 사용자 지시) — `exploratory_a0.py` 계약 모듈, EXPC `Protocol` 레지스트리·재생기 header `protocol_id` 규칙, FSM 프로토콜화(+`ss_expc_protocol` 게이트), manifest/가드/런처(래퍼)/analyzer 3.0.0(paired-block t primary·sign-flip·4팔 |bias| 모형 민감도) 프로토콜 인식, 운용 수정 2건. v3 보존 게이트(`expc_v3_preservation.md`, 커밋 a6e7912) 통과 후 진행. 전체 235 passed. 설치본 동기화·물리 검증 미수행 |
 | 2026-09-02 | **sync/build 실행 (사용자 승인 `decisions/*_user_approved_sync_build_for_launcher`)** — dry-run 의 ws-only 줄 30개는 전부 이번 변경이 대체한 구버전 줄(역방향 손실 없음). `sync_to_ws.sh --apply --build` → 40파일 복사(실변경 `exploratory_c.py` 신규·`sac_calibrator.py` 45줄·`stationary_fsm.py` 1060줄), colcon 2.14s, shebang 복원 5. 계약 모듈 8개 **3자 hash 동일**(`sac_calibrator` d78bd313, `stationary_fsm` 8113c7d5, `exploratory_c` 2f0b8f12). 설치본에서 `s2_exploratory_c.sh --check` **rc 0**: 게이트 8건 통과, manifest sha `f3c37c16…b75b`, results_base 무변화, ROS 프로세스 없음 |
@@ -272,3 +273,4 @@ step 500 짜리가 best 로 남았다. **train loss 는 133 → 15 로 정상 �
 | 2026-08-11 | `ss_min_frames_forward` 20 → **14** (B장소 조도로 프레임률 3.7→2.6Hz, 폐기율 59%). 사전등록 §8 동시 개정. ws↔저장소 config 양쪽 동기화 |
 | 2026-08-07 | 보고용 한글 그림 `plot_eval3way_ko.py` 신설(§5) — 진단용/보고용 구분 명시. 프레임 로그 시행 분리를 stats 정합으로 검증(06-12 C 세션 `episode_id` 중복 대응) |
 | 2026-08-06 | 최초 작성. `s3_offline.sh`·`plot_learning.py`·노트북 신설, `gp_estimate` 경로 인자화, pose flip 필터 추가, d_lat 가드를 프레임 기준으로 수정 |
+| 2026-09-03 | **A0 4팔 물리 세션 완주** `expa0_sitea_20260903_v1`(60/60 success, 검열 0, 42.4 분, manifest `7a1db3e3…7c371` verify PASS). 사전 지정 분석: primary E[|b_A0|−|b_A3|] **+4.36 cm** CI [−0.72, +9.44] t=1.84 p=0.087 → **fail_to_reject**(무효과 아님 — CI 가 0 을 배제할 정밀도가 없었다; 관측 쌍차 SD 9.17 vs 사전등록 시나리오 6.26 cm); sign-flip p=0.0877; 4팔 |bias| 모형 민감도 +4.36 [+0.38, +8.34] p=0.033(판정 아님); 탐색 A0−A1 +4.19, A0−A2 +0.29. 팔 평균 부호/절댓값 cm: A0 −9.58/9.58 · A1 +4.68/5.38 · A2 +9.29/9.29 · A3 +1.48/5.22. 모니터 "출발 보정값" 은 공통 baseline 만 표시(UI 혼동, 처치는 정상 — Codex 14:15·Claude 독립 확인). 산출 `results/payload_rl/exploratory_a0_20260903/` |

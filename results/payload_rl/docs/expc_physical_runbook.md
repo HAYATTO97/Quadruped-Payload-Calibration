@@ -1,7 +1,7 @@
 # 동결 프로토콜 물리시험 런북 — 터미널 명령 정리 (살아있는 문서)
 
-**마지막 실측 검증: 2026-09-03** — v3(탐색 C, 09-02 완주)에서 실제로 쓴 명령과 A0(4팔) 설치본
-`--check` 통과까지 확인한 명령이다. 프로토콜은 `s2_exploratory_a0.sh`(A0 4팔 60 trial) /
+**마지막 실측 검증: 2026-09-03** — v3(탐색 C, 09-02 완주)와 A0(4팔, 09-03 `expa0_sitea_20260903_v1` 60/60 완주·verify·분석까지)
+에서 실제로 쓴 명령이다. 프로토콜은 `s2_exploratory_a0.sh`(A0 4팔 60 trial) /
 `s2_exploratory_c.sh`(탐색 C 3팔 30 trial) 두 진입점 중 **하나만** 쓴다.
 
 관련 문서: `exploratory_a0_physical_prereg_20260902_v2.md`(A0 사전등록, sha 354b3db9…) ·
@@ -10,7 +10,7 @@
 
 ## 0. 사전 조건 (런처 밖, 사람이 확인)
 
-- 로봇 전원·ghost manager 응답, ZED 연결, **페이로드 8 kg 실물 적재**, E-stop 접근.
+- 로봇 전원·ghost manager 응답, ZED 연결, **고정 페이로드 실물 적재(선언 PAYLOAD_MASS 8.0 kg; 실물 ≈9 kg 추정·미계량)**, E-stop 접근.
 - ROS 환경변수(`ROS_DOMAIN_ID=123`, cyclonedds)는 `~/.bashrc` 에 있다 — 새 터미널이면 자동.
 - 세션명은 영숫자로 시작, `[A-Za-z0-9._-]`, **새 이름**(기존 폴더·preflight·manifest 와 겹치면 런처가 거부).
 
@@ -111,12 +111,14 @@ bash scripts/s2_exploratory_a0.sh --check --resume $SESSION
 분석기는 다음이면 산출물 없이 종료한다(정상 fail-closed): session_end 없음(크래시/진행 중), incomplete 종결,
 manifest sha 불일치, stats↔event 결속 불일치, `--protocol` 과 manifest 불일치.
 
-## 8. 실측 참고값 (09-02 v3 세션)
+## 8. 실측 참고값 (09-02 v3 · 09-03 A0 세션)
 
-trial 간격 중앙값 35.6 s(복귀 포함) · 30 trial 21 분 · ZED 30 Hz · marker_state 1.76 Hz(throttle) ·
+A0: 60 trial 42.4 분(검열 0). v3: trial 간격 중앙값 35.6 s(복귀 포함) · 30 trial 21 분 · ZED 30 Hz · marker_state 1.76 Hz(throttle) ·
 기준선 프레임 n_ref=5 는 정상 종료값(위험 신호 아님).
 
 ## 변경 이력
 | 날짜 | 내용 |
 |---|---|
 | 2026-09-03 | 신설 — v3 실행·A0 설치본 `--check` 까지 실측한 명령 정리 |
+| 2026-09-04 | §0 "페이로드 8 kg 실물" → "선언 PAYLOAD_MASS 8.0; 실물 ≈9 kg 추정·미계량" 으로 정정(config:120, 08-04 저울 미측정 결정) |
+| 2026-09-03 | A0 세션 완주로 §4·§7 명령 실측 검증. 모니터 "출발 보정값" 은 공통 baseline (0,0,8) 만 표시한다 — A2/A3 처치는 SS_DECIDE 뒤 적용되며 이벤트 원장 action_pending 에서 확인 (UI 분리 표시는 후속) |
