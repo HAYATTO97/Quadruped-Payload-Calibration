@@ -30,3 +30,6 @@ results/payload_rl/**/rosbag/
 results/payload_rl/**/lidar_room_*.csv
 results/payload_rl/**/pilot_lidar_rows.csv
 results/payload_rl/**/*.pt
+
+# --- Codex–Claude 협업 우편함 (로컬 전용; 사용자 결정 2026-09-09 — 공개 트리에서 제외) ---
+.agents/
