@@ -122,7 +122,8 @@ def test_config_fields_required_and_approval_string_carries_k_t():
     bad = json.loads(json.dumps(d)); bad["physical"]["lateral_departure_min_duration_s"] = 0.0
     _raises(C.ConfigError, C.config_from_dict(bad).validate_physical)
     real = C.load_config_v3(os.path.join(ROOT, "payload_rl", "config", "melon_sequence_v3.yaml"))
-    assert real.raw["physical"]["lateral_departure_consecutive_frames"] is None and not real.ready_report().ready
+    rp = real.raw["physical"]                                                          # 사용자 결정 09-09 17:1x: 0.5 / K 3 / T 1.0 기입; READY 는 commissioning 만 남음
+    assert (rp["max_d_lateral_m"], rp["lateral_departure_consecutive_frames"], rp["lateral_departure_min_duration_s"]) == (0.5, 3, 1.0) and not real.ready_report().ready
     txt = ArmedContext.expected_for(anchor_y=-0.028, y_min=-0.06, y_max=0.0, delta_limit=0.02, roll_abort=8, pitch_abort=8, imu_stale_s=0.5,
                                     marker_stale_s=0.9, min_marker_frames=14, forward_speed_mps=0.1, forward_duration_s=20, settle_s=1.0,
                                     max_melon_count=13, schedule_sha256="a" * 64, config_sha256="b" * 64, max_d_lateral_m=0.5,

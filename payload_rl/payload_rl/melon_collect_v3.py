@@ -379,6 +379,7 @@ class CollectionConfigV3:
     max_d_lateral_m: float = 0.0                                  # 승인값 (0 = 미기재 → adapter manifest 와 대조 불가면 거부)
     lateral_departure_consecutive_frames: int = 0                 # K (사용자 결정 09-09: 지속 이탈 = 행동 원인 terminal, 주행 후 판정)
     lateral_departure_min_duration_s: float = 0.0                 # T
+    corridor_half_width_m: Optional[float] = None                 # 분석 보조 지표 기준(실 통로 반폭, 사용자 0.25) — 판정에 쓰지 않음
 
     def __post_init__(self):
         if not self.bounds.contains(self.anchor_y):
@@ -482,7 +483,7 @@ class MelonCollectorV3:
         self.ledger.append("session_header", run_id=run_id, role=role, n_rows=n_rows,
                            adapter=dict(adapter_manifest) if adapter_manifest else None,
                            schedule_sha256=self.config.schedule_sha256, features=self.spec.meta(),
-                           bounds=self.config.bounds.as_dict(), anchor_y=self.config.anchor_y,
+                           bounds=self.config.bounds.as_dict(), anchor_y=self.config.anchor_y, corridor_half_width_m=self.config.corridor_half_width_m,
                            thresholds={"hard_abort_roll_deg": self.config.hard_abort_roll_deg,
                                        "hard_abort_pitch_deg": self.config.hard_abort_pitch_deg,
                                        "imu_stale_s": self.config.imu_stale_s,
@@ -796,10 +797,14 @@ class MelonCollectorV3:
             raise
 
         fsm.arrive()
+        dstats = getattr(self.adapter, "last_departure_stats", None)
+        max_abs = float(dstats["max_abs_d_lateral_m"]) if isinstance(dstats, dict) and dstats.get("max_abs_d_lateral_m") is not None else None
         self.ledger.append("trial_result", role=step.role, sequence_id=step.sequence_id, step_idx=step.step_idx,
                            condition=condition, trial_uid=self._trial_uid, reward=float(reward),
                            reward_kind=self.reward_spec.kind, signed_bias_m=float(signed_bias),
-                           d_lat_rms_m=float(rms_m), n_used=int(n_used), success=True)
+                           d_lat_rms_m=float(rms_m), n_used=int(n_used), success=True,
+                           max_abs_d_lateral_m=max_abs,                                 # 보조 지표: 통로 반폭 초과율(판정 아님)
+                           corridor_exceeded=(None if max_abs is None or self.config.corridor_half_width_m is None else bool(max_abs > self.config.corridor_half_width_m)))
         record = PendingRecord(
             sequence_id=step.sequence_id, step_idx=step.step_idx, schedule_sha256=self.config.schedule_sha256,
             pre_y=pre_y, post_y=post_y, behavior_target_y=(step.behavior_target_y if step.behavior_target_y is not None

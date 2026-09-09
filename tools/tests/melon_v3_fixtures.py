@@ -84,7 +84,7 @@ def synthetic_config_dict(*, ready: bool = True):
         "fixed_b_anchor_y": -0.028, "fixed_b_provenance": {"path": SYNTH_B_PATH, "sha256": FAKE_SHA},
         "behavior_target_y_grid": [-0.05, -0.04, -0.03, -0.02, -0.01],
         "absolute_y_min": -0.06, "absolute_y_max": 0.0, "delta_y_limit": 0.02,
-        "max_melon_count": 13, "max_added_mass_kg": 5.0, "max_total_logged_mass_kg": 15.0,
+        "max_melon_count": 13, "mass_caps_enforced": True, "max_added_mass_kg": 5.0, "max_total_logged_mass_kg": 15.0,
         "logging_base_true_mass_kg": 9.0,
         "hard_abort_roll_deg": 4.0, "hard_abort_pitch_deg": 4.0, "imu_stale_s": 0.5,
         "marker_stale_s": 0.9, "min_marker_frames_forward": 14, "max_d_lateral_m": 0.5,
@@ -94,7 +94,7 @@ def synthetic_config_dict(*, ready: bool = True):
     if not ready:
         physical = {k: (None if not isinstance(v, (dict, list)) else ({"path": "", "sha256": ""} if isinstance(v, dict) else []))
                     for k, v in physical.items()}
-    design = {"split_seed": 20260903, "dev_order_seed": 20260904, "dev_target_seed": 20260905, "dev_panel_repeats": 1,
+    design = {"split_seed": 20260903, "dev_order_seed": 20260904, "dev_target_seed": 20260905, "dev_panel_repeats": 1, "corridor_half_width_m": 0.25,
               "mixed_perm_seed": 20260906, "unseen_row_seed": 20260907, "arms": ["B", "G", "C"],
               "fixed_offset_x": 0.0, "fixed_declared_mass_kg": 8.0,
               "gamma_primary": 0.9, "gamma_sensitivity": 0.95, "seeds": [0, 1, 2, 3, 4],

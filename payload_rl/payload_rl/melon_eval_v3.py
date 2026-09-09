@@ -275,6 +275,52 @@ def analyze_pairs(stages: Sequence[StageRecord], *, role: str,
                     diffs.append(float(np.mean([abs(s0.arms[x]["bias"]) for s0 in both]) - np.mean([abs(s0.arms[yv]["bias"]) for s0 in both])))
             contrasts[f"{x}-{yv}"] = dict(paired(diffs), estimand=f"paired {x}−{yv} of per-order mean |signed Marker bias| (complete order pairs for {x},{yv})",
                                           role_in_report="secondary (primary = C−B; 사용자 확정 2026-09-09 \"2번은 secondary 유지해\")")
+    # 보조 지표(사용자 결정 2026-09-09): 실 통로 반폭(header.corridor_half_width_m, 0.25) 초과율 — 판정 한계(max_d_lateral_m 0.5) 와 별개로 보고
+    corridor = None
+    if records is not None:
+        hdr = next((r for r in records if r.get("kind") == "session_header"), {})
+        cw = hdr.get("corridor_half_width_m")
+        if cw is not None:
+            # Codex 17:55 R2: 성공 trial 만 세면 가장 큰 이탈(지속 이탈 terminal) 이 빠져 하향 편향 → terminal 의 departure_stats 도 포함, trial_uid 로 중복 제거,
+            # 관측 가능 분모·결측 수를 별도 보고. 외생 censor(측정 실패) 는 forward 도달 여부 불명이라 결측이 아닌 **별도 제외 회계**(n_exogenous_censor_excluded).
+            per_arm_c: Dict[str, Dict[str, object]] = {}
+            seen: set = set()
+            def _bucket(a):
+                return per_arm_c.setdefault(a, {"n_observable": 0, "n_success": 0, "n_terminal": 0, "n_exceeded": 0, "n_missing_stats": 0,
+                                                "n_exogenous_censor_excluded": 0, "max_abs_values_m": []})
+            for r in records:
+                k = r.get("kind")
+                if k == "exogenous_censor":                   # Codex 18:12 R2b: forward 도달 여부 불명 → 결측이 아니라 **별도 제외** 회계
+                    _bucket(str(r.get("condition")))["n_exogenous_censor_excluded"] += 1
+                    continue
+                if k not in ("trial_result", "safety_terminal"):
+                    continue
+                if k == "trial_result" and not r.get("success"):
+                    continue
+                a = str(r.get("condition")); uid = (a, r.get("sequence_id"), r.get("step_idx"), r.get("trial_uid"), k)
+                if uid in seen:
+                    continue
+                seen.add(uid)
+                d = _bucket(a)
+                mx = r.get("max_abs_d_lateral_m") if k == "trial_result" else ((r.get("departure_stats") or {}).get("max_abs_d_lateral_m"))
+                if mx is None:
+                    d["n_missing_stats"] += 1
+                    continue
+                d["n_observable"] += 1; d["n_success" if k == "trial_result" else "n_terminal"] += 1
+                d["n_exceeded"] += int(float(mx) > float(cw)); d["max_abs_values_m"].append(float(mx))
+            for a, d in per_arm_c.items():
+                d["exceedance_rate"] = (d["n_exceeded"] / d["n_observable"]) if d["n_observable"] else float("nan")
+                d["max_abs_p50_m"] = float(np.median(d["max_abs_values_m"])) if d["max_abs_values_m"] else float("nan")
+                d["max_abs_max_m"] = float(np.max(d["max_abs_values_m"])) if d["max_abs_values_m"] else float("nan")
+                d["n"] = d["n_observable"]                                          # 호환 키
+                del d["max_abs_values_m"]
+            estimand = ("forward attempt 별 max|d_lateral| > 운용 통로 반폭 비율 — 분모(n_observable) = max 가 관측된 attempt(성공 trial + departure_stats 있는 action-induced terminal). "
+                        "n_missing_stats = 성공/terminal 인데 stats 없음(합성 어댑터·구형 원장); n_exogenous_censor_excluded = 외생 censor(forward 도달 여부 불명, 분모·결측 어디에도 넣지 않음)")
+            corridor = {"corridor_half_width_m": float(cw), "per_arm": per_arm_c, "estimand": estimand,
+                        "available": any(d["n_observable"] for d in per_arm_c.values()),
+                        "note": "운용 통로 초과 지표(알고리즘 terminal 판정과 별개; 초과는 양호로 간주하지 않는다). 판정은 max_d_lateral_m·K/T"}
+            if not corridor["available"]:
+                corridor["reason"] = "관측된 max|d_lateral| 이 없다(stats 전량 결측) — per_arm 의 missing/excluded 회계는 보존"
     per_arm_fail = {a: sorted({s0.sequence_id for s0 in stages if s0.arms.get(a, {}).get("status") == "safety_terminal"}) for a in arms_present}
     # terminal 의 의미(자세 전도 vs 측방 이탈) 는 원장 safety_terminal.terminal_kind 에서 — 사용자 승인 의미 분리(Codex 14:01 R3)
     per_arm_kinds: Dict[str, Dict[str, list]] = {a: {} for a in arms_present}
@@ -292,6 +338,7 @@ def analyze_pairs(stages: Sequence[StageRecord], *, role: str,
         "secondary_full_run_rms": secondary_rms,
         "c_action_trajectory": (traj if traj is not None else {"available": False, "reason": "ledger records not supplied"}),
         "schema": ANALYSIS_SCHEMA, "role": role, "arms": arms_present, "arm_contrasts": contrasts,
+        "corridor_exceedance": (corridor if corridor is not None else {"available": False, "reason": "header.corridor_half_width_m 없음(records 미제공 또는 구형 원장)"}),
         "mass_label_counts": dict(label_counts), "mass_label_counts_complete_stages": dict(label_complete),
         "mass_label_rule": "per step: cumulative adopted mass > DEV total mass (amendment §5)",
         "common_count_range_step_le_8": {"n_stages": len(common_count), "mean_diff_C_minus_B_m": (float(np.mean(common_count)) if common_count else float("nan")),

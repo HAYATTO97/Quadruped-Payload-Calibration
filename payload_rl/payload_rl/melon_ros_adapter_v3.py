@@ -545,6 +545,10 @@ class AdapterCoreV3:
     def measure_reward(self) -> Tuple[float, float, int]:
         return self.marker.finish_forward()
 
+    @property
+    def last_departure_stats(self) -> Dict[str, object]:
+        return dict(self.marker.last_departure_stats)
+
     def manifest(self) -> Dict[str, object]:
         return {"image_topic": self.image_topic, "imu_topic": IMU_TOPIC, "joint_topic": JOINT_TOPIC,
                 "marker_source": self.provider.manifest(), "min_marker_frames_forward": self.marker.min_frames_forward,
@@ -600,6 +604,8 @@ def create_ros_adapter(*, core: AdapterCoreV3, armed: ArmedContext, forward_spee
         def observation_stamp(self): return self.core.observation_stamp()
         def imu_snapshot(self): return self.core.imu_snapshot()
         def measure_reward(self): return self.core.measure_reward()
+        @property
+        def last_departure_stats(self): return self.core.last_departure_stats
         def manifest(self): return self.core.manifest()
         def begin_trial(self, *a): return self.core.begin_trial(*a)
         def abort_trial(self, reason=""): return self.core.abort_trial(reason)

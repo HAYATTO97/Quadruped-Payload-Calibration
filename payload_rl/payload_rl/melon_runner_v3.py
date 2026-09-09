@@ -24,7 +24,7 @@ from typing import Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 from payload_rl.melon_buffer import DurableTransitionLog, MelonReplayBufferV2
 from payload_rl.melon_collect_v3 import (LEDGER_NAME, EventLedgerV3, MelonCollectorV3, CollectionConfigV3,
                                           PendingJournalV3, RewardSpec, load_ack_valid_for)
-from payload_rl.melon_config_v3 import ConfigError, ConfigV3
+from payload_rl.melon_config_v3 import ConfigError, ConfigV3, optional_physical_float
 from payload_rl.melon_eval_v3 import PairedEvaluatorV3
 from payload_rl.melon_features_v3 import FeatureSpecV3, fallback_spec, spec_from_g2_v3
 from payload_rl.melon_registry_v3 import (RegistryError, RegistryV3, SplitV3, load_registry_v3, sha256_file,
@@ -217,7 +217,8 @@ def verify_commissioning_artifact(config: ConfigV3, split: SplitV3, rows: Sequen
             raise RunnerContractError(f"commissioning stage {i}: max_roll/pitch 는 비음수 최대값이어야 한다({st['max_roll_deg']}/{st['max_pitch_deg']})")
         if i == 0 and g != 0.0:
             raise RunnerContractError(f"commissioning L0 stage 의 total_added_g 는 0 이어야 한다({g})")
-        if float(p["logging_base_true_mass_kg"]) + g / 1000.0 > float(p["max_total_logged_mass_kg"]) + 1e-9:
+        caps = config.mass_caps_enforced()
+        if caps and float(p["logging_base_true_mass_kg"]) + g / 1000.0 > float(p["max_total_logged_mass_kg"]) + 1e-9:
             raise RunnerContractError(f"commissioning stage {i}: 기준 실하중 {p['logging_base_true_mass_kg']} kg + 추가 {g / 1000.0:.3f} kg > max_total_logged_mass_kg {p['max_total_logged_mass_kg']}")
         if n <= prev_n:
             raise RunnerContractError(f"commissioning stage {i}: n_melons {n} 이 단조 증가하지 않는다")
@@ -225,7 +226,7 @@ def verify_commissioning_artifact(config: ConfigV3, split: SplitV3, rows: Sequen
             raise RunnerContractError(f"commissioning stage {i}: total_added_g {g} 가 음수이거나 감소한다")
         if n > int(p["max_melon_count"]):
             raise RunnerContractError(f"commissioning stage {i}: n_melons {n} > max_melon_count {p['max_melon_count']}")
-        if g > float(p["max_added_mass_kg"]) * 1000.0 + 1e-6:
+        if caps and g > float(p["max_added_mass_kg"]) * 1000.0 + 1e-6:
             raise RunnerContractError(f"commissioning stage {i}: total_added_g {g} > max_added_mass_kg {p['max_added_mass_kg']} kg")
         if not (float(p["absolute_y_min"]) - 1e-9 <= y <= float(p["absolute_y_max"]) + 1e-9):
             raise RunnerContractError(f"commissioning stage {i}: y {y:+.4f} 가 승인 절대 범위 [{p['absolute_y_min']}, {p['absolute_y_max']}] 밖")
@@ -245,8 +246,9 @@ def schedule_config_from(config: ConfigV3) -> ScheduleConfig:
     p = config.raw["physical"]
     bounds = ResidualBoundsV3(float(p["delta_y_limit"]), float(p["absolute_y_min"]), float(p["absolute_y_max"]))
     return ScheduleConfig(anchor_y=float(p["fixed_b_anchor_y"]), behavior_grid=tuple(float(v) for v in p["behavior_target_y_grid"]),
-                          bounds=bounds, base_true_mass_kg=float(p["logging_base_true_mass_kg"]), max_melon_count=int(p["max_melon_count"]),
-                          max_added_mass_kg=float(p["max_added_mass_kg"]), max_total_logged_mass_kg=float(p["max_total_logged_mass_kg"]),
+                          bounds=bounds, base_true_mass_kg=optional_physical_float(p, "logging_base_true_mass_kg"), max_melon_count=int(p["max_melon_count"]),
+                          max_added_mass_kg=optional_physical_float(p, "max_added_mass_kg"), max_total_logged_mass_kg=optional_physical_float(p, "max_total_logged_mass_kg"),
+                          mass_caps_enforced=config.mass_caps_enforced(),
                           arms=tuple(str(a) for a in config.design["arms"]))
 
 
@@ -278,6 +280,7 @@ def collection_config(v: VerifiedInputs) -> CollectionConfigV3:
                               marker_stale_s=float(p["marker_stale_s"]), max_d_lateral_m=float(p["max_d_lateral_m"]),
                               lateral_departure_consecutive_frames=int(p["lateral_departure_consecutive_frames"]),
                               lateral_departure_min_duration_s=float(p["lateral_departure_min_duration_s"]),
+                              corridor_half_width_m=float(v.cfg.design["corridor_half_width_m"]),
                               safety_penalty_reward=float(v.cfg.design["safety_penalty_reward"]), provenance=v.provenance())
 
 

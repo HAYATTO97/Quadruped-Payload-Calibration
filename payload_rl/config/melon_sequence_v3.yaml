@@ -20,9 +20,10 @@ physical:
   delta_y_limit: 0.02                # 승인 20260908_173452 (격자 간격의 2배)
   # ── 적재 한계 (현장 확인)
   max_melon_count: 13                # 사용자 진술 13(크기·모양 변동), 승인 20260908_165400. schedule 은 12 이하. commissioning 에서 실물 재확인
-  max_added_mass_kg: null
-  max_total_logged_mass_kg: null
-  logging_base_true_mass_kg: null    # 참외 없는 기준 실하중(기록용). 미계량이면 비워 둔다 → READY=NO
+  mass_caps_enforced: false          # 사용자 결정 2026-09-09: 이번 실험은 기준 실하중 미계량·질량 상한 미검사(반복 실험 시 추가 가능). true 로 바꾸면 아래 3값 필수
+  max_added_mass_kg: null            # (미검사) 추가 질량 상한 kg
+  max_total_logged_mass_kg: null     # (미검사) 기록 총질량 상한 kg
+  logging_base_true_mass_kg: null    # (미계량) 참외 없는 기준 실하중 → schedule 의 logged_total_mass_kg 는 추가 질량만(manifest 명시)
   # ── 보행 안전 문턱 (승인값; 8°/30° 상속 금지)
   hard_abort_roll_deg: 8.0           # 승인 20260908_174408 (고정무게 관측 기반 8°: 근접 전도 관측 5.8° × 1.4; R120 fall 0건)
   hard_abort_pitch_deg: 8.0          # 승인 20260908_174408 (고정무게와 동일; pitch 관측 2.3~2.7° 대비 여유)
@@ -30,9 +31,9 @@ physical:
   # ── Marker 공급 게이트 (실측 검출 간격 분포·commissioning 근거로 승인; 0.86/1.0 s 임의 확정 금지)
   marker_stale_s: 0.9                # 승인 20260908_165400 (A0 검출 간격 최대 0.585 s 의 ≈1.5배)
   min_marker_frames_forward: 14      # 승인 20260908_165400 (고정무게 ss_min_frames_forward 와 동일)
-  max_d_lateral_m: null              # forward 중 측방 이탈 한계(m). 지속 초과 = 행동 원인 terminal(−50, 주행 후 판정; 사용자 결정 09-09). 승인 필요(고정무게 0.5 상속 금지)
-  lateral_departure_consecutive_frames: null   # K: 한계 연속 초과 검출 프레임 수 (실측·승인 후 기입)
-  lateral_departure_min_duration_s: null       # T: 한계 초과 지속 초 (실측·승인 후 기입). K 또는 T 충족 시 terminal
+  max_d_lateral_m: 0.5               # 사용자 결정 2026-09-09 17:1x: 0.5 m(통로 반폭 0.25 m 는 너무 좁아 실패 step 과다 — 0.25 초과율은 분석 보조 지표로 보고). 지속 초과 = 행동 원인 terminal(−50, 주행 후 판정)
+  lateral_departure_consecutive_frames: 3      # K (사용자 결정 09-09; 연속 3검출 = 간격 2개 → 검출 간격 median 0.284 s 기준 span ≈0.57 s)
+  lateral_departure_min_duration_s: 1.0        # T (사용자 결정 09-09). K 또는 T 충족 시 terminal; gap > marker_stale_s(0.9) 는 run reset
   # ── DEV 실하중 staged commissioning 결과
   commissioning_manifest:
     path: ""
@@ -44,6 +45,7 @@ design:
   dev_order_seed: 20260904              # DEV: Williams N=8 기호 배정·행 순서
   dev_target_seed: 20260905             # DEV: behavior target 균형 배정
   dev_panel_repeats: 1                  # DEV = Williams N=8 × 1 = 72 transition pin (Codex 09-09 R5; 다른 값은 config 로드 거부)
+  corridor_half_width_m: 0.25           # 분석 보조 지표: 실 운용 통로 반폭(사용자 2026-09-09). step 별 max|d_lateral| 초과율 보고 — 판정은 physical.max_d_lateral_m
   mixed_perm_seed: 20260906             # MIXED: 군내 순열·셀 실행 순서 (4 order = {dev_first,test_first}×{BC,CB})
   unseen_row_seed: 20260907             # UNSEEN: Williams N=8 매핑·행 선택 4 + 팔 순서 위치 균형
   # 평가 팔 (사용자 결정 2026-09-08 (a)): B = 고정 A3, G = DEV GP 응답모형 1-step 탐욕(C 와 동일 입력), C = SAC+BC 5-seed median.

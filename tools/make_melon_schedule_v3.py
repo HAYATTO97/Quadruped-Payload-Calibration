@@ -38,10 +38,12 @@ def schedule_config(cfg: C.ConfigV3) -> S.ScheduleConfig:
     cfg.require_ready("schedule 생성")
     p = cfg.raw["physical"]
     bounds = S.ResidualBoundsV3(float(p["delta_y_limit"]), float(p["absolute_y_min"]), float(p["absolute_y_max"]))
+    of = C.optional_physical_float
     return S.ScheduleConfig(anchor_y=float(p["fixed_b_anchor_y"]), behavior_grid=tuple(float(v) for v in p["behavior_target_y_grid"]),
-                            bounds=bounds, base_true_mass_kg=float(p["logging_base_true_mass_kg"]),
-                            max_melon_count=int(p["max_melon_count"]), max_added_mass_kg=float(p["max_added_mass_kg"]),
-                            max_total_logged_mass_kg=float(p["max_total_logged_mass_kg"]), arms=tuple(str(a) for a in cfg.design["arms"]))
+                            bounds=bounds, base_true_mass_kg=of(p, "logging_base_true_mass_kg"),
+                            max_melon_count=int(p["max_melon_count"]), max_added_mass_kg=of(p, "max_added_mass_kg"),
+                            max_total_logged_mass_kg=of(p, "max_total_logged_mass_kg"), arms=tuple(str(a) for a in cfg.design["arms"]),
+                            mass_caps_enforced=cfg.mass_caps_enforced())
 
 
 def cmd_check(args) -> int:

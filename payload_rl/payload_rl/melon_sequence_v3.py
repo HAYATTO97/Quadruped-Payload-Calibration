@@ -260,7 +260,7 @@ class SequenceStepV3:
     cumulative_melon_ids: Tuple[str, ...]
     added_mass_g: float
     cumulative_added_mass_g: float
-    logged_total_mass_kg: float     # base_true_mass + cumulative added
+    logged_total_mass_kg: float     # base_true_mass + cumulative added (base 미계량이면 cumulative added 만; manifest logged_total_mass_semantics)
     behavior_target_y: Optional[float]   # DEV 만; 평가 schedule 은 None
     sequence_done: bool
     pair_order: str = ""            # MIXED/UNSEEN: "BC" | "CB"
@@ -279,11 +279,12 @@ class ScheduleConfig:
     anchor_y: float
     behavior_grid: Tuple[float, ...]
     bounds: ResidualBoundsV3
-    base_true_mass_kg: float
+    base_true_mass_kg: Optional[float]        # None = 미계량(사용자 결정 2026-09-09) → logged_total_mass_kg 는 추가 질량만
     max_melon_count: int
-    max_added_mass_kg: float
-    max_total_logged_mass_kg: float
+    max_added_mass_kg: Optional[float]        # None = 상한 미검사
+    max_total_logged_mass_kg: Optional[float]
     arms: Tuple[str, ...] = ARMS_DEFAULT      # 평가 팔 집합(순서 문자열의 글자). B 필수
+    mass_caps_enforced: bool = True           # config physical.mass_caps_enforced 그대로 — false 면 cap 값이 있어도 검사하지 않는다(Codex 17:55 R1)
 
 
 def mass_label(cumulative_added_g: float, dev_total_g: float) -> str:
@@ -302,10 +303,10 @@ def _rows_for_order(role, panel_id, sequence_id, order_idx, order_ids, reg, cfg,
         added_id = order_ids[step - 1] if step else ""
         added_g = reg.melons[added_id].mass_g if added_id else 0.0
         cum_g = reg.mass_g(cumulative)
-        total_kg = round(cfg.base_true_mass_kg + cum_g / 1000.0, 6)
-        if cum_g / 1000.0 > cfg.max_added_mass_kg + 1e-9:
+        total_kg = round((cfg.base_true_mass_kg or 0.0) + cum_g / 1000.0, 6)      # base 미계량이면 추가 질량만(manifest 에 명시)
+        if cfg.mass_caps_enforced and cfg.max_added_mass_kg is not None and cum_g / 1000.0 > cfg.max_added_mass_kg + 1e-9:
             raise ScheduleError(f"{role} step {step}: 추가 질량 {cum_g/1000:.3f} kg > max_added_mass_kg")
-        if total_kg > cfg.max_total_logged_mass_kg + 1e-9:
+        if cfg.mass_caps_enforced and cfg.max_total_logged_mass_kg is not None and total_kg > cfg.max_total_logged_mass_kg + 1e-9:
             raise ScheduleError(f"{role} step {step}: 총질량 {total_kg:.3f} kg > max_total_logged_mass_kg")
         rows.append(SequenceStepV3(
             role=role, panel_id=panel_id, sequence_id=sequence_id, order_idx=order_idx, step_idx=step,
@@ -475,6 +476,8 @@ def schedule_manifest(rows: Sequence[SequenceStepV3], *, split: SplitV3, cfg: Sc
             "registry_sha256": split.registry_sha256, "seeds": dict(seeds),
             "anchor_y": cfg.anchor_y, "behavior_grid": list(cfg.behavior_grid),
             "bounds": cfg.bounds.as_dict(), "base_true_mass_kg": cfg.base_true_mass_kg,
+            "logged_total_mass_semantics": ("base_true_mass + cumulative_added" if cfg.base_true_mass_kg is not None else "cumulative_added_only (base not measured — user decision 2026-09-09)"),
+            "mass_caps_enforced": bool(cfg.mass_caps_enforced),
             "max_melon_count": cfg.max_melon_count,
             "williams": williams,
             "target_balance": (target_balance_report(rows) if role == ROLE_DEV else None),

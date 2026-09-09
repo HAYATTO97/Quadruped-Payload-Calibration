@@ -33,9 +33,7 @@ PHYSICAL_REQUIRED: Tuple[Tuple[str, str], ...] = (
     ("physical.absolute_y_max", "절대 y 상한"),
     ("physical.delta_y_limit", "한 step residual |delta_y| 상한"),
     ("physical.max_melon_count", "바구니 최대 개수 (사용자 진술 13·운용 가정 12 — commissioning artifact 로 승인)"),
-    ("physical.max_added_mass_kg", "추가 질량 상한"),
-    ("physical.max_total_logged_mass_kg", "기록 총질량 상한"),
-    ("physical.logging_base_true_mass_kg", "기록용 기준 실하중(참외 없음) — 미계량이면 비워 둔다"),
+    ("physical.mass_caps_enforced", "질량 상한 검사 여부(bool) — true 면 max_added/max_total/기준 실하중 필수, false 면 셋을 비워 둘 수 있다(사용자 결정 2026-09-09: 이번 실험은 미검사)"),
     ("physical.hard_abort_roll_deg", "보행 hard abort roll"),
     ("physical.hard_abort_pitch_deg", "보행 hard abort pitch"),
     ("physical.imu_stale_s", "IMU stale 허용 초 (초과 = fail-closed abort)"),
@@ -56,7 +54,7 @@ REWARD_KINDS = ("bias_abs", "rms2", "legacy")
 LOAD_ACK_L0_CODE = "00"
 DEV_COUNT_REQUIRED = 8            # max_melon_count 게이트 기준 = dev_count (MIXED 12 는 schedule 생성에서 별도 검사)
 ARMS_ALLOWED = ("B", "G", "C")
-DESIGN_REQUIRED = ("split_seed", "dev_order_seed", "dev_target_seed", "mixed_perm_seed", "unseen_row_seed", "arms",
+DESIGN_REQUIRED = ("split_seed", "dev_order_seed", "dev_target_seed", "mixed_perm_seed", "unseen_row_seed", "arms", "corridor_half_width_m",
                    "gamma_primary", "gamma_sensitivity", "seeds", "fixed_offset_x", "fixed_declared_mass_kg",
                    "rl_term_scale", "bc_loss_coef", "hidden", "steps", "batch_size", "safety_penalty_reward", "dev_panel_repeats")
 DEV_PANEL_REPEATS_PINNED = 1          # DEV = Williams N=8 × 1 = 72 transition (사전등록·C/G 정의). 다른 값은 v3 계약 밖(Codex 2026-09-09 R5)
@@ -128,9 +126,22 @@ class ConfigV3:
             raise ConfigError(f"물리값 physical.{name} 이 비어 있다 — READY=NO. 승인 artifact 로 채워야 한다")
         return v
 
+    MASS_CAP_FIELDS = (("physical.logging_base_true_mass_kg", "기록용 기준 실하중(참외 없음)"),
+                       ("physical.max_added_mass_kg", "추가 질량 상한"), ("physical.max_total_logged_mass_kg", "기록 총질량 상한"))
+
+    def mass_caps_enforced(self) -> bool:
+        v = _get(self.raw, "physical.mass_caps_enforced")
+        if not isinstance(v, bool):
+            raise ConfigError(f"physical.mass_caps_enforced 는 true/false 여야 한다 ({v!r}) — 질량 상한을 검사할지는 사용자 결정 항목")
+        return v
+
     def ready_report(self) -> ReadyReport:
         missing, present = [], []
-        for key, why in PHYSICAL_REQUIRED + METHOD_REQUIRED:
+        required = list(PHYSICAL_REQUIRED + METHOD_REQUIRED)
+        caps_flag = _get(self.raw, "physical.mass_caps_enforced")
+        if caps_flag is True:
+            required += list(self.MASS_CAP_FIELDS)
+        for key, why in required:
             v = _get(self.raw, key)
             (missing if _is_empty(v) else present).append((key, why) if _is_empty(v) else key)
         return ReadyReport(ready=not missing, missing=tuple(missing), present=tuple(present))
@@ -179,18 +190,30 @@ class ConfigV3:
             raise ConfigError(f"behavior grid 값이 절대 범위 밖이다: {bad}")
         if int(p["max_melon_count"]) < DEV_COUNT_REQUIRED:
             raise ConfigError(f"max_melon_count 는 DEV 개체 수 {DEV_COUNT_REQUIRED} 이상이어야 한다 (MIXED 12 는 schedule 생성 시 검사)")
-        for k in ("max_added_mass_kg", "max_total_logged_mass_kg", "logging_base_true_mass_kg",
-                  "hard_abort_roll_deg", "hard_abort_pitch_deg", "imu_stale_s", "marker_stale_s", "min_marker_frames_forward",
+        for k in ("hard_abort_roll_deg", "hard_abort_pitch_deg", "imu_stale_s", "marker_stale_s", "min_marker_frames_forward",
                   "max_d_lateral_m", "lateral_departure_min_duration_s"):
             v = float(p[k])
             if not math.isfinite(v) or v <= 0:
                 raise ConfigError(f"physical.{k} 는 유한한 양수여야 한다 ({v})")
+        enforced = self.mass_caps_enforced()
+        for k in ("max_added_mass_kg", "max_total_logged_mass_kg", "logging_base_true_mass_kg"):
+            v = p.get(k)
+            if _is_empty(v):
+                if enforced:
+                    raise ConfigError(f"physical.{k} 가 비어 있는데 mass_caps_enforced=true 다")
+                continue
+            if not math.isfinite(float(v)) or float(v) <= 0:
+                raise ConfigError(f"physical.{k} 는 유한한 양수여야 한다 ({v})")
         kf = p["lateral_departure_consecutive_frames"]
         if isinstance(kf, bool) or float(kf) != int(kf) or int(kf) < 1:
             raise ConfigError(f"physical.lateral_departure_consecutive_frames 는 1 이상 정수여야 한다 ({kf!r})")
-        base, added, total = float(p["logging_base_true_mass_kg"]), float(p["max_added_mass_kg"]), float(p["max_total_logged_mass_kg"])
-        if base + added > total + 1e-9:
-            raise ConfigError(f"logging_base_true_mass_kg({base}) + max_added_mass_kg({added}) = {base + added:.3f} > max_total_logged_mass_kg({total}) — 질량 상한 정합 위반")
+        if enforced:
+            base, added, total = float(p["logging_base_true_mass_kg"]), float(p["max_added_mass_kg"]), float(p["max_total_logged_mass_kg"])
+            if base + added > total + 1e-9:
+                raise ConfigError(f"logging_base_true_mass_kg({base}) + max_added_mass_kg({added}) = {base + added:.3f} > max_total_logged_mass_kg({total}) — 질량 상한 정합 위반")
+        cw = self.design.get("corridor_half_width_m")
+        if _is_empty(cw) or not math.isfinite(float(cw)) or float(cw) <= 0:
+            raise ConfigError(f"design.corridor_half_width_m 는 유한한 양수여야 한다 ({cw!r}) — 분석 보조 지표(통로 반폭 초과율) 기준")
         for art in ("fixed_b_provenance", "commissioning_manifest"):
             sha = str(p[art]["sha256"])
             if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
@@ -224,6 +247,12 @@ def core_sha256_of_raw(raw: Mapping[str, Any]) -> str:
     if isinstance(d.get("physical"), dict):
         d["physical"]["commissioning_manifest"] = {"path": "", "sha256": ""}
     return hashlib.sha256(json.dumps(d, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+
+def optional_physical_float(p, key: str):
+    v = p.get(key)
+    return None if v is None or (isinstance(v, str) and not v.strip()) else float(v)
 
 
 def load_config_v3(path: str) -> ConfigV3:

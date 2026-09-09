@@ -61,6 +61,11 @@ def main() -> int:
     if rep.get("arms"):
         print(f"[arms] {''.join(rep['arms'])}  per-arm action-failure orders: {rep['accounting'].get('per_arm_action_failure_orders')}")
     a = rep["accounting"]
+    ce = rep.get("corridor_exceedance") or {}
+    if ce.get("per_arm"):
+        print(f"[corridor {ce['corridor_half_width_m']} m] " + "  ".join(
+            f"{k}: {v['n_exceeded']}/{v['n_observable']}" + (f" ({v['exceedance_rate']:.0%}, max {v['max_abs_max_m']:.2f} m)" if v['n_observable'] else " (관측 없음)")
+            + f" missing {v['n_missing_stats']} censor-excl {v['n_exogenous_censor_excluded']}" for k, v in ce["per_arm"].items()))
     if a.get("per_arm_action_failure_kinds"):
         print(f"[terminal kinds] {json.dumps(a['per_arm_action_failure_kinds'], ensure_ascii=False)}")
     print(f"[accounting] orders={a['n_orders']} complete={a['complete_pairs']} partial={a['partial_pairs']} "
