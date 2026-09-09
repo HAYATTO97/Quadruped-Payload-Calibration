@@ -1,0 +1,79 @@
+# 참외 sequence-v3 전용 설정 (계약: melon_sequence_v3_implementation_contract_20260904.md
+#   + amendment melon_sequence_v3_amendment_20260908.md — DEV 8 / TEST1 4 / TEST2 4, MIXED·UNSEEN, 무게 층화, load-ack)
+#
+# v2(melon_sequence_v2.yaml) 를 읽지 않는다. 8-step/7+1 상수와 0.08/0.16 한계를 암묵 상속하지 않기 위함.
+# `physical` 의 빈 값은 코드가 채우지 않는다 — 비어 있으면 schedule/collector/evaluator/--check 가
+# READY=NO 로 실패한다(정상). 사람이 별도 승인 artifact 와 함께 채운다.
+
+schema: payload_rl.melon_sequence_config.v3
+
+physical:
+  # ── Fixed-B anchor: 고정무게 결과(A3 계열)에서 **별도 승인 artifact** 로 받는다. 값 복사 금지.
+  fixed_b_anchor_y: -0.028326276743070686      # A3 = R120 REC72-all signed-bias 회귀 영점 (승인: .agents/decisions/20260908_165400_…)
+  fixed_b_provenance:
+    path: "results/payload_rl/analysis/sitea_4.0m_r120_20260828_v4_p_bias_recovery/p_bias_recovered.json"
+    sha256: "16231afbd20e1649dbdead643094219f83f0b45791f61802ddb975a32ca8ebbf"
+  # ── 행동 범위 (참외 하중용 certified 안쪽). 8 kg mapping 천장(0.09/0.06) 을 이전하지 않는다.
+  behavior_target_y_grid: [-0.05, -0.04, -0.03, -0.02, -0.01]   # 승인 20260908_173452 (범위 가장자리 1 cm 안쪽 5수준)
+  absolute_y_min: -0.06              # 승인 20260908_173452 (R120 성공 y 범위·+0.038 이상 이탈 근거; 참외 하중 창은 commissioning 에서 확인)
+  absolute_y_max: 0.00
+  delta_y_limit: 0.02                # 승인 20260908_173452 (격자 간격의 2배)
+  # ── 적재 한계 (현장 확인)
+  max_melon_count: 13                # 사용자 진술 13(크기·모양 변동), 승인 20260908_165400. schedule 은 12 이하. commissioning 에서 실물 재확인
+  max_added_mass_kg: null
+  max_total_logged_mass_kg: null
+  logging_base_true_mass_kg: null    # 참외 없는 기준 실하중(기록용). 미계량이면 비워 둔다 → READY=NO
+  # ── 보행 안전 문턱 (승인값; 8°/30° 상속 금지)
+  hard_abort_roll_deg: 8.0           # 승인 20260908_174408 (고정무게 관측 기반 8°: 근접 전도 관측 5.8° × 1.4; R120 fall 0건)
+  hard_abort_pitch_deg: 8.0          # 승인 20260908_174408 (고정무게와 동일; pitch 관측 2.3~2.7° 대비 여유)
+  imu_stale_s: 0.5                   # 승인 20260908_165400 (IMU ≈28.8 Hz, ≈14 표본 결손)
+  # ── Marker 공급 게이트 (실측 검출 간격 분포·commissioning 근거로 승인; 0.86/1.0 s 임의 확정 금지)
+  marker_stale_s: 0.9                # 승인 20260908_165400 (A0 검출 간격 최대 0.585 s 의 ≈1.5배)
+  min_marker_frames_forward: 14      # 승인 20260908_165400 (고정무게 ss_min_frames_forward 와 동일)
+  max_d_lateral_m: null              # forward 중 측방 이탈 한계(m). 지속 초과 = 행동 원인 terminal(−50, 주행 후 판정; 사용자 결정 09-09). 승인 필요(고정무게 0.5 상속 금지)
+  lateral_departure_consecutive_frames: null   # K: 한계 연속 초과 검출 프레임 수 (실측·승인 후 기입)
+  lateral_departure_min_duration_s: null       # T: 한계 초과 지속 초 (실측·승인 후 기입). K 또는 T 충족 시 terminal
+  # ── DEV 실하중 staged commissioning 결과
+  commissioning_manifest:
+    path: ""
+    sha256: ""
+
+design:
+  # 분할·순서 seed — 결과를 보기 전에 고정 (split 20260903 은 09-03 사용자 확정; 나머지는 설계값)
+  split_seed: 20260903                  # 무게 4층 × (DEV 2 / TEST1 1 / TEST2 1)
+  dev_order_seed: 20260904              # DEV: Williams N=8 기호 배정·행 순서
+  dev_target_seed: 20260905             # DEV: behavior target 균형 배정
+  dev_panel_repeats: 1                  # DEV = Williams N=8 × 1 = 72 transition pin (Codex 09-09 R5; 다른 값은 config 로드 거부)
+  mixed_perm_seed: 20260906             # MIXED: 군내 순열·셀 실행 순서 (4 order = {dev_first,test_first}×{BC,CB})
+  unseen_row_seed: 20260907             # UNSEEN: Williams N=8 매핑·행 선택 4 + 팔 순서 위치 균형
+  # 평가 팔 (사용자 결정 2026-09-08 (a)): B = 고정 A3, G = DEV GP 응답모형 1-step 탐욕(C 와 동일 입력), C = SAC+BC 5-seed median.
+  # 같은 적재 상태에서 3 주행 → 88 stage × 3 = 264 주행. 팔 순서는 위치 균형(완전 순열 균형 아님).
+  arms: [B, G, C]
+  # 고정 축 (계약 §1)
+  fixed_offset_x: 0.0
+  fixed_declared_mass_kg: 8.0
+  # 학습 (사용자 확정: gamma 0.9 primary / 0.95 sens, 5 seed median ensemble)
+  gamma_primary: 0.9
+  gamma_sensitivity: 0.95
+  seeds: [0, 1, 2, 3, 4]
+  hidden: 64
+  steps: 2000
+  batch_size: 64
+  # SAC+BC actor loss = rl_term_scale * (alpha*logp - Q).mean() + bc_loss_coef * mse(a_pi, a_behavior)
+  rl_term_scale: 1.0
+  bc_loss_coef: 1.0
+  safety_penalty_reward: -50.0
+  # ── reward 식 (사용자 결정 09-08: legacy). kind 가 null 이면 collector/trainer 는 시작하지 않는다.
+  #   bias_abs : R = -|signed_bias|            (confirmatory primary |bias| 와 직접 일치)
+  #   rms2     : R = -RMS^2                    (전체 궤적 품질)
+  #   legacy   : R = -alpha*RMS^2 - beta*|delta_y| - boundary_coeff*max(0, RMS-soft_rms_m)^2 (고정무게 C 와 비교 가능, mixed objective)
+  #   ※ A3/Fixed-B 는 고정무게 reward 최적점이 아니라 bias=0 root 이다 — "같은 목적" 주장 금지.
+  # 사용자 결정 20260908_165400: legacy — 고정무게 계수 계승 (sac_stationary_config.yaml reward_alpha/beta/soft_d_lateral_m/reward_boundary)
+  reward:
+    kind: legacy
+    alpha: 14.0
+    beta: 0.5
+    soft_rms_m: 0.25
+    boundary_coeff: 100.0
+  # G2-v3 (DEV 만) — 비면 fallback (roll, pitch, carried_y) 사용 사실을 manifest 에 기록
+  g2_report_path: ""
